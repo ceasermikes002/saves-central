@@ -1,9 +1,12 @@
+//! Transactional persistence for parsed Instagram exports.
+
 use super::model::InstagramImport;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// Upserts imported posts and collections, links memberships, and completes the batch.
 pub async fn persist(
     pool: &PgPool,
     batch_id: Uuid,
@@ -63,6 +66,12 @@ pub async fn persist(
         .await?;
         item_ids.insert(identity_key, item_id);
     }
+
+    let imported_item_ids: Vec<Uuid> = item_ids.values().copied().collect();
+    sqlx::query("DELETE FROM saved_item_collections WHERE saved_item_id = ANY($1)")
+        .bind(&imported_item_ids)
+        .execute(&mut *transaction)
+        .await?;
 
     for collection in import.collections {
         let collection_id: Uuid = sqlx::query_scalar(

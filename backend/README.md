@@ -23,6 +23,16 @@ validations and persistence attempts are recorded in the batch table when the
 database is available. Imports use a transaction for saved items, collections,
 relationships, and successful batch completion.
 
+`GET /api/v1/collections` lists collections and their saved-post counts,
+including an `Other` category for posts that are not in any collection. Use
+the `other` ID like a collection ID to browse those posts.
+`GET /api/v1/collections/{id}/items?page=1&per_page=20` returns that
+collection's posts, including the original URL, normalized `canonical_url`,
+metadata, and original export record. Use `canonical_url` as the Instagram
+embed permalink. Captions are repaired when recognizable Latin-1 or
+Windows-1252 mojibake is detected; `raw_data` retains the source export text.
+`per_page` defaults to 20 and is limited to 100.
+
 Run parser and backend tests with:
 
 ```sh

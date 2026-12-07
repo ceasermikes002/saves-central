@@ -67,6 +67,29 @@ http://localhost:8080/api/v1/imports/123e4567-e89b-12d3-a456-426614174000
 The response contains the same batch status and result fields. An unknown ID
 returns `404 Not Found`.
 
+## Browse collections and saved posts
+
+Send a **GET** request to list collections and their saved-post counts:
+
+```text
+http://localhost:8080/api/v1/collections
+```
+
+The list includes an `Other` category for saved posts that are not in any
+collection. Use a collection's `id`—including `other`—to request its saved
+posts. Pagination defaults to 20 posts and supports up to 100 per page:
+
+```text
+http://localhost:8080/api/v1/collections/{id}/items?page=1&per_page=20
+```
+
+The response includes collection details, saved-post metadata (including the
+original URL, normalized `canonical_url`, and preserved Instagram export
+record), and pagination totals. Use `canonical_url` as the Instagram embed
+permalink. Captions with recognizable Latin-1 or Windows-1252 mojibake are
+repaired for display, while the original caption remains in `raw_data`.
+Advance `page` to view subsequent posts.
+
 ## Errors and troubleshooting
 
 - `422 Unprocessable Entity`: a required file is missing, JSON is invalid, or

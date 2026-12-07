@@ -1,8 +1,11 @@
+//! Internal models and parsing helpers for Instagram saved-data exports.
+
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use url::Url;
 
+/// Parsed Instagram export contents ready for persistence.
 #[derive(Debug)]
 pub struct InstagramImport {
     pub items: Vec<SavedItem>,
@@ -10,6 +13,7 @@ pub struct InstagramImport {
     pub discrepancies: Vec<Value>,
 }
 
+/// A saved Instagram post with normalized metadata and its original export record.
 #[derive(Debug)]
 pub struct SavedItem {
     pub identity_key: String,
@@ -26,6 +30,7 @@ pub struct SavedItem {
     pub raw_data: Value,
 }
 
+/// A saved collection and the identities of posts linked to it.
 #[derive(Debug)]
 pub struct Collection {
     pub name: String,
@@ -37,6 +42,7 @@ pub struct Collection {
     pub item_keys: Vec<String>,
 }
 
+/// Finds a labeled value in an Instagram export field list.
 fn label_value<'a>(values: &'a [Value], label: &str) -> Option<&'a Value> {
     values
         .iter()
@@ -44,6 +50,7 @@ fn label_value<'a>(values: &'a [Value], label: &str) -> Option<&'a Value> {
         .and_then(|value| value.get("value"))
 }
 
+/// Reads a non-empty labeled string from an export field list.
 fn value_string(values: &[Value], label: &str) -> Option<String> {
     label_value(values, label)
         .and_then(Value::as_str)
@@ -51,6 +58,7 @@ fn value_string(values: &[Value], label: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// Reads a labeled string without trimming its original whitespace.
 fn original_value_string(values: &[Value], label: &str) -> Option<String> {
     label_value(values, label)
         .and_then(Value::as_str)
@@ -58,6 +66,77 @@ fn original_value_string(values: &[Value], label: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// Repairs text that was decoded as Latin-1 or Windows-1252 instead of UTF-8.
+fn repair_mojibake(value: &str) -> String {
+    let score = |text: &str| {
+        text.chars()
+            .filter(|character| {
+                matches!(
+                    character,
+                    '\u{0080}'..='\u{009f}' | 'Ã' | 'Â' | 'â' | 'ð' | 'Ð' | 'Ñ' | 'Ä' | 'Å'
+                )
+            })
+            .count()
+    };
+
+    let original_score = score(value);
+    if original_score == 0 {
+        return value.to_owned();
+    }
+
+    let latin1_bytes = value
+        .chars()
+        .map(|character| u8::try_from(u32::from(character)).ok())
+        .collect::<Option<Vec<_>>>();
+    let windows_1252_bytes = value
+        .chars()
+        .map(|character| match character {
+            '\u{20ac}' => Some(0x80),
+            '\u{201a}' => Some(0x82),
+            '\u{0192}' => Some(0x83),
+            '\u{201e}' => Some(0x84),
+            '\u{2026}' => Some(0x85),
+            '\u{2020}' => Some(0x86),
+            '\u{2021}' => Some(0x87),
+            '\u{02c6}' => Some(0x88),
+            '\u{2030}' => Some(0x89),
+            '\u{0160}' => Some(0x8a),
+            '\u{2039}' => Some(0x8b),
+            '\u{0152}' => Some(0x8c),
+            '\u{017d}' => Some(0x8e),
+            '\u{2018}' => Some(0x91),
+            '\u{2019}' => Some(0x92),
+            '\u{201c}' => Some(0x93),
+            '\u{201d}' => Some(0x94),
+            '\u{2022}' => Some(0x95),
+            '\u{2013}' => Some(0x96),
+            '\u{2014}' => Some(0x97),
+            '\u{02dc}' => Some(0x98),
+            '\u{2122}' => Some(0x99),
+            '\u{0161}' => Some(0x9a),
+            '\u{203a}' => Some(0x9b),
+            '\u{0153}' => Some(0x9c),
+            '\u{017e}' => Some(0x9e),
+            '\u{0178}' => Some(0x9f),
+            character => u8::try_from(u32::from(character)).ok(),
+        })
+        .collect::<Option<Vec<_>>>();
+
+    [latin1_bytes, windows_1252_bytes]
+        .into_iter()
+        .flatten()
+        .filter_map(|bytes| String::from_utf8(bytes).ok())
+        .filter(|candidate| score(candidate) < original_score)
+        .min_by_key(|candidate| score(candidate))
+        .unwrap_or_else(|| value.to_owned())
+}
+
+/// Reads a non-empty caption and repairs recognizable encoding corruption.
+fn caption_string(values: &[Value]) -> Option<String> {
+    value_string(values, "Caption").map(|caption| repair_mojibake(&caption))
+}
+
+/// Returns nested export fields grouped under the specified title.
 fn titled_values<'a>(values: &'a [Value], title: &str) -> &'a [Value] {
     values
         .iter()
@@ -68,11 +147,13 @@ fn titled_values<'a>(values: &'a [Value], title: &str) -> &'a [Value] {
         .unwrap_or_default()
 }
 
+/// Converts a Unix timestamp in seconds to UTC.
 fn unix_time(value: Option<&Value>) -> Option<DateTime<Utc>> {
     let seconds = value?.as_i64()?;
     DateTime::from_timestamp(seconds, 0)
 }
 
+/// Reads and converts a timestamp from a labeled export field.
 fn labeled_timestamp(values: &[Value], label: &str) -> Option<DateTime<Utc>> {
     let value = values
         .iter()
@@ -80,6 +161,7 @@ fn labeled_timestamp(values: &[Value], label: &str) -> Option<DateTime<Utc>> {
     unix_time(value.get("timestamp_value").or_else(|| value.get("value")))
 }
 
+/// Validates an Instagram URL and removes query and fragment components.
 fn canonical_url(value: &str) -> Result<String, String> {
     let mut url = Url::parse(value).map_err(|_| format!("Invalid Instagram post URL: {value}"))?;
     if !matches!(url.scheme(), "http" | "https")
@@ -98,6 +180,7 @@ fn canonical_url(value: &str) -> Result<String, String> {
     Ok(url.to_string())
 }
 
+/// Builds a stable item identity from an Instagram shortcode or canonical URL.
 fn post_identity(url: &str) -> Result<(String, String, Option<String>), String> {
     let canonical = canonical_url(url)?;
     let parsed =
@@ -114,6 +197,7 @@ fn post_identity(url: &str) -> Result<(String, String, Option<String>), String> 
     Ok((identity, canonical, shortcode))
 }
 
+/// Extracts normalized post fields while retaining its raw source records.
 fn saved_item(record: &Value, extra_records: Vec<Value>) -> Result<SavedItem, String> {
     let labels = record
         .get("label_values")
@@ -144,7 +228,7 @@ fn saved_item(record: &Value, extra_records: Vec<Value>) -> Result<SavedItem, St
         external_id,
         url,
         canonical_url,
-        caption: value_string(labels, "Caption"),
+        caption: caption_string(labels),
         title: value_string(labels, "Title"),
         hashtags,
         owner_name: value_string(owner, "Name"),
@@ -158,6 +242,7 @@ fn saved_item(record: &Value, extra_records: Vec<Value>) -> Result<SavedItem, St
     })
 }
 
+/// Parses the master saved-post and collection JSON values into import models.
 pub fn parse(posts: Value, collections: Value) -> Result<InstagramImport, String> {
     let posts = posts
         .as_array()
@@ -336,5 +421,36 @@ mod tests {
     fn rejects_non_array_export_roots() {
         assert!(parse(json!({}), json!([])).is_err());
         assert!(parse(json!([]), json!({})).is_err());
+    }
+
+    #[test]
+    fn repairs_mojibake_in_caption_without_changing_raw_export_data() {
+        let caption =
+            "ð\u{9f}\u{9a}\u{80}wanna see what Holo could create? weâ\u{80}\u{99}ll help.";
+        let posts = json!([{
+            "label_values": [
+                {"label": "URL", "value": "https://www.instagram.com/reel/ABC123/"},
+                {"label": "Caption", "value": caption}
+            ]
+        }]);
+
+        let parsed = parse(posts, json!([])).unwrap();
+
+        assert_eq!(
+            parsed.items[0].caption.as_deref(),
+            Some("🚀wanna see what Holo could create? we’ll help.")
+        );
+        assert_eq!(
+            parsed.items[0].raw_data["saved_post"]["label_values"][1]["value"],
+            caption
+        );
+    }
+
+    #[test]
+    fn leaves_valid_utf8_caption_unchanged() {
+        assert_eq!(
+            repair_mojibake("Café — it’s already UTF-8."),
+            "Café — it’s already UTF-8."
+        );
     }
 }
