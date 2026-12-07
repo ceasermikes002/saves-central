@@ -1,5 +1,35 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+For connecting the UI to the backend collections API and rendering Instagram
+Reels, see the [frontend integration guide](../docs/frontend-integration.md).
+
+## Platform integrations
+
+The application shell and shared library navigation are platform-neutral.
+Each platform owns its API adapter and its library/post components:
+
+- Register the platform and its library component in
+  `app/platforms/platform-registry.ts`.
+- Add its platform-specific response parsing and mapping in `app/lib/platforms/`.
+  Platform APIs should map their response into the shared
+  `PlatformLibraryApi<TItem>` UI contract; do not reuse another platform's
+  response types.
+- Reuse `useSavedLibrary` for collection loading and page navigation when that
+  platform has collections and page-based results. Platforms with a different
+  browsing model can provide their own library component instead.
+- Implement the platform's post viewer separately under
+  `app/components/platforms/`.
+
+Instagram is currently connected. TikTok and X have separate placeholders and
+should be given their own backend routes and response adapters when those
+integrations are implemented.
+
+Successful, validated API adapter results are cached in memory by platform and
+request parameters until the page is reloaded. Failed requests are not cached,
+and API responses are marked `no-store` at the HTTP layer so this session cache
+is the only caching policy. Call `clearApiResponseCache()` after a future
+mutation that should refresh library data without a reload.
+
 ## Getting Started
 
 First, run the development server:
