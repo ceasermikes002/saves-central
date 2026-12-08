@@ -16,14 +16,21 @@ export function CollectionNavigation({
   onSelect,
 }: CollectionNavigationProps) {
   if (loading) {
-    return <span className="collection-loading">Loading collections</span>;
+    return (
+      <span className="collection-loading" role="status" aria-live="polite">
+        Loading collections…
+      </span>
+    );
   }
+
+  const countFormatter = new Intl.NumberFormat();
 
   return (
     <nav className="collection-navigation" aria-label="Collections">
       {collections.map((collection) => (
         <button
           key={collection.id}
+          type="button"
           data-slot="collection-item"
           onClick={() => onSelect(collection.id)}
           aria-current={selectedId === collection.id ? "page" : undefined}
@@ -31,7 +38,9 @@ export function CollectionNavigation({
         >
           <span>{collection.name}</span>
           {typeof collection.itemCount === "number" && (
-            <span className="collection-count">{collection.itemCount}</span>
+            <span className="collection-count">
+              {countFormatter.format(collection.itemCount)}
+            </span>
           )}
         </button>
       ))}

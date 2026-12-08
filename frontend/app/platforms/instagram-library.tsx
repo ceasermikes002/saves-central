@@ -11,6 +11,7 @@ export function InstagramLibrary() {
   const selectedCollection = library.collections.find(
     (collection) => collection.id === library.selectedCollectionId,
   );
+  const numberFormatter = new Intl.NumberFormat();
 
   return (
     <div className="library">
@@ -35,7 +36,7 @@ export function InstagramLibrary() {
           loading={library.loadingItems || library.loadingCollections}
           error={library.error}
           emptyMessage={
-            library.loadingCollections ? "Loading collections" : "No collections yet."
+            library.loadingCollections ? "Loading collections…" : "No collections yet."
           }
           emptyItemsMessage={
             selectedCollection?.id === "other"
@@ -49,16 +50,16 @@ export function InstagramLibrary() {
       </div>
 
       <footer className="library-footer">
-        <span>
+        <span className="library-footer-position">
           {library.pageData
             ? library.pageData.items.length > 0
-              ? `${library.itemIndex + 1} of ${library.pageData.items.length} in this page`
+              ? `${numberFormatter.format(library.itemIndex + 1)} of ${numberFormatter.format(library.pageData.items.length)} in this page`
               : "No saved posts"
             : "Your saved posts"}
         </span>
         <span>
           {library.pageData && library.pageData.totalPages > 0
-            ? `Page ${library.pageData.page} of ${library.pageData.totalPages}`
+            ? `Page ${numberFormatter.format(library.pageData.page)} of ${numberFormatter.format(library.pageData.totalPages)}`
             : ""}
         </span>
       </footer>

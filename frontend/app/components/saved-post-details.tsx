@@ -6,6 +6,14 @@ interface SavedPostDetailsProps {
   linkLabel: string;
 }
 
+function formatSavedDate(isoDate: string): string | null {
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
+    parsed,
+  );
+}
+
 export function SavedPostDetails({
   caption,
   labels,
@@ -13,21 +21,23 @@ export function SavedPostDetails({
   permalink,
   linkLabel,
 }: SavedPostDetailsProps) {
+  const formattedDate = savedAt ? formatSavedDate(savedAt) : null;
+
   return (
     <div className="saved-details">
       {caption && <p className="post-caption">{caption}</p>}
       {labels.length > 0 && (
         <p className="post-labels">{labels.join(" ")}</p>
       )}
-      {savedAt && (
+      {savedAt && formattedDate && (
         <p className="saved-date">
-          Saved {new Date(savedAt).toLocaleDateString()}
+          Saved <time dateTime={savedAt}>{formattedDate}</time>
         </p>
       )}
       <a
         href={permalink}
         target="_blank"
-        rel="noreferrer"
+        rel="noopener noreferrer"
         className="original-post-link"
       >
         {linkLabel}

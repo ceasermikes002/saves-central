@@ -13,15 +13,15 @@ export default function Home() {
   const ActiveLibrary = activePlatform?.Library;
 
   return (
-    <main className="app-shell">
+    <div className="app-shell">
       <LeftNavigation
         platforms={platforms}
         selectedPlatform={selectedPlatform}
         onSelect={setSelectedPlatform}
       />
-      <section className="workspace">
+      <main id="main-content" className="workspace" tabIndex={-1}>
         {ActiveLibrary ? <ActiveLibrary /> : null}
-      </section>
-    </main>
+      </main>
+    </div>
   );
 }

@@ -40,15 +40,23 @@ The response is an array of collection summaries:
     "id": "collection-uuid",
     "name": "Design ideas",
     "source_name": "Design ideas",
+    "source": "import",
     "collection_type": "Default",
     "privacy": "Private",
-    "item_count": 12
+    "item_count": 12,
+    "imported_item_count": 10,
+    "manual_item_count": 2
   }
 ]
 ```
 
 Use the collection `id` for the items request. Display `name` in the
 collection selector, and use `item_count` for an item count if the UI needs it.
+`source` is `"import"`, `"manual"`, or `"virtual"` (for `"other"`). When a
+collection has both `imported_item_count > 0` and `manual_item_count > 0`, the
+UI can display nested branches filtered with `?source=import` and
+`?source=manual`. The synthetic `"other"` entry is omitted when no unassigned
+posts remain.
 
 ### Get a page of saved items
 
@@ -57,6 +65,11 @@ GET /api/v1/collections/{collectionId}/items?page=1&per_page=20
 ```
 
 `page` starts at 1. `per_page` defaults to 20 and must be between 1 and 100.
+Optional query parameters:
+- `cursor` — keyset cursor from `pagination.next_cursor` (cannot be combined with `page > 1`), useful when moving posts out of `"other"` without skipping items.
+- `source` — `"import"` or `"manual"` to filter a collection's items by branch (not valid for `"other"`).
+- `q` — case-insensitive search across caption, title, owner name/username, and hashtags.
+
 The response includes the selected collection, the page of saved posts, and
 pagination totals:
 
@@ -66,9 +79,12 @@ pagination totals:
     "id": "collection-uuid",
     "name": "Design ideas",
     "source_name": "Design ideas",
+    "source": "import",
     "collection_type": "Default",
     "privacy": "Private",
-    "updated_at_source": null
+    "updated_at_source": null,
+    "imported_item_count": 10,
+    "manual_item_count": 2
   },
   "items": [
     {
@@ -83,6 +99,7 @@ pagination totals:
       "owner_username": "tryholo.ai",
       "owner_url": "https://www.instagram.com/tryholo.ai/",
       "saved_at": "2026-12-05T13:22:15Z",
+      "membership_source": "import",
       "raw_data": {}
     }
   ],
@@ -90,10 +107,32 @@ pagination totals:
     "page": 1,
     "per_page": 20,
     "total_items": 12,
-    "total_pages": 1
+    "total_pages": 1,
+    "next_cursor": null,
+    "has_more": false
   }
 }
 ```
+
+### Manage manual collections and `"Other"` items
+
+- `POST /api/v1/collections` with `{ "name": "New Category" }` creates a manual
+  collection (`201 Created`). Returns `400` for empty/overlong/reserved names or
+  names containing emojis, and `409 Conflict` (with `conflicting_collection`) if
+  the name matches or is too similar to an existing collection.
+- `PATCH /api/v1/collections/{id}` with `{ "name": "Renamed" }` renames a manual
+  collection (`403` for exported collections or `"other"`).
+- `DELETE /api/v1/collections/{id}` deletes a manual collection (`403` for
+  exported collections or `"other"`); items with no remaining collection return
+  to `"other"`.
+- `POST /api/v1/collections/{id}/items` with `{ "item_ids": ["uuid"] }` moves
+  one or more unassigned (`"other"`) posts into `{id}` atomically (`409` if any
+  item already belongs to a collection).
+- `DELETE /api/v1/collections/{id}/items/{itemId}` undoes a manual assignment
+  (`403` if `membership_source` is `"import"`).
+- `POST /api/v1/items/{itemId}/move` with
+  `{ "from_collection_id": "uuid", "to_collection_id": "uuid" }` moves a
+  manually-assigned post to a different collection (`403` if imported).
 
 The `raw_data` object is retained source-export data; use the normalized fields
 for routine display. Use `canonical_url` as the permalink when embedding or
