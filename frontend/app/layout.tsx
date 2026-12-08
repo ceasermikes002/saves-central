@@ -1,32 +1,34 @@
 import type { Metadata, Viewport } from "next";
-import { Manrope } from "next/font/google";
+import { Outfit } from "next/font/google";
 import { SoundEffects } from "@/components/ui/sound";
 import "./globals.css";
 
-const manrope = Manrope({
-  variable: "--font-manrope",
+const outfit = Outfit({
+  variable: "--font-outfit",
   subsets: ["latin"],
   weight: ["400", "500", "600", "700"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "Saves Central",
-  description: "Browse saved social media posts",
+  title: "Saves Central — A quiet desk for everything you save",
+  description:
+    "Import your saved social posts into a fast, personal library. Browse collections without the feed and organize unassigned saves.",
 };
 
 export const viewport: Viewport = {
-  themeColor: "#f7f7f6",
+  themeColor: "#FFFDF8",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${manrope.variable} h-full antialiased`}
+      className={`${outfit.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
         <a href="#main-content" className="skip-link">
-          Skip to saved posts
+          Skip to main content
         </a>
         <SoundEffects>{children}</SoundEffects>
       </body>
