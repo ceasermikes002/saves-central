@@ -1,5 +1,9 @@
 import { buildLoginRedirectPath } from "../auth-redirect";
 import {
+  parseLibraryCollectionSummary,
+  parseMembershipSource,
+} from "../collections-api";
+import {
   ApiRequestError,
   cacheRequest,
   clearApiResponseCache,
@@ -8,11 +12,13 @@ import {
 } from "../saved-library-api";
 import type {
   LibraryCollection,
+  LibraryItemBase,
   LibraryPage,
+  ListItemsOptions,
   PlatformLibraryApi,
 } from "../saved-library-types";
 
-export interface InstagramSavedPost {
+export interface InstagramSavedPost extends LibraryItemBase {
   id: string;
   url: string;
   canonical_url?: string;
@@ -37,18 +43,7 @@ function nullableString(value: unknown, field: string): string | null {
 }
 
 function parseCollection(value: unknown): LibraryCollection {
-  if (!isRecord(value)) {
-    throw new Error("The Instagram collections response was invalid.");
-  }
-  if (typeof value.item_count !== "number") {
-    throw new Error("The Instagram collection response has an invalid item count.");
-  }
-
-  return {
-    id: requiredString(value.id, "collection ID"),
-    name: requiredString(value.name, "collection name"),
-    itemCount: value.item_count,
-  };
+  return parseLibraryCollectionSummary(value, "Instagram");
 }
 
 function parsePost(value: unknown): InstagramSavedPost {
@@ -69,6 +64,7 @@ function parsePost(value: unknown): InstagramSavedPost {
     owner_name: nullableString(value.owner_name, "owner name"),
     owner_username: nullableString(value.owner_username, "owner username"),
     saved_at: nullableString(value.saved_at, "saved date"),
+    membership_source: parseMembershipSource(value.membership_source),
   };
 }
 
@@ -77,7 +73,11 @@ function parseItemsPage(value: unknown): LibraryPage<InstagramSavedPost> {
     throw new Error("The Instagram saved-post page response was invalid.");
   }
 
-  const { page, total_pages: totalPages } = value.pagination;
+  const {
+    page,
+    total_pages: totalPages,
+    total_items: totalItems,
+  } = value.pagination;
   if (
     typeof page !== "number" ||
     typeof totalPages !== "number" ||
@@ -87,10 +87,15 @@ function parseItemsPage(value: unknown): LibraryPage<InstagramSavedPost> {
     throw new Error("The Instagram saved-post pagination was invalid.");
   }
 
+  const items = value.items.map(parsePost);
   return {
-    items: value.items.map(parsePost),
+    items,
     page,
     totalPages,
+    totalItems:
+      typeof totalItems === "number" && Number.isInteger(totalItems)
+        ? totalItems
+        : items.length,
   };
 }
 
@@ -292,9 +297,11 @@ export function importInstagramExport({
 }
 
 export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {
+  platform: "instagram",
+
   async listCollections(signal) {
     const load = async () => {
-      const data = await requestJson("/api/v1/collections", signal);
+      const data = await requestJson("/api/v1/collections?platform=instagram", signal);
       if (!Array.isArray(data)) {
         throw new Error("The Instagram collections response was invalid.");
       }
@@ -305,11 +312,25 @@ export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {
       : cacheRequest("instagram:collections", load);
   },
 
-  async listItems(collectionId, page, perPage, signal) {
+  async listItems(
+    collectionId,
+    page,
+    perPage,
+    signal,
+    options?: ListItemsOptions,
+  ) {
     const query = new URLSearchParams({
+      platform: "instagram",
       page: String(page),
       per_page: String(perPage),
     });
+    if (options?.source) {
+      query.set("source", options.source);
+    }
+    const trimmedSearch = options?.query?.trim();
+    if (trimmedSearch) {
+      query.set("q", trimmedSearch);
+    }
     const path = `/api/v1/collections/${encodeURIComponent(collectionId)}/items?${query}`;
 
     const load = async () => {
@@ -325,7 +346,7 @@ export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {
         throw error;
       }
     };
-    const cacheKey = `instagram:collection:${collectionId}:page:${page}:per-page:${perPage}`;
+    const cacheKey = `instagram:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
     return signal ? load() : cacheRequest(cacheKey, load);
   },
 };

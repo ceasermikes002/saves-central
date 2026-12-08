@@ -1,0 +1,1293 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { Loader } from "@/components/ui/loader";
+import { CollectionSelect } from "./collection-select";
+import {
+  OTHER_COLLECTION_ID,
+  createManualCollection,
+  deleteManualCollection,
+  moveUnassignedItems,
+  reassignManualItem,
+  renameManualCollection,
+  undoManualItemMove,
+} from "../lib/collections-api";
+import { instagramLibraryApi } from "../lib/platforms/instagram-api";
+import { xLibraryApi } from "../lib/platforms/x-api";
+import type {
+  LibraryCollection,
+  LibraryItemBase,
+  LibraryPage,
+  MembershipSource,
+  PlatformLibraryApi,
+} from "../lib/saved-library-types";
+
+const ORGANIZE_PAGE_SIZE = 20;
+const MAX_COLLECTION_NAME_LENGTH = 80;
+
+type OrganizePlatform = "instagram" | "x";
+
+interface OrganizablePost extends LibraryItemBase {
+  id: string;
+  url: string;
+  canonical_url?: string;
+  caption: string | null;
+  title: string | null;
+  hashtags: string[];
+  owner_name: string | null;
+  owner_username: string | null;
+  saved_at: string | null;
+}
+
+interface FeedbackNotice {
+  message: string;
+  undo?: { collectionId: string; itemId: string };
+}
+
+function getPlatformApi(
+  platform: OrganizePlatform,
+): PlatformLibraryApi<OrganizablePost> {
+  return platform === "instagram" ? instagramLibraryApi : xLibraryApi;
+}
+
+function toErrorMessage(caught: unknown, fallback: string): string {
+  return caught instanceof Error && caught.message.trim()
+    ? caught.message
+    : fallback;
+}
+
+function formatSavedDate(iso: string | null): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
+    parsed,
+  );
+}
+
+function formatCollectionOrigin(source: LibraryCollection["source"]): string {
+  switch (source) {
+    case "manual":
+      return "Custom";
+    case "virtual":
+      return "Unassigned";
+    default:
+      return "Export";
+  }
+}
+
+interface PlatformOrganizeSettingsProps {
+  platform: OrganizePlatform;
+}
+
+/**
+ * Full collection & saved-post organizing workbench under `/settings/instagram` and `/settings/x`.
+ *
+ * Supports creating, renaming, and deleting manual collections; searching and filtering mixed
+ * imported/manual branches; single and bulk moving of unassigned `"Other"` posts; and reassigning
+ * or undoing manually-added posts.
+ */
+export function PlatformOrganizeSettings({
+  platform,
+}: PlatformOrganizeSettingsProps) {
+  const api = useMemo(() => getPlatformApi(platform), [platform]);
+  const platformLabel = platform === "instagram" ? "Instagram" : "X";
+  const itemNoun = platform === "instagram" ? "post" : "bookmark";
+  const itemPlural = platform === "instagram" ? "posts" : "bookmarks";
+
+  const [collections, setCollections] = useState<LibraryCollection[]>([]);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<
+    string | null
+  >(null);
+  const [sourceFilter, setSourceFilter] = useState<MembershipSource | null>(
+    null,
+  );
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [page, setPage] = useState(1);
+
+  const [pageData, setPageData] = useState<LibraryPage<OrganizablePost> | null>(
+    null,
+  );
+  const [loadingCollections, setLoadingCollections] = useState(true);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [mutating, setMutating] = useState(false);
+  const [notice, setNotice] = useState<FeedbackNotice | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Left-pane collection creation & inline management state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newCollectionName, setNewCollectionName] = useState("");
+  const [manageMode, setManageMode] = useState<"idle" | "rename" | "delete">(
+    "idle",
+  );
+  const [managedId, setManagedId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  // Right-pane bulk selection & destination state
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [targetCollectionId, setTargetCollectionId] = useState<string>("");
+  const [inlineCreateTarget, setInlineCreateTarget] = useState(false);
+  const [inlineTargetName, setInlineTargetName] = useState("");
+  const [rowTargets, setRowTargets] = useState<Record<string, string>>({});
+
+  const collectionReqRef = useRef(0);
+  const itemsReqRef = useRef(0);
+
+  // Debounce live search queries so typing does not fire a request on every keystroke.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchInput.trim());
+      setPage(1);
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const loadCollections = useCallback(
+    async (options?: { silent?: boolean; preferredId?: string | null }) => {
+      const reqId = ++collectionReqRef.current;
+      if (!options?.silent) {
+        setLoadingCollections(true);
+        setLoadError(null);
+      }
+      try {
+        const result = await api.listCollections();
+        if (reqId !== collectionReqRef.current) return null;
+        setCollections(result);
+        setSelectedCollectionId((current) => {
+          const preferred = options?.preferredId;
+          if (preferred && result.some((c) => c.id === preferred)) {
+            return preferred;
+          }
+          if (current && result.some((c) => c.id === current)) {
+            return current;
+          }
+          // Default to "Other" when unassigned posts exist so users land directly on triage.
+          const other = result.find((c) => c.id === OTHER_COLLECTION_ID);
+          return other?.id ?? result[0]?.id ?? null;
+        });
+        return result;
+      } catch (caught) {
+        if (reqId !== collectionReqRef.current) return null;
+        if (!options?.silent) {
+          setCollections([]);
+          setSelectedCollectionId(null);
+          setPageData(null);
+          setLoadError(toErrorMessage(caught, "Could not load collections."));
+        }
+        return null;
+      } finally {
+        if (!options?.silent && reqId === collectionReqRef.current) {
+          setLoadingCollections(false);
+        }
+      }
+    },
+    [api],
+  );
+
+  const loadItems = useCallback(
+    async (
+      collectionId: string,
+      pageNum: number,
+      options?: {
+        source?: MembershipSource | null;
+        query?: string;
+        silent?: boolean;
+      },
+    ) => {
+      const reqId = ++itemsReqRef.current;
+      if (!options?.silent) {
+        setLoadingItems(true);
+        setLoadError(null);
+      }
+      try {
+        const result = await api.listItems(
+          collectionId,
+          pageNum,
+          ORGANIZE_PAGE_SIZE,
+          undefined,
+          {
+            source: options?.source ?? null,
+            query: options?.query ?? "",
+          },
+        );
+        if (reqId !== itemsReqRef.current) return null;
+        setPageData(result);
+        setSelectedItemIds([]);
+        return result;
+      } catch (caught) {
+        if (reqId !== itemsReqRef.current) return null;
+        setPageData(null);
+        setLoadError(
+          toErrorMessage(caught, `Could not load ${platformLabel} ${itemPlural}.`),
+        );
+        return null;
+      } finally {
+        if (!options?.silent && reqId === itemsReqRef.current) {
+          setLoadingItems(false);
+        }
+      }
+    },
+    [api, itemPlural, platformLabel],
+  );
+
+  useEffect(() => {
+    // Starts initial asynchronous fetch of the platform's collections.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadCollections();
+    return () => {
+      collectionReqRef.current += 1;
+      itemsReqRef.current += 1;
+    };
+  }, [loadCollections]);
+
+  useEffect(() => {
+    if (!selectedCollectionId) return;
+    // Starts asynchronous fetch for the active collection, page, branch, and search query.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadItems(selectedCollectionId, page, {
+      source: sourceFilter,
+      query: debouncedQuery,
+    });
+  }, [selectedCollectionId, page, sourceFilter, debouncedQuery, loadItems]);
+
+  const activePageData = selectedCollectionId ? pageData : null;
+
+  const selectedCollection =
+    collections.find((c) => c.id === selectedCollectionId) ?? null;
+  const isOther = selectedCollection?.id === OTHER_COLLECTION_ID;
+  const isManualCollection = selectedCollection?.source === "manual";
+  const hasMixedBranches = Boolean(
+    selectedCollection &&
+      selectedCollection.source !== "virtual" &&
+      selectedCollection.importedItemCount > 0 &&
+      selectedCollection.manualItemCount > 0,
+  );
+  const activeManageMode =
+    selectedCollection && managedId === selectedCollection.id
+      ? manageMode
+      : "idle";
+
+  // Sort "Other" first in the organizer list so unassigned triage stays prominent.
+  const orderedCollections = useMemo(() => {
+    const other = collections.filter((c) => c.id === OTHER_COLLECTION_ID);
+    const rest = collections.filter((c) => c.id !== OTHER_COLLECTION_ID);
+    return [...other, ...rest];
+  }, [collections]);
+
+  const destinationCollections = useMemo(
+    () =>
+      collections.filter(
+        (c) => c.id !== OTHER_COLLECTION_ID && c.id !== selectedCollectionId,
+      ),
+    [collections, selectedCollectionId],
+  );
+
+  const effectiveTargetId = destinationCollections.some(
+    (c) => c.id === targetCollectionId,
+  )
+    ? targetCollectionId
+    : (destinationCollections[0]?.id ?? "");
+
+  const countFormatter = new Intl.NumberFormat();
+  const visibleItems = activePageData?.items ?? [];
+  const allOnPageSelected =
+    visibleItems.length > 0 &&
+    visibleItems.every((item) => selectedItemIds.includes(item.id));
+
+  const handleSelectCollection = (id: string) => {
+    setSelectedCollectionId(id);
+    setSourceFilter(null);
+    setSearchInput("");
+    setDebouncedQuery("");
+    setPage(1);
+    setSelectedItemIds([]);
+    setManageMode("idle");
+    setManagedId(null);
+    setActionError(null);
+  };
+
+  const refreshAfterMutation = async (
+    collectionId: string,
+    updatedCollections: LibraryCollection[] | null,
+    fallbackId: string | null,
+  ): Promise<boolean> => {
+    const stillExists = updatedCollections?.find((c) => c.id === collectionId);
+    if (!stillExists) {
+      setSourceFilter(null);
+      setPage(1);
+      if (fallbackId && updatedCollections?.some((c) => c.id === fallbackId)) {
+        setSelectedCollectionId(fallbackId);
+      }
+      return false;
+    }
+
+    const branchEmptied =
+      (sourceFilter === "manual" && stillExists.manualItemCount === 0) ||
+      (sourceFilter === "import" && stillExists.importedItemCount === 0);
+    if (branchEmptied) {
+      setSourceFilter(null);
+      setPage(1);
+      return true;
+    }
+
+    const nextPageData = await loadItems(collectionId, page, {
+      source: sourceFilter,
+      query: debouncedQuery,
+      silent: true,
+    });
+    if (nextPageData && nextPageData.items.length === 0 && page > 1) {
+      setPage(Math.max(1, Math.min(page - 1, nextPageData.totalPages || 1)));
+    }
+    return true;
+  };
+
+  const handleCreateCollection = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = newCollectionName.trim();
+    if (!trimmed || mutating) return;
+
+    setMutating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const created = await createManualCollection(platform, trimmed);
+      await loadCollections({ silent: true, preferredId: created.id });
+      setSelectedCollectionId(created.id);
+      setTargetCollectionId(created.id);
+      setSourceFilter(null);
+      setPage(1);
+      setNewCollectionName("");
+      setCreateOpen(false);
+      setNotice({ message: `Created "${created.name}".` });
+    } catch (caught) {
+      setActionError(toErrorMessage(caught, "Could not create collection."));
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleRenameSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!selectedCollection || mutating) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    if (trimmed === selectedCollection.name) {
+      setManageMode("idle");
+      setManagedId(null);
+      return;
+    }
+
+    setMutating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await renameManualCollection(
+        platform,
+        selectedCollection.id,
+        trimmed,
+      );
+      await loadCollections({ silent: true, preferredId: updated.id });
+      setManageMode("idle");
+      setManagedId(null);
+      setNotice({ message: `Renamed to "${updated.name}".` });
+    } catch (caught) {
+      setActionError(toErrorMessage(caught, "Could not rename collection."));
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!selectedCollection || mutating) return;
+    const deletedName = selectedCollection.name;
+    const deletedId = selectedCollection.id;
+
+    setMutating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await deleteManualCollection(platform, deletedId);
+      const preferred =
+        result.returnedToOtherCount > 0 ? OTHER_COLLECTION_ID : null;
+      await loadCollections({ silent: true, preferredId: preferred });
+      setManageMode("idle");
+      setManagedId(null);
+      setSourceFilter(null);
+      setPage(1);
+      const returnedText =
+        result.returnedToOtherCount > 0
+          ? ` ${countFormatter.format(result.returnedToOtherCount)} ${result.returnedToOtherCount === 1 ? itemNoun : itemPlural} returned to Other.`
+          : "";
+      setNotice({ message: `Deleted "${deletedName}".${returnedText}` });
+    } catch (caught) {
+      setActionError(toErrorMessage(caught, "Could not delete collection."));
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleMoveUnassigned = async (
+    itemIds: string[],
+    destinationId: string,
+  ) => {
+    if (itemIds.length === 0 || !destinationId || mutating) return;
+    const destName =
+      collections.find((c) => c.id === destinationId)?.name ?? "collection";
+
+    setMutating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const result = await moveUnassignedItems(
+        platform,
+        destinationId,
+        itemIds,
+      );
+      setTargetCollectionId(destinationId);
+      const updated = await loadCollections({
+        silent: true,
+        preferredId: OTHER_COLLECTION_ID,
+      });
+      const stayedInOther = await refreshAfterMutation(
+        OTHER_COLLECTION_ID,
+        updated,
+        destinationId,
+      );
+      const movedLabel =
+        result.movedCount === 1
+          ? `Moved 1 ${itemNoun} to "${destName}".`
+          : `Moved ${countFormatter.format(result.movedCount)} ${itemPlural} to "${destName}".`;
+      setNotice({
+        message: stayedInOther ? movedLabel : `${movedLabel} Other is now empty.`,
+        undo:
+          result.movedItemIds.length === 1
+            ? { collectionId: destinationId, itemId: result.movedItemIds[0] }
+            : undefined,
+      });
+    } catch (caught) {
+      setActionError(toErrorMessage(caught, `Could not move ${itemPlural}.`));
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleCreateTargetAndMove = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = inlineTargetName.trim();
+    if (!trimmed || mutating) return;
+    const idsToMove =
+      selectedItemIds.length > 0
+        ? selectedItemIds
+        : visibleItems[0]
+          ? [visibleItems[0].id]
+          : [];
+    if (idsToMove.length === 0) return;
+
+    setMutating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const created = await createManualCollection(platform, trimmed);
+      const result = await moveUnassignedItems(platform, created.id, idsToMove);
+      setTargetCollectionId(created.id);
+      setInlineTargetName("");
+      setInlineCreateTarget(false);
+      const updated = await loadCollections({
+        silent: true,
+        preferredId: OTHER_COLLECTION_ID,
+      });
+      const stayedInOther = await refreshAfterMutation(
+        OTHER_COLLECTION_ID,
+        updated,
+        created.id,
+      );
+      const countCopy =
+        result.movedCount === 1
+          ? `1 ${itemNoun}`
+          : `${countFormatter.format(result.movedCount)} ${itemPlural}`;
+      setNotice({
+        message: stayedInOther
+          ? `Created "${created.name}" and moved ${countCopy} there.`
+          : `Created "${created.name}" and moved ${countCopy} there. Other is now empty.`,
+        undo:
+          result.movedItemIds.length === 1
+            ? { collectionId: created.id, itemId: result.movedItemIds[0] }
+            : undefined,
+      });
+    } catch (caught) {
+      setActionError(
+        toErrorMessage(caught, "Could not create collection and move items."),
+      );
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleReassignItem = async (itemId: string, toCollectionId: string) => {
+    if (!selectedCollectionId || !toCollectionId || mutating) return;
+    const destName =
+      collections.find((c) => c.id === toCollectionId)?.name ?? "collection";
+
+    setMutating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      await reassignManualItem(
+        platform,
+        itemId,
+        selectedCollectionId,
+        toCollectionId,
+      );
+      const updated = await loadCollections({
+        silent: true,
+        preferredId: selectedCollectionId,
+      });
+      await refreshAfterMutation(selectedCollectionId, updated, toCollectionId);
+      setNotice({ message: `Moved ${itemNoun} to "${destName}".` });
+    } catch (caught) {
+      setActionError(toErrorMessage(caught, `Could not move ${itemNoun}.`));
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const handleUndoMove = async (collectionId: string, itemId: string) => {
+    if (mutating) return;
+
+    setMutating(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      await undoManualItemMove(platform, collectionId, itemId);
+      const viewingSource = selectedCollectionId === collectionId;
+      const preferred = viewingSource ? collectionId : OTHER_COLLECTION_ID;
+      const updated = await loadCollections({
+        silent: true,
+        preferredId: preferred,
+      });
+      if (viewingSource) {
+        await refreshAfterMutation(collectionId, updated, OTHER_COLLECTION_ID);
+      } else if (selectedCollectionId === OTHER_COLLECTION_ID) {
+        await loadItems(OTHER_COLLECTION_ID, page, {
+          query: debouncedQuery,
+          silent: true,
+        });
+      }
+      setNotice({ message: `Returned ${itemNoun} to Other.` });
+    } catch (caught) {
+      setActionError(
+        toErrorMessage(caught, `Could not return ${itemNoun} to Other.`),
+      );
+    } finally {
+      setMutating(false);
+    }
+  };
+
+  const toggleItemSelection = (id: string) => {
+    setSelectedItemIds((current) =>
+      current.includes(id)
+        ? current.filter((entry) => entry !== id)
+        : [...current, id],
+    );
+  };
+
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      setSelectedItemIds([]);
+    } else {
+      setSelectedItemIds(visibleItems.map((item) => item.id));
+    }
+  };
+
+  if (loadingCollections) {
+    return (
+      <div className="organize-empty-state" role="status" aria-live="polite">
+        <Loader
+          variant="dots"
+          size={24}
+          speed={1}
+          label={`Loading ${platformLabel} collections…`}
+        />
+        <span>Loading {platformLabel} collections…</span>
+      </div>
+    );
+  }
+
+  if (loadError && collections.length === 0) {
+    return (
+      <div className="x-empty-connect" role="alert">
+        <h2>Couldn’t load {platformLabel} collections</h2>
+        <p>{loadError}</p>
+        <div className="import-actions">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void loadCollections()}
+          >
+            Try again
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (collections.length === 0) {
+    return (
+      <div className="x-empty-connect">
+        <h2>No {platformLabel} saves to organize yet</h2>
+        <p>
+          {platform === "instagram"
+            ? "Import your Instagram JSON export first, then come back here to sort unassigned posts and manage custom collections."
+            : "Connect your X account and sync your bookmarks first, then come back here to sort unassigned bookmarks and manage custom collections."}
+        </p>
+        <div className="import-actions">
+          <Link
+            href={`/library?view=import&platform=${platform}`}
+            className="landing-btn-primary landing-btn-sm"
+          >
+            {platform === "instagram" ? "Import Instagram saves" : "Connect X"}
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="organize-workbench">
+      {(actionError || notice) && (
+        <div
+          className={`collection-feedback${actionError ? " is-error" : ""}`}
+          role={actionError ? "alert" : "status"}
+          aria-live="polite"
+        >
+          <span>{actionError ?? notice?.message}</span>
+          <div className="collection-feedback-actions">
+            {!actionError && notice?.undo && (
+              <button
+                type="button"
+                className="collection-feedback-undo"
+                disabled={mutating}
+                onClick={() => {
+                  const undo = notice.undo;
+                  if (undo) {
+                    void handleUndoMove(undo.collectionId, undo.itemId);
+                  }
+                }}
+              >
+                Undo
+              </button>
+            )}
+            <button
+              type="button"
+              className="collection-feedback-dismiss"
+              onClick={() => {
+                setActionError(null);
+                setNotice(null);
+              }}
+              aria-label="Dismiss message"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="organize-grid">
+        <aside className="organize-collections-pane" aria-label={`${platformLabel} collections`}>
+          <div className="organize-pane-head">
+            <h2>Collections</h2>
+            <Button
+              type="button"
+              size="sm"
+              variant={createOpen ? "secondary" : "outline"}
+              disabled={mutating}
+              onClick={() => {
+                setCreateOpen((open) => !open);
+                setNewCollectionName("");
+                setActionError(null);
+              }}
+            >
+              {createOpen ? "Close" : "+ New"}
+            </Button>
+          </div>
+
+          {createOpen && (
+            <form
+              className="organize-create-form"
+              onSubmit={handleCreateCollection}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  setCreateOpen(false);
+                  setNewCollectionName("");
+                }
+              }}
+            >
+              <input
+                type="text"
+                aria-label="New collection name"
+                value={newCollectionName}
+                onChange={(event) => setNewCollectionName(event.target.value)}
+                maxLength={MAX_COLLECTION_NAME_LENGTH}
+                placeholder="Collection name"
+                autoFocus
+                disabled={mutating}
+                className="organize-input"
+              />
+              <Button
+                type="submit"
+                size="sm"
+                disabled={mutating || newCollectionName.trim().length === 0}
+              >
+                {mutating ? "Creating…" : "Create collection"}
+              </Button>
+            </form>
+          )}
+
+          <ul className="organize-collection-list">
+            {orderedCollections.map((collection) => {
+              const isSelected = collection.id === selectedCollectionId;
+              return (
+                <li key={collection.id}>
+                  <button
+                    type="button"
+                    aria-current={isSelected ? "true" : undefined}
+                    onClick={() => handleSelectCollection(collection.id)}
+                    className={`organize-collection-row${isSelected ? " is-active" : ""}`}
+                  >
+                    <span className="organize-collection-copy">
+                      <span className="organize-collection-name">
+                        {collection.name}
+                      </span>
+                      <span className="organize-collection-origin">
+                        {formatCollectionOrigin(collection.source)}
+                      </span>
+                    </span>
+                    <span className="organize-collection-count">
+                      {countFormatter.format(collection.itemCount)}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </aside>
+
+        <section className="organize-posts-pane" aria-label="Collection items">
+          {selectedCollection && (
+            <div className="organize-posts-head">
+              <div className="organize-posts-title-row">
+                <div>
+                  <h2>{selectedCollection.name}</h2>
+                  <p className="organize-posts-subtitle">
+                    {isOther
+                      ? `Select ${itemPlural} below to sort them into your collections.`
+                      : isManualCollection
+                        ? `Custom collection · ${countFormatter.format(selectedCollection.itemCount)} ${selectedCollection.itemCount === 1 ? itemNoun : itemPlural}`
+                        : `Imported collection · ${countFormatter.format(selectedCollection.itemCount)} ${selectedCollection.itemCount === 1 ? itemNoun : itemPlural}`}
+                  </p>
+                </div>
+
+                {isManualCollection && activeManageMode === "idle" && (
+                  <div className="collection-manage-actions">
+                    <button
+                      type="button"
+                      className="collection-manage-link"
+                      disabled={mutating}
+                      onClick={() => {
+                        setManagedId(selectedCollection.id);
+                        setRenameDraft(selectedCollection.name);
+                        setManageMode("rename");
+                        setActionError(null);
+                      }}
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      className="collection-manage-link is-danger"
+                      disabled={mutating}
+                      onClick={() => {
+                        setManagedId(selectedCollection.id);
+                        setManageMode("delete");
+                        setActionError(null);
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {isManualCollection && activeManageMode === "rename" && (
+                <form
+                  className="collection-inline-form is-compact"
+                  onSubmit={handleRenameSubmit}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      setManageMode("idle");
+                      setManagedId(null);
+                    }
+                  }}
+                >
+                  <input
+                    type="text"
+                    aria-label="Rename collection"
+                    value={renameDraft}
+                    onChange={(event) => setRenameDraft(event.target.value)}
+                    maxLength={MAX_COLLECTION_NAME_LENGTH}
+                    autoFocus
+                    disabled={mutating}
+                    className="organize-input"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={mutating || renameDraft.trim().length === 0}
+                  >
+                    {mutating ? "Saving…" : "Save"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={mutating}
+                    onClick={() => {
+                      setManageMode("idle");
+                      setManagedId(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </form>
+              )}
+
+              {isManualCollection && activeManageMode === "delete" && (
+                <div className="collection-delete-confirm" role="alert">
+                  <span>
+                    Delete &ldquo;{selectedCollection.name}&rdquo;?
+                    {selectedCollection.itemCount > 0
+                      ? ` ${countFormatter.format(selectedCollection.itemCount)} ${selectedCollection.itemCount === 1 ? itemNoun : itemPlural} will return to Other.`
+                      : ""}
+                  </span>
+                  <div className="collection-inline-actions">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      disabled={mutating}
+                      onClick={handleConfirmDelete}
+                    >
+                      {mutating ? "Deleting…" : "Delete"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={mutating}
+                      onClick={() => {
+                        setManageMode("idle");
+                        setManagedId(null);
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <div className="organize-toolbar">
+                <input
+                  type="search"
+                  aria-label={`Search ${selectedCollection.name}`}
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                  placeholder="Filter by caption, author, or #tag…"
+                  className="organize-search-input"
+                />
+
+                {hasMixedBranches && (
+                  <div
+                    className="collection-branch-filter"
+                    role="group"
+                    aria-label="Filter items by source"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={sourceFilter === null}
+                      className={`collection-branch-pill${sourceFilter === null ? " is-active" : ""}`}
+                      onClick={() => {
+                        setSourceFilter(null);
+                        setPage(1);
+                      }}
+                    >
+                      All{" "}
+                      <span className="collection-branch-count">
+                        {countFormatter.format(selectedCollection.itemCount)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={sourceFilter === "import"}
+                      className={`collection-branch-pill${sourceFilter === "import" ? " is-active" : ""}`}
+                      onClick={() => {
+                        setSourceFilter("import");
+                        setPage(1);
+                      }}
+                    >
+                      Imported{" "}
+                      <span className="collection-branch-count">
+                        {countFormatter.format(
+                          selectedCollection.importedItemCount,
+                        )}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={sourceFilter === "manual"}
+                      className={`collection-branch-pill${sourceFilter === "manual" ? " is-active" : ""}`}
+                      onClick={() => {
+                        setSourceFilter("manual");
+                        setPage(1);
+                      }}
+                    >
+                      Added{" "}
+                      <span className="collection-branch-count">
+                        {countFormatter.format(
+                          selectedCollection.manualItemCount,
+                        )}
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {isOther && visibleItems.length > 0 && (
+                <div className="organize-bulk-bar">
+                  <label className="organize-select-all">
+                    <input
+                      type="checkbox"
+                      checked={allOnPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                      disabled={mutating}
+                    />
+                    <span>
+                      {selectedItemIds.length > 0
+                        ? `${countFormatter.format(selectedItemIds.length)} selected`
+                        : "Select all on page"}
+                    </span>
+                  </label>
+
+                  {inlineCreateTarget || destinationCollections.length === 0 ? (
+                    <form
+                      className="organize-bulk-controls"
+                      onSubmit={handleCreateTargetAndMove}
+                    >
+                      <input
+                        type="text"
+                        aria-label="New collection name for move"
+                        value={inlineTargetName}
+                        onChange={(event) =>
+                          setInlineTargetName(event.target.value)
+                        }
+                        maxLength={MAX_COLLECTION_NAME_LENGTH}
+                        placeholder="New collection name"
+                        disabled={mutating}
+                        className="organize-input"
+                      />
+                      <Button
+                        type="submit"
+                        size="sm"
+                        disabled={
+                          mutating || inlineTargetName.trim().length === 0
+                        }
+                      >
+                        {mutating
+                          ? "Moving…"
+                          : selectedItemIds.length > 0
+                            ? `Create & move (${selectedItemIds.length})`
+                            : "Create & move first"}
+                      </Button>
+                      {destinationCollections.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={mutating}
+                          onClick={() => {
+                            setInlineCreateTarget(false);
+                            setInlineTargetName("");
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                      )}
+                    </form>
+                  ) : (
+                    <div className="organize-bulk-controls">
+                      <CollectionSelect
+                        collections={destinationCollections}
+                        value={effectiveTargetId}
+                        onChange={setTargetCollectionId}
+                        ariaLabel="Destination collection"
+                        disabled={mutating}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          mutating ||
+                          selectedItemIds.length === 0 ||
+                          !effectiveTargetId
+                        }
+                        onClick={() =>
+                          void handleMoveUnassigned(
+                            selectedItemIds,
+                            effectiveTargetId,
+                          )
+                        }
+                      >
+                        {mutating
+                          ? "Moving…"
+                          : selectedItemIds.length > 0
+                            ? `Move selected (${selectedItemIds.length})`
+                            : "Move selected"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={mutating}
+                        onClick={() => setInlineCreateTarget(true)}
+                      >
+                        + New
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {loadingItems ? (
+            <div className="organize-list-message" role="status" aria-live="polite">
+              Loading {itemPlural}…
+            </div>
+          ) : loadError ? (
+            <div className="organize-list-message" role="alert">
+              <span>{loadError}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => {
+                  if (selectedCollectionId) {
+                    void loadItems(selectedCollectionId, page, {
+                      source: sourceFilter,
+                      query: debouncedQuery,
+                    });
+                  }
+                }}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : visibleItems.length === 0 ? (
+            <div className="organize-list-message">
+              {debouncedQuery
+                ? `No ${itemPlural} match "${debouncedQuery}".`
+                : isOther
+                  ? `No unassigned ${itemPlural} left.`
+                  : `No ${itemPlural} in this collection yet.`}
+            </div>
+          ) : (
+            <ul className="organize-post-list">
+              {visibleItems.map((item) => {
+                const permalink = item.canonical_url || item.url;
+                const author =
+                  item.owner_name ||
+                  (item.owner_username ? `@${item.owner_username}` : null) ||
+                  `${platformLabel} ${itemNoun}`;
+                const snippet =
+                  item.caption?.trim() ||
+                  item.title?.trim() ||
+                  `No caption stored for this ${itemNoun}.`;
+                const savedLabel = formatSavedDate(item.saved_at);
+                const checked = selectedItemIds.includes(item.id);
+                const isManualItem = item.membership_source === "manual";
+                const rowTarget =
+                  rowTargets[item.id] &&
+                  destinationCollections.some(
+                    (c) => c.id === rowTargets[item.id],
+                  )
+                    ? rowTargets[item.id]
+                    : (destinationCollections[0]?.id ?? "");
+
+                return (
+                  <li
+                    key={item.id}
+                    className={`organize-post-row${checked ? " is-selected" : ""}`}
+                  >
+                    {isOther && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${author}`}
+                        checked={checked}
+                        onChange={() => toggleItemSelection(item.id)}
+                        disabled={mutating}
+                        className="organize-row-checkbox"
+                      />
+                    )}
+
+                    <div className="organize-post-body">
+                      <div className="organize-post-meta">
+                        <strong className="organize-post-author">
+                          {author}
+                        </strong>
+                        {item.owner_username && item.owner_name && (
+                          <span className="organize-post-handle">
+                            @{item.owner_username}
+                          </span>
+                        )}
+                        {savedLabel && (
+                          <span className="organize-post-date">
+                            {savedLabel}
+                          </span>
+                        )}
+                        <a
+                          href={permalink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="organize-post-external"
+                        >
+                          Open
+                        </a>
+                      </div>
+                      <p className="organize-post-snippet">{snippet}</p>
+                    </div>
+
+                    <div className="organize-post-actions">
+                      {isOther ? (
+                        effectiveTargetId ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={mutating}
+                            onClick={() =>
+                              void handleMoveUnassigned(
+                                [item.id],
+                                effectiveTargetId,
+                              )
+                            }
+                          >
+                            Move
+                          </Button>
+                        ) : null
+                      ) : isManualItem ? (
+                        <>
+                          {destinationCollections.length > 0 && (
+                            <div className="organize-row-reassign">
+                              <CollectionSelect
+                                collections={destinationCollections}
+                                value={rowTarget}
+                                onChange={(nextId) =>
+                                  setRowTargets((current) => ({
+                                    ...current,
+                                    [item.id]: nextId,
+                                  }))
+                                }
+                                ariaLabel={`Move ${author} to collection`}
+                                disabled={mutating}
+                                compact
+                              />
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={mutating || !rowTarget}
+                                onClick={() =>
+                                  void handleReassignItem(item.id, rowTarget)
+                                }
+                              >
+                                Move
+                              </Button>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            className="collection-manage-link"
+                            disabled={mutating}
+                            onClick={() => {
+                              if (selectedCollectionId) {
+                                void handleUndoMove(
+                                  selectedCollectionId,
+                                  item.id,
+                                );
+                              }
+                            }}
+                          >
+                            Return to Other
+                          </button>
+                        </>
+                      ) : (
+                        <span className="organize-imported-pill">Imported</span>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {activePageData && activePageData.totalPages > 1 && (
+            <div className="organize-pagination">
+              <span className="organize-pagination-meta">
+                Page {countFormatter.format(activePageData.page)} of{" "}
+                {countFormatter.format(activePageData.totalPages)} ·{" "}
+                {countFormatter.format(activePageData.totalItems)}{" "}
+                {activePageData.totalItems === 1 ? itemNoun : itemPlural}
+              </span>
+              <div className="organize-pagination-buttons">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={page <= 1 || loadingItems}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={page >= activePageData.totalPages || loadingItems}
+                  onClick={() =>
+                    setPage((p) =>
+                      Math.min(activePageData.totalPages, p + 1),
+                    )
+                  }
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

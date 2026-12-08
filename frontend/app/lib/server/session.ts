@@ -60,6 +60,10 @@ export async function getServerSession(): Promise<ServerSessionResult> {
         email: data.user.email,
         name: typeof data.user.name === "string" ? data.user.name : null,
         image: typeof data.user.image === "string" ? data.user.image : null,
+        emailVerifiedAt:
+          typeof data.user.email_verified_at === "string"
+            ? data.user.email_verified_at
+            : null,
       },
     };
   } catch {

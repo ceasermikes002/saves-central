@@ -22,6 +22,14 @@ function serializeSearchParams(params: LibrarySearchParams): string {
   return encoded ? `?${encoded}` : "";
 }
 
+function firstSearchParam(
+  value: string | string[] | undefined,
+): string | null {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value[0] ?? null;
+  return null;
+}
+
 async function AuthenticatedLibrary({
   searchParams,
 }: {
@@ -51,7 +59,13 @@ async function AuthenticatedLibrary({
     );
   }
 
-  return <LibraryWorkspace initialUser={session.user} />;
+  return (
+    <LibraryWorkspace
+      initialUser={session.user}
+      initialViewParam={firstSearchParam(resolvedParams.view)}
+      initialPlatformParam={firstSearchParam(resolvedParams.platform)}
+    />
+  );
 }
 
 export default function LibraryPage({

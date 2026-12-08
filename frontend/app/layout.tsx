@@ -13,7 +13,7 @@ const outfit = Outfit({
 export const metadata: Metadata = {
   title: "Saves Central — A quiet desk for everything you save",
   description:
-    "Import your saved social posts into a fast, personal library. Browse collections without the feed and organize unassigned saves.",
+    "Import Instagram saves and sync X bookmarks into one fast, private library. Browse collections out of the feed and organize unassigned saves.",
 };
 
 export const viewport: Viewport = {

@@ -8,9 +8,7 @@ import { instagramLibraryApi } from "../lib/platforms/instagram-api";
 
 export function InstagramLibrary() {
   const library = useSavedLibrary(instagramLibraryApi);
-  const selectedCollection = library.collections.find(
-    (collection) => collection.id === library.selectedCollectionId,
-  );
+  const selectedCollection = library.selectedCollection;
   const numberFormatter = new Intl.NumberFormat();
 
   return (
@@ -40,8 +38,10 @@ export function InstagramLibrary() {
           }
           emptyItemsMessage={
             selectedCollection?.id === "other"
-              ? "Saved posts outside your collections will appear here."
-              : "Save something on Instagram and it will appear in this collection."
+              ? "Saved posts outside your collections appear here. Organize them anytime under Settings → Instagram."
+              : selectedCollection?.source === "manual"
+                ? "Add posts to this custom collection under Settings → Instagram."
+                : "Save something on Instagram and it will appear in this collection."
           }
           onRetry={library.retry}
           onNavigate={library.navigate}

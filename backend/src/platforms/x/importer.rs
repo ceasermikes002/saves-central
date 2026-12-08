@@ -1,0 +1,1159 @@
+//! X OAuth connection management, incremental bookmark sync, and periodic background worker.
+
+use super::{
+    client::{XApiClient, XApiError},
+    crypto::{TokenCipher, generate_oauth_state, generate_pkce_pair},
+    models::{NormalizedXBookmark, XBookmarkFolder, XConnectionStatusResponse, normalize_tweet},
+};
+use crate::repositories::collections::platform_collections_lock_key;
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
+use uuid::Uuid;
+
+const PLATFORM_X: &str = "x";
+const OAUTH_STATE_TTL_MINUTES: i64 = 10;
+const TOKEN_REFRESH_BUFFER_SECS: i64 = 300;
+const STALE_SYNC_LOCK_MINUTES: i64 = 30;
+const MAX_BOOKMARK_PAGES: usize = 10;
+const INITIAL_PAGE_SIZE: usize = 100;
+const INCREMENTAL_FIRST_PAGE_SIZE: usize = 25;
+const CONSECUTIVE_KNOWN_STOP_THRESHOLD: usize = 5;
+const ITEM_UPSERT_CHUNK_SIZE: usize = 250;
+const SCHEDULED_ERROR_RETRY_HOURS: i64 = 6;
+
+/// Reason a bookmark sync run was initiated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncTrigger {
+    Initial,
+    Manual,
+    Scheduled,
+}
+
+impl SyncTrigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Manual => "manual",
+            Self::Scheduled => "scheduled",
+        }
+    }
+}
+
+/// Summary returned after an X bookmark sync completes.
+#[derive(Debug, Clone)]
+pub struct XSyncOutcome {
+    pub batch_id: Uuid,
+    pub fetched_items: usize,
+    pub new_items: usize,
+    pub imported_collections: usize,
+}
+
+/// Structured errors returned by X integration operations.
+#[derive(Debug)]
+pub enum XSyncError {
+    NotConnected,
+    ReauthRequired(String),
+    AlreadyInProgress,
+    CooldownActive {
+        next_manual_sync_at: DateTime<Utc>,
+    },
+    InvalidOAuthState,
+    Api(XApiError),
+    Crypto(String),
+    Database(sqlx::Error),
+}
+
+impl fmt::Display for XSyncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotConnected => write!(f, "No X account is connected"),
+            Self::ReauthRequired(msg) => {
+                write!(f, "Your X connection expired. Reconnect X to continue: {msg}")
+            }
+            Self::AlreadyInProgress => write!(f, "An X bookmark sync is already in progress"),
+            Self::CooldownActive {
+                next_manual_sync_at,
+            } => write!(
+                f,
+                "Manual X sync is limited to once every 24 hours. Next sync available at {}",
+                next_manual_sync_at.to_rfc3339()
+            ),
+            Self::InvalidOAuthState => {
+                write!(f, "The X authorization session expired or is invalid. Please try again.")
+            }
+            Self::Api(error) => write!(f, "{error}"),
+            Self::Crypto(msg) => write!(f, "Token encryption error: {msg}"),
+            Self::Database(error) => write!(f, "Database error: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for XSyncError {}
+
+impl From<sqlx::Error> for XSyncError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ConnectionRow {
+    external_user_id: String,
+    external_username: Option<String>,
+    external_display_name: Option<String>,
+    access_token_encrypted: String,
+    refresh_token_encrypted: Option<String>,
+    token_expires_at: Option<DateTime<Utc>>,
+    status: String,
+    last_synced_at: Option<DateTime<Utc>>,
+    last_manual_sync_at: Option<DateTime<Utc>>,
+    next_scheduled_sync_at: Option<DateTime<Utc>>,
+    sync_in_progress: bool,
+    last_sync_error: Option<String>,
+    last_batch_id: Option<Uuid>,
+    updated_at: DateTime<Utc>,
+}
+
+/// Starts an X OAuth 2.0 PKCE handshake for `user_id` and returns the X authorization URL.
+pub async fn start_oauth_connect(
+    pool: &PgPool,
+    client: &XApiClient,
+    user_id: i64,
+) -> Result<String, XSyncError> {
+    let state = generate_oauth_state();
+    let (pkce_verifier, code_challenge) = generate_pkce_pair();
+    let expires_at = Utc::now() + Duration::minutes(OAUTH_STATE_TTL_MINUTES);
+
+    // Opportunistically prune expired OAuth handshakes to keep the table compact.
+    let _ = sqlx::query("DELETE FROM platform_oauth_states WHERE expires_at <= NOW()")
+        .execute(pool)
+        .await;
+
+    sqlx::query(
+        r#"
+        INSERT INTO platform_oauth_states (state, user_id, platform, pkce_verifier, expires_at)
+        VALUES ($1, $2, $3, $4, $5)
+        "#,
+    )
+    .bind(&state)
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .bind(&pkce_verifier)
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+
+    client
+        .build_authorize_url(&state, &code_challenge)
+        .map_err(XSyncError::Api)
+}
+
+/// Completes the X OAuth 2.0 callback, stores encrypted tokens, and prepares for initial sync.
+pub async fn complete_oauth_callback(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+    user_id: i64,
+    code: &str,
+    state: &str,
+) -> Result<(), XSyncError> {
+    let pkce_verifier: Option<String> = sqlx::query_scalar(
+        r#"
+        DELETE FROM platform_oauth_states
+        WHERE state = $1
+          AND user_id = $2
+          AND platform = $3
+          AND expires_at > NOW()
+        RETURNING pkce_verifier
+        "#,
+    )
+    .bind(state)
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .fetch_optional(pool)
+    .await?;
+
+    let pkce_verifier = pkce_verifier.ok_or(XSyncError::InvalidOAuthState)?;
+
+    let tokens = client
+        .exchange_code(code, &pkce_verifier)
+        .await
+        .map_err(XSyncError::Api)?;
+    let me = client
+        .fetch_me(&tokens.access_token)
+        .await
+        .map_err(XSyncError::Api)?;
+
+    let encrypted_access = cipher
+        .encrypt(&tokens.access_token)
+        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
+    let encrypted_refresh = tokens
+        .refresh_token
+        .as_deref()
+        .map(|raw| cipher.encrypt(raw))
+        .transpose()
+        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
+
+    let token_expires_at = tokens
+        .expires_in
+        .map(|secs| Utc::now() + Duration::seconds(secs.max(0)));
+    let next_scheduled_sync_at =
+        Utc::now() + Duration::days(client.config().auto_sync_interval_days);
+
+    sqlx::query(
+        r#"
+        INSERT INTO platform_connections (
+            id, user_id, platform, external_user_id, external_username, external_display_name,
+            access_token_encrypted, refresh_token_encrypted, token_expires_at, scope,
+            status, next_scheduled_sync_at, sync_in_progress, last_sync_error, updated_at
+        )
+        VALUES (
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10,
+            'connected', $11, FALSE, NULL, NOW()
+        )
+        ON CONFLICT (user_id, platform) DO UPDATE
+        SET external_user_id = EXCLUDED.external_user_id,
+            external_username = EXCLUDED.external_username,
+            external_display_name = EXCLUDED.external_display_name,
+            access_token_encrypted = EXCLUDED.access_token_encrypted,
+            refresh_token_encrypted = COALESCE(EXCLUDED.refresh_token_encrypted, platform_connections.refresh_token_encrypted),
+            token_expires_at = EXCLUDED.token_expires_at,
+            scope = EXCLUDED.scope,
+            status = 'connected',
+            next_scheduled_sync_at = COALESCE(platform_connections.next_scheduled_sync_at, EXCLUDED.next_scheduled_sync_at),
+            sync_in_progress = FALSE,
+            last_sync_error = NULL,
+            updated_at = NOW()
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .bind(&me.id)
+    .bind(me.username.as_deref())
+    .bind(me.name.as_deref())
+    .bind(&encrypted_access)
+    .bind(encrypted_refresh.as_deref())
+    .bind(token_expires_at)
+    .bind(tokens.scope.as_deref())
+    .bind(next_scheduled_sync_at)
+    .execute(pool)
+    .await?;
+
+    tracing::info!(
+        user_id,
+        x_user_id = %me.id,
+        x_username = ?me.username,
+        "Connected X account via OAuth 2.0 PKCE"
+    );
+
+    Ok(())
+}
+
+/// Returns the user's current X connection status, saved-item count, and sync cooldown windows.
+pub async fn get_connection_status(
+    pool: &PgPool,
+    user_id: i64,
+    configured: bool,
+    auto_sync_interval_days: i64,
+    manual_sync_cooldown_hours: i64,
+) -> Result<XConnectionStatusResponse, sqlx::Error> {
+    let total_saved_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform = $2",
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .fetch_one(pool)
+    .await?;
+
+    let row = sqlx::query_as::<_, ConnectionRow>(
+        r#"
+        SELECT external_user_id, external_username, external_display_name,
+               access_token_encrypted, refresh_token_encrypted, token_expires_at,
+               status, last_synced_at, last_manual_sync_at, next_scheduled_sync_at,
+               sync_in_progress, last_sync_error, last_batch_id, updated_at
+        FROM platform_connections
+        WHERE user_id = $1 AND platform = $2
+        "#,
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .fetch_optional(pool)
+    .await?;
+
+    let Some(conn) = row else {
+        return Ok(XConnectionStatusResponse {
+            configured,
+            connected: false,
+            status: None,
+            x_user_id: None,
+            x_username: None,
+            x_display_name: None,
+            sync_in_progress: false,
+            last_synced_at: None,
+            last_manual_sync_at: None,
+            next_manual_sync_at: None,
+            next_scheduled_sync_at: None,
+            can_manual_sync: false,
+            last_sync_error: None,
+            last_batch_id: None,
+            total_saved_items,
+            auto_sync_interval_days,
+            manual_sync_cooldown_hours,
+        });
+    };
+
+    let now = Utc::now();
+    let sync_in_progress = conn.sync_in_progress
+        && conn.updated_at > now - Duration::minutes(STALE_SYNC_LOCK_MINUTES);
+    let next_manual_sync_at = conn
+        .last_manual_sync_at
+        .map(|ts| ts + Duration::hours(manual_sync_cooldown_hours));
+    let cooldown_passed = next_manual_sync_at.is_none_or(|ts| now >= ts);
+    let can_manual_sync =
+        configured && conn.status != "reauth_required" && !sync_in_progress && cooldown_passed;
+
+    Ok(XConnectionStatusResponse {
+        configured,
+        connected: true,
+        status: Some(conn.status),
+        x_user_id: Some(conn.external_user_id),
+        x_username: conn.external_username,
+        x_display_name: conn.external_display_name,
+        sync_in_progress,
+        last_synced_at: conn.last_synced_at,
+        last_manual_sync_at: conn.last_manual_sync_at,
+        next_manual_sync_at,
+        next_scheduled_sync_at: conn.next_scheduled_sync_at,
+        can_manual_sync,
+        last_sync_error: conn.last_sync_error,
+        last_batch_id: conn.last_batch_id,
+        total_saved_items,
+        auto_sync_interval_days,
+        manual_sync_cooldown_hours,
+    })
+}
+
+/// Disconnects the user's X OAuth integration while preserving already-synced bookmarks locally.
+pub async fn disconnect_x(pool: &PgPool, user_id: i64) -> Result<bool, sqlx::Error> {
+    let _ = sqlx::query(
+        "DELETE FROM platform_oauth_states WHERE user_id = $1 AND platform = $2",
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .execute(pool)
+    .await;
+
+    let result = sqlx::query(
+        "DELETE FROM platform_connections WHERE user_id = $1 AND platform = $2",
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .execute(pool)
+    .await?;
+
+    Ok(result.rows_affected() > 0)
+}
+
+/// Runs a full (initial) or incremental (manual/scheduled) X bookmark sync for `user_id`.
+///
+/// Enforces:
+/// - Single active sync per user (preventing concurrent single-use refresh token rotation races).
+/// - 24-hour cooldown on successful manual syncs (failures do not burn the cooldown).
+/// - 14-day scheduled cadence reset whenever an initial or manual sync succeeds.
+/// - Best-effort X Premium folder import that degrades cleanly for non-Premium accounts.
+pub async fn sync_user_bookmarks(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+    user_id: i64,
+    trigger: SyncTrigger,
+) -> Result<XSyncOutcome, XSyncError> {
+    let claimed = claim_sync_slot(pool, client, user_id, trigger).await?;
+    let batch_id = create_x_batch(pool, user_id, trigger).await?;
+
+    let outcome = execute_claimed_sync(pool, client, cipher, user_id, batch_id, trigger, claimed).await;
+
+    match outcome {
+        Ok(result) => {
+            finalize_successful_sync(pool, client, user_id, batch_id, trigger).await?;
+            tracing::info!(
+                user_id,
+                %batch_id,
+                trigger = trigger.as_str(),
+                fetched_items = result.fetched_items,
+                new_items = result.new_items,
+                imported_collections = result.imported_collections,
+                "Completed X bookmark sync"
+            );
+            Ok(result)
+        }
+        Err(error) => {
+            let reauth = matches!(
+                error,
+                XSyncError::ReauthRequired(_) | XSyncError::Api(XApiError::InvalidGrant(_))
+            );
+            let message = error.to_string();
+            tracing::warn!(
+                user_id,
+                %batch_id,
+                trigger = trigger.as_str(),
+                reauth,
+                error = %message,
+                "X bookmark sync failed"
+            );
+            let _ = finalize_failed_sync(pool, user_id, batch_id, &message, reauth).await;
+            Err(error)
+        }
+    }
+}
+
+/// Atomically claims `sync_in_progress` for `(user_id, 'x')` and validates cooldown rules.
+async fn claim_sync_slot(
+    pool: &PgPool,
+    client: &XApiClient,
+    user_id: i64,
+    trigger: SyncTrigger,
+) -> Result<ConnectionRow, XSyncError> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query_as::<_, ConnectionRow>(
+        r#"
+        SELECT external_user_id, external_username, external_display_name,
+               access_token_encrypted, refresh_token_encrypted, token_expires_at,
+               status, last_synced_at, last_manual_sync_at, next_scheduled_sync_at,
+               sync_in_progress, last_sync_error, last_batch_id, updated_at
+        FROM platform_connections
+        WHERE user_id = $1 AND platform = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(XSyncError::NotConnected)?;
+
+    let now = Utc::now();
+    if row.status == "reauth_required" {
+        return Err(XSyncError::ReauthRequired(
+            row.last_sync_error
+                .unwrap_or_else(|| "OAuth token needs to be re-authorized".to_owned()),
+        ));
+    }
+
+    if row.sync_in_progress && row.updated_at > now - Duration::minutes(STALE_SYNC_LOCK_MINUTES) {
+        return Err(XSyncError::AlreadyInProgress);
+    }
+
+    if trigger == SyncTrigger::Manual {
+        if let Some(last_manual) = row.last_manual_sync_at {
+            let next_allowed =
+                last_manual + Duration::hours(client.config().manual_sync_cooldown_hours);
+            if now < next_allowed {
+                return Err(XSyncError::CooldownActive {
+                    next_manual_sync_at: next_allowed,
+                });
+            }
+        }
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE platform_connections
+        SET sync_in_progress = TRUE,
+            updated_at = NOW()
+        WHERE user_id = $1 AND platform = $2
+        "#,
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row)
+}
+
+async fn create_x_batch(
+    pool: &PgPool,
+    user_id: i64,
+    trigger: SyncTrigger,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO import_batches (id, user_id, platform, status, trigger_source)
+        VALUES ($1, $2, $3, 'processing', $4)
+        "#,
+    )
+    .bind(id)
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .bind(trigger.as_str())
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+async fn execute_claimed_sync(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+    user_id: i64,
+    batch_id: Uuid,
+    trigger: SyncTrigger,
+    mut conn: ConnectionRow,
+) -> Result<XSyncOutcome, XSyncError> {
+    let mut access_token = ensure_fresh_access_token(pool, client, cipher, user_id, &mut conn).await?;
+
+    // Load known tweet IDs so incremental syncs can stop early instead of re-reading all 800 items.
+    let existing_ids: HashSet<String> = sqlx::query_scalar(
+        "SELECT identity_key FROM saved_items WHERE user_id = $1 AND platform = $2",
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+
+    let incremental = trigger != SyncTrigger::Initial && !existing_ids.is_empty();
+    let sync_started_at = Utc::now();
+
+    let mut normalized_items: Vec<NormalizedXBookmark> = Vec::new();
+    let mut seen_in_run: HashSet<String> = HashSet::new();
+    let mut pagination_token: Option<String> = None;
+    let mut consecutive_known: usize = 0;
+
+    for page_idx in 0..MAX_BOOKMARK_PAGES {
+        let page_size = if incremental && page_idx == 0 {
+            INCREMENTAL_FIRST_PAGE_SIZE
+        } else {
+            INITIAL_PAGE_SIZE
+        };
+
+        let response = match client
+            .fetch_bookmarks_page(
+                &access_token,
+                &conn.external_user_id,
+                pagination_token.as_deref(),
+                page_size,
+            )
+            .await
+        {
+            Ok(resp) => resp,
+            Err(XApiError::Unauthorized(_)) => {
+                // Access token may have been invalidated server-side; rotate once and retry.
+                access_token =
+                    force_refresh_access_token(pool, client, cipher, user_id, &mut conn).await?;
+                client
+                    .fetch_bookmarks_page(
+                        &access_token,
+                        &conn.external_user_id,
+                        pagination_token.as_deref(),
+                        page_size,
+                    )
+                    .await
+                    .map_err(XSyncError::Api)?
+            }
+            Err(error) => return Err(XSyncError::Api(error)),
+        };
+
+        let tweets = response.data.unwrap_or_default();
+        if tweets.is_empty() {
+            break;
+        }
+
+        let includes = response.includes.unwrap_or_default();
+        let users_by_id: HashMap<&str, _> = includes
+            .users
+            .iter()
+            .map(|user| (user.id.as_str(), user))
+            .collect();
+        let media_by_key: HashMap<&str, _> = includes
+            .media
+            .iter()
+            .map(|media| (media.media_key.as_str(), media))
+            .collect();
+
+        let mut hit_known_boundary = false;
+        for tweet in &tweets {
+            if !seen_in_run.insert(tweet.id.clone()) {
+                continue;
+            }
+            let position_offset_ms = i64::try_from(normalized_items.len()).unwrap_or(0);
+            let saved_at = sync_started_at - Duration::milliseconds(position_offset_ms);
+            let item = normalize_tweet(tweet, &users_by_id, &media_by_key, saved_at);
+            normalized_items.push(item);
+
+            if incremental {
+                if existing_ids.contains(&tweet.id) {
+                    consecutive_known += 1;
+                    if consecutive_known >= CONSECUTIVE_KNOWN_STOP_THRESHOLD {
+                        hit_known_boundary = true;
+                        break;
+                    }
+                } else {
+                    consecutive_known = 0;
+                }
+            }
+        }
+
+        if hit_known_boundary {
+            break;
+        }
+
+        pagination_token = response.meta.and_then(|meta| meta.next_token);
+        if pagination_token.is_none() {
+            break;
+        }
+    }
+
+    let fetched_items = normalized_items.len();
+    let new_items = normalized_items
+        .iter()
+        .filter(|item| !existing_ids.contains(&item.tweet_id))
+        .count();
+
+    // Best-effort X Premium folder fetch. Non-Premium accounts return None/empty and never fail.
+    let folder_assignments =
+        fetch_optional_folders(client, &access_token, &conn.external_user_id).await;
+
+    let imported_collections = persist_x_sync(
+        pool,
+        user_id,
+        batch_id,
+        &normalized_items,
+        &folder_assignments,
+    )
+    .await?;
+
+    Ok(XSyncOutcome {
+        batch_id,
+        fetched_items,
+        new_items,
+        imported_collections,
+    })
+}
+
+async fn ensure_fresh_access_token(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+    user_id: i64,
+    conn: &mut ConnectionRow,
+) -> Result<String, XSyncError> {
+    let needs_refresh = conn
+        .token_expires_at
+        .is_none_or(|exp| exp <= Utc::now() + Duration::seconds(TOKEN_REFRESH_BUFFER_SECS));
+
+    if !needs_refresh {
+        return cipher
+            .decrypt(&conn.access_token_encrypted)
+            .map_err(|error| XSyncError::Crypto(error.to_string()));
+    }
+
+    if conn.refresh_token_encrypted.is_none() {
+        // Fall back to existing access token if no refresh token was granted.
+        return cipher
+            .decrypt(&conn.access_token_encrypted)
+            .map_err(|error| XSyncError::Crypto(error.to_string()));
+    }
+
+    force_refresh_access_token(pool, client, cipher, user_id, conn).await
+}
+
+async fn force_refresh_access_token(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+    user_id: i64,
+    conn: &mut ConnectionRow,
+) -> Result<String, XSyncError> {
+    let encrypted_refresh = conn
+        .refresh_token_encrypted
+        .as_deref()
+        .ok_or_else(|| XSyncError::ReauthRequired("No refresh token available".to_owned()))?;
+    let refresh_token = cipher
+        .decrypt(encrypted_refresh)
+        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
+
+    let refreshed = client
+        .refresh_access_token(&refresh_token)
+        .await
+        .map_err(|error| match error {
+            XApiError::InvalidGrant(msg) | XApiError::Unauthorized(msg) => {
+                XSyncError::ReauthRequired(msg)
+            }
+            other => XSyncError::Api(other),
+        })?;
+
+    let new_encrypted_access = cipher
+        .encrypt(&refreshed.access_token)
+        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
+    let new_encrypted_refresh = refreshed
+        .refresh_token
+        .as_deref()
+        .map(|raw| cipher.encrypt(raw))
+        .transpose()
+        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
+    let new_expires_at = refreshed
+        .expires_in
+        .map(|secs| Utc::now() + Duration::seconds(secs.max(0)));
+
+    // Immediately persist rotated refresh token so a crash mid-sync never loses single-use state.
+    sqlx::query(
+        r#"
+        UPDATE platform_connections
+        SET access_token_encrypted = $3,
+            refresh_token_encrypted = COALESCE($4, refresh_token_encrypted),
+            token_expires_at = $5,
+            scope = COALESCE($6, scope),
+            status = 'connected',
+            updated_at = NOW()
+        WHERE user_id = $1 AND platform = $2
+        "#,
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .bind(&new_encrypted_access)
+    .bind(new_encrypted_refresh.as_deref())
+    .bind(new_expires_at)
+    .bind(refreshed.scope.as_deref())
+    .execute(pool)
+    .await?;
+
+    conn.access_token_encrypted = new_encrypted_access;
+    if new_encrypted_refresh.is_some() {
+        conn.refresh_token_encrypted = new_encrypted_refresh;
+    }
+    conn.token_expires_at = new_expires_at;
+
+    Ok(refreshed.access_token)
+}
+
+async fn fetch_optional_folders(
+    client: &XApiClient,
+    access_token: &str,
+    x_user_id: &str,
+) -> Vec<(XBookmarkFolder, Vec<String>)> {
+    let folders = match client
+        .fetch_bookmark_folders_best_effort(access_token, x_user_id)
+        .await
+    {
+        Ok(Some(folders)) if !folders.is_empty() => folders,
+        Ok(_) => return Vec::new(),
+        Err(error) => {
+            tracing::info!(
+                x_user_id,
+                error = %error,
+                "Skipping optional X bookmark folder sync"
+            );
+            return Vec::new();
+        }
+    };
+
+    let mut result = Vec::with_capacity(folders.len());
+    for folder in folders {
+        match client
+            .fetch_folder_tweet_ids_best_effort(access_token, x_user_id, &folder.id)
+            .await
+        {
+            Ok(tweet_ids) => result.push((folder, tweet_ids)),
+            Err(error) => {
+                tracing::warn!(
+                    x_user_id,
+                    folder_id = %folder.id,
+                    error = %error,
+                    "Could not fetch tweet IDs for X bookmark folder; continuing sync"
+                );
+            }
+        }
+    }
+    result
+}
+
+/// Persists normalized X bookmarks, optional Premium folders, and updates the import batch record.
+///
+/// Existing `saved_at` timestamps and `source = 'manual'` collection memberships are preserved
+/// across syncs so user organization in Saves Central is never overwritten.
+async fn persist_x_sync(
+    pool: &PgPool,
+    user_id: i64,
+    batch_id: Uuid,
+    items: &[NormalizedXBookmark],
+    folder_assignments: &[(XBookmarkFolder, Vec<String>)],
+) -> Result<usize, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let lock_key = platform_collections_lock_key(PLATFORM_X, user_id);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&lock_key)
+        .execute(&mut *tx)
+        .await?;
+
+    for chunk in items.chunks(ITEM_UPSERT_CHUNK_SIZE) {
+        upsert_x_items_chunk(&mut tx, user_id, chunk).await?;
+    }
+
+    let mut imported_collections = 0usize;
+    if !folder_assignments.is_empty() {
+        let all_x_items: HashMap<String, Uuid> = sqlx::query_as(
+            "SELECT identity_key, id FROM saved_items WHERE user_id = $1 AND platform = $2",
+        )
+        .bind(user_id)
+        .bind(PLATFORM_X)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+
+        for (folder, tweet_ids) in folder_assignments {
+            let folder_name = folder.name.trim();
+            if folder_name.is_empty() {
+                continue;
+            }
+            let collection_id: Uuid = sqlx::query_scalar(
+                r#"
+                INSERT INTO collections (
+                    id, user_id, platform, name, source, source_name, raw_data, updated_at
+                )
+                VALUES ($1, $2, $3, $4, 'import', $4, $5, NOW())
+                ON CONFLICT (user_id, platform, name) DO UPDATE
+                SET source = 'import',
+                    source_name = EXCLUDED.source_name,
+                    raw_data = EXCLUDED.raw_data,
+                    updated_at = NOW()
+                RETURNING id
+                "#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(user_id)
+            .bind(PLATFORM_X)
+            .bind(folder_name)
+            .bind(json!({ "folder_id": folder.id, "name": folder_name }))
+            .fetch_one(&mut *tx)
+            .await?;
+
+            imported_collections += 1;
+
+            let matching_item_ids: Vec<Uuid> = tweet_ids
+                .iter()
+                .filter_map(|tweet_id| all_x_items.get(tweet_id).copied())
+                .collect();
+
+            if !matching_item_ids.is_empty() {
+                sqlx::query(
+                    r#"
+                    INSERT INTO saved_item_collections (saved_item_id, collection_id, source)
+                    SELECT item_id, $1, 'import'
+                    FROM unnest($2::uuid[]) AS item_id
+                    ON CONFLICT (saved_item_id, collection_id) DO UPDATE
+                    SET source = 'import'
+                    "#,
+                )
+                .bind(collection_id)
+                .bind(&matching_item_ids)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+    }
+
+    let total_items = i32::try_from(items.len()).unwrap_or(i32::MAX);
+    let total_collections = i32::try_from(imported_collections).unwrap_or(i32::MAX);
+
+    sqlx::query(
+        r#"
+        UPDATE import_batches
+        SET status = 'completed',
+            total_items = $3,
+            total_collections = $4,
+            imported_items = $3,
+            imported_collections = $4,
+            completed_at = NOW()
+        WHERE id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(batch_id)
+    .bind(user_id)
+    .bind(total_items)
+    .bind(total_collections)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(imported_collections)
+}
+
+async fn upsert_x_items_chunk(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: i64,
+    chunk: &[NormalizedXBookmark],
+) -> Result<(), sqlx::Error> {
+    let len = chunk.len();
+    let mut ids = Vec::with_capacity(len);
+    let mut identity_keys = Vec::with_capacity(len);
+    let mut external_ids: Vec<Option<String>> = Vec::with_capacity(len);
+    let mut urls = Vec::with_capacity(len);
+    let mut canonical_urls = Vec::with_capacity(len);
+    let mut captions: Vec<Option<String>> = Vec::with_capacity(len);
+    let mut hashtags_json: Vec<Value> = Vec::with_capacity(len);
+    let mut owner_names: Vec<Option<String>> = Vec::with_capacity(len);
+    let mut owner_usernames: Vec<Option<String>> = Vec::with_capacity(len);
+    let mut owner_urls: Vec<Option<String>> = Vec::with_capacity(len);
+    let mut saved_ats: Vec<DateTime<Utc>> = Vec::with_capacity(len);
+    let mut raw_datas: Vec<Value> = Vec::with_capacity(len);
+
+    for item in chunk {
+        ids.push(Uuid::new_v4());
+        identity_keys.push(item.tweet_id.clone());
+        external_ids.push(Some(item.tweet_id.clone()));
+        urls.push(item.url.clone());
+        canonical_urls.push(item.canonical_url.clone());
+        captions.push(item.caption.clone());
+        hashtags_json.push(Value::Array(
+            item.hashtags.iter().cloned().map(Value::String).collect(),
+        ));
+        owner_names.push(item.owner_name.clone());
+        owner_usernames.push(item.owner_username.clone());
+        owner_urls.push(item.owner_url.clone());
+        saved_ats.push(item.saved_at);
+        raw_datas.push(item.raw_data.clone());
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO saved_items (
+            id, user_id, platform, identity_key, external_id, url, canonical_url,
+            caption, title, hashtags, owner_name, owner_username, owner_url,
+            saved_at, raw_data
+        )
+        SELECT
+            v.id,
+            $1,
+            'x',
+            v.identity_key,
+            v.external_id,
+            v.url,
+            v.canonical_url,
+            v.caption,
+            NULL,
+            COALESCE(ARRAY(SELECT jsonb_array_elements_text(v.hashtags_json)), '{}'::text[]),
+            v.owner_name,
+            v.owner_username,
+            v.owner_url,
+            v.saved_at,
+            v.raw_data
+        FROM UNNEST(
+            $2::uuid[],
+            $3::text[],
+            $4::text[],
+            $5::text[],
+            $6::text[],
+            $7::text[],
+            $8::jsonb[],
+            $9::text[],
+            $10::text[],
+            $11::text[],
+            $12::timestamptz[],
+            $13::jsonb[]
+        ) AS v(
+            id, identity_key, external_id, url, canonical_url,
+            caption, hashtags_json, owner_name, owner_username,
+            owner_url, saved_at, raw_data
+        )
+        ON CONFLICT (user_id, platform, identity_key) DO UPDATE
+        SET external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
+            url = EXCLUDED.url,
+            canonical_url = EXCLUDED.canonical_url,
+            caption = COALESCE(EXCLUDED.caption, saved_items.caption),
+            hashtags = CASE
+                WHEN cardinality(EXCLUDED.hashtags) > 0 THEN EXCLUDED.hashtags
+                ELSE saved_items.hashtags
+            END,
+            owner_name = COALESCE(EXCLUDED.owner_name, saved_items.owner_name),
+            owner_username = COALESCE(EXCLUDED.owner_username, saved_items.owner_username),
+            owner_url = COALESCE(EXCLUDED.owner_url, saved_items.owner_url),
+            saved_at = COALESCE(saved_items.saved_at, EXCLUDED.saved_at),
+            raw_data = EXCLUDED.raw_data,
+            updated_at = NOW()
+        "#,
+    )
+    .bind(user_id)
+    .bind(&ids)
+    .bind(&identity_keys)
+    .bind(&external_ids)
+    .bind(&urls)
+    .bind(&canonical_urls)
+    .bind(&captions)
+    .bind(&hashtags_json)
+    .bind(&owner_names)
+    .bind(&owner_usernames)
+    .bind(&owner_urls)
+    .bind(&saved_ats)
+    .bind(&raw_datas)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+async fn finalize_successful_sync(
+    pool: &PgPool,
+    client: &XApiClient,
+    user_id: i64,
+    batch_id: Uuid,
+    trigger: SyncTrigger,
+) -> Result<(), sqlx::Error> {
+    let now = Utc::now();
+    let next_scheduled = now + Duration::days(client.config().auto_sync_interval_days);
+    let update_manual_clock = matches!(trigger, SyncTrigger::Initial | SyncTrigger::Manual);
+
+    sqlx::query(
+        r#"
+        UPDATE platform_connections
+        SET status = 'connected',
+            sync_in_progress = FALSE,
+            last_synced_at = $3,
+            last_manual_sync_at = CASE WHEN $4 THEN $3 ELSE last_manual_sync_at END,
+            next_scheduled_sync_at = $5,
+            last_sync_error = NULL,
+            last_batch_id = $6,
+            updated_at = NOW()
+        WHERE user_id = $1 AND platform = $2
+        "#,
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .bind(now)
+    .bind(update_manual_clock)
+    .bind(next_scheduled)
+    .bind(batch_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+async fn finalize_failed_sync(
+    pool: &PgPool,
+    user_id: i64,
+    batch_id: Uuid,
+    message: &str,
+    reauth_required: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        UPDATE import_batches
+        SET status = 'failed',
+            error_message = $3,
+            completed_at = NOW()
+        WHERE id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(batch_id)
+    .bind(user_id)
+    .bind(message)
+    .execute(pool)
+    .await?;
+
+    let next_status = if reauth_required {
+        "reauth_required"
+    } else {
+        "error"
+    };
+    let retry_at = if reauth_required {
+        None
+    } else {
+        Some(Utc::now() + Duration::hours(SCHEDULED_ERROR_RETRY_HOURS))
+    };
+
+    // Note: `last_manual_sync_at` is intentionally untouched so failed syncs do not burn the 24h cooldown.
+    sqlx::query(
+        r#"
+        UPDATE platform_connections
+        SET status = $3,
+            sync_in_progress = FALSE,
+            next_scheduled_sync_at = $4,
+            last_sync_error = $5,
+            last_batch_id = $6,
+            updated_at = NOW()
+        WHERE user_id = $1 AND platform = $2
+        "#,
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .bind(next_status)
+    .bind(retry_at)
+    .bind(message)
+    .bind(batch_id)
+    .execute(pool)
+    .await?;
+
+    Ok(())
+}
+
+/// Spawns a background Tokio task that periodically checks for X connections whose 14-day
+/// `next_scheduled_sync_at` has elapsed and runs incremental syncs sequentially.
+pub fn spawn_x_sync_worker(pool: PgPool, client: XApiClient, cipher: TokenCipher) {
+    let poll_seconds = client.config().worker_poll_seconds;
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_seconds));
+        // Skip the immediate startup tick so booting the server does not fire API calls right away.
+        interval.tick().await;
+
+        tracing::info!(
+            poll_seconds,
+            auto_sync_interval_days = client.config().auto_sync_interval_days,
+            "Started periodic X bookmark sync worker"
+        );
+
+        loop {
+            interval.tick().await;
+            if let Err(error) = run_due_scheduled_syncs(&pool, &client, &cipher).await {
+                tracing::error!(error = %error, "Periodic X sync scan failed");
+            }
+        }
+    });
+}
+
+async fn run_due_scheduled_syncs(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+) -> Result<(), sqlx::Error> {
+    let due_users: Vec<i64> = sqlx::query_scalar(
+        r#"
+        SELECT user_id
+        FROM platform_connections
+        WHERE platform = $1
+          AND status IN ('connected', 'error')
+          AND sync_in_progress = FALSE
+          AND next_scheduled_sync_at IS NOT NULL
+          AND next_scheduled_sync_at <= NOW()
+        ORDER BY next_scheduled_sync_at ASC
+        LIMIT 5
+        "#,
+    )
+    .bind(PLATFORM_X)
+    .fetch_all(pool)
+    .await?;
+
+    for user_id in due_users {
+        match sync_user_bookmarks(pool, client, cipher, user_id, SyncTrigger::Scheduled).await {
+            Ok(_) => {}
+            Err(XSyncError::AlreadyInProgress) => {}
+            Err(error) => {
+                tracing::warn!(user_id, error = %error, "Scheduled X bookmark sync failed");
+            }
+        }
+    }
+
+    Ok(())
+}

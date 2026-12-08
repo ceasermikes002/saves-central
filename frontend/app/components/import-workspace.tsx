@@ -25,6 +25,7 @@ import {
 } from "../lib/platforms/instagram-api";
 import { platforms, type PlatformId } from "../platforms/platform-registry";
 import { PlatformIcon } from "./platforms/platform-icon";
+import { XImportPanel } from "./x-import-panel";
 
 type InstagramSlotId = "saved_posts" | "saved_collections";
 
@@ -83,11 +84,12 @@ const IMPORT_PROFILES: Record<PlatformId, ImportPlatformProfile> = {
   x: {
     id: "x",
     label: "X",
-    supported: false,
-    subtitle: "Coming soon",
+    supported: true,
+    subtitle: "OAuth sync",
     exportSteps: [
-      "Export your X bookmarks as JSON.",
-      "X import support will be enabled once the backend importer is connected.",
+      "Connect your X account via OAuth 2.0 PKCE to import your existing bookmarks (up to X's 800 most recent).",
+      "Saves Central syncs automatically every 14 days and supports manual refresh once every 24 hours.",
+      "X Premium bookmark folders import automatically; non-Premium saves land in Other for manual collections.",
     ],
   },
 };
@@ -575,7 +577,9 @@ export function ImportWorkspace({
             </div>
           </section>
 
-          {!profile.supported ? (
+          {selectedPlatform === "x" ? (
+            <XImportPanel onOpenLibrary={onOpenLibrary} />
+          ) : !profile.supported ? (
             <section className="import-section" aria-labelledby="import-unavailable-heading">
               <div className="import-card import-unavailable-card">
                 <h2 id="import-unavailable-heading" className="import-unavailable-title">
@@ -969,14 +973,18 @@ export function ImportWorkspace({
 
       <footer className="library-footer">
         <span>
-          {profile.supported
-            ? "Requires saved_posts.json + saved_collections.json"
-            : `Accepted format: .json (${profile.label} coming soon)`}
+          {selectedPlatform === "x"
+            ? "OAuth 2.0 PKCE · Up to 800 most recent bookmarks on initial connect"
+            : profile.supported
+              ? "Requires saved_posts.json + saved_collections.json"
+              : `Accepted format: .json (${profile.label} coming soon)`}
         </span>
         <span>
-          {profile.supported
-            ? "Max 50\u00A0MB combined · Re-imports keep manual categories"
-            : "Only Instagram imports are currently active"}
+          {selectedPlatform === "x"
+            ? "Auto-syncs every 14 days · Manual sync once per 24h"
+            : profile.supported
+              ? "Max 50\u00A0MB combined · Re-imports keep manual categories"
+              : "Instagram and X imports are currently active"}
         </span>
       </footer>
     </div>

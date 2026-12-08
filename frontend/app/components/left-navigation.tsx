@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
@@ -8,7 +8,11 @@ import type { AuthUser } from "../lib/auth-api";
 import type { PlatformEntry, PlatformId } from "../platforms/platform-registry";
 import { PlatformIcon } from "./platforms/platform-icon";
 
-export type WorkspaceView = PlatformId | "import";
+export type WorkspaceView = PlatformId | "import" | "settings";
+
+const subscribeToHydration = () => () => {};
+const getHydrationSnapshot = () => true;
+const getServerHydrationSnapshot = () => false;
 
 interface LeftNavigationProps {
   platforms: readonly PlatformEntry[];
@@ -27,8 +31,17 @@ export function LeftNavigation({
   signingOut = false,
   onSignOut,
 }: LeftNavigationProps) {
+  const hasHydrated = useSyncExternalStore(
+    subscribeToHydration,
+    getHydrationSnapshot,
+    getServerHydrationSnapshot,
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [libraryExpanded, setLibraryExpanded] = useState(true);
+
+  if (!hasHydrated) {
+    return <aside className="sidebar" aria-hidden="true" />;
+  }
 
   return (
     <aside className={`sidebar${sidebarCollapsed ? " is-collapsed" : ""}`}>
@@ -111,7 +124,7 @@ export function LeftNavigation({
         </nav>
       </div>
       <div className="sidebar-divider" aria-hidden="true" />
-      <nav className="sidebar-utility-nav" aria-label="Import">
+      <nav className="sidebar-utility-nav" aria-label="Workspace utilities">
         <button
           type="button"
           data-slot="import-link"
@@ -124,18 +137,35 @@ export function LeftNavigation({
           <ImportIcon />
           <span>Import</span>
         </button>
+        <button
+          type="button"
+          data-slot="settings-link"
+          onClick={() => onSelect("settings")}
+          aria-pressed={selectedView === "settings"}
+          aria-label="Settings"
+          title={sidebarCollapsed ? "Settings" : undefined}
+          className={`platform-link${selectedView === "settings" ? " is-active" : ""}`}
+        >
+          <SettingsIcon />
+          <span>Settings</span>
+        </button>
       </nav>
       <div className="sidebar-footer">
         {user ? (
           <div className="sidebar-account">
-            <div className="sidebar-account-meta" title={user.email}>
+            <button
+              type="button"
+              onClick={() => onSelect("settings")}
+              className="sidebar-account-meta sidebar-account-trigger"
+              title={`${user.email} — Open profile settings`}
+            >
               <span className="sidebar-account-name">
                 {user.name?.trim() || user.email}
               </span>
               {user.name?.trim() ? (
                 <span className="sidebar-account-email">{user.email}</span>
               ) : null}
-            </div>
+            </button>
             {onSignOut ? (
               <button
                 type="button"
@@ -200,6 +230,15 @@ function ImportIcon() {
       <path d="M12 4v10" />
       <path d="m8.25 7.75 3.75-3.75 3.75 3.75" />
       <path d="M4.5 14.5v2.75A2.75 2.75 0 0 0 7.25 20h9.5a2.75 2.75 0 0 0 2.75-2.75V14.5" />
+    </svg>
+  );
+}
+
+function SettingsIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </svg>
   );
 }

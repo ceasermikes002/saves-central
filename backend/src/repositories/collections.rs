@@ -1,11 +1,8 @@
-//! PostgreSQL queries and transactional mutations for Instagram collections.
+//! PostgreSQL queries and transactional mutations for platform-scoped collections.
 
-use crate::platforms::instagram::{
-    collections::{
-        CollectionNameError, ItemCursor, decode_cursor, encode_cursor, escape_like_pattern,
-        validate_collection_name,
-    },
-    importer::instagram_collections_lock_key,
+use crate::platforms::instagram::collections::{
+    CollectionNameError, ItemCursor, decode_cursor, encode_cursor, escape_like_pattern,
+    validate_collection_name,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -13,6 +10,24 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::HashSet;
 use uuid::Uuid;
+
+/// Validates and normalizes a platform identifier for collection/item queries.
+pub fn parse_platform(raw: Option<&str>) -> Result<&'static str, RepoError> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("instagram") => Ok("instagram"),
+        Some("x") => Ok("x"),
+        Some("tiktok") => Ok("tiktok"),
+        Some(other) => Err(RepoError::BadRequest(format!(
+            "Unsupported platform '{other}'; expected 'instagram', 'x', or 'tiktok'"
+        ))),
+    }
+}
+
+/// Builds a per-user, per-platform advisory lock key shared between collection mutations and
+/// platform importers so concurrent writes never race on collection names or memberships.
+pub fn platform_collections_lock_key(platform: &str, user_id: i64) -> String {
+    format!("saves_central:{platform}_collections:{user_id}")
+}
 
 /// Synthetic ID representing unassigned Instagram posts with zero collection memberships.
 pub const OTHER_COLLECTION_ID: &str = "other";
@@ -168,12 +183,13 @@ impl From<CollectionNameError> for RepoError {
     }
 }
 
-/// Lists Instagram collections with total, imported, and manual item counts.
+/// Lists collections for `platform` with total, imported, and manual item counts.
 ///
 /// The synthetic `"Other"` collection is included only when at least one unassigned post exists.
 pub async fn list_collections(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
 ) -> Result<Vec<CollectionSummary>, RepoError> {
     let mut rows = sqlx::query_as::<_, CollectionSummary>(
         r#"
@@ -188,12 +204,13 @@ pub async fn list_collections(
                COUNT(sic.saved_item_id) FILTER (WHERE sic.source = 'manual') AS manual_item_count
         FROM collections c
         LEFT JOIN saved_item_collections sic ON sic.collection_id = c.id
-        WHERE c.user_id = $1 AND c.platform = 'instagram'
+        WHERE c.user_id = $1 AND c.platform = $2
         GROUP BY c.id
         ORDER BY c.name
         "#,
     )
     .bind(user_id)
+    .bind(platform)
     .fetch_all(pool)
     .await?;
 
@@ -202,7 +219,7 @@ pub async fn list_collections(
         SELECT COUNT(*)
         FROM saved_items si
         WHERE si.user_id = $1
-          AND si.platform = 'instagram'
+          AND si.platform = $2
           AND NOT EXISTS (
               SELECT 1
               FROM saved_item_collections sic
@@ -211,6 +228,7 @@ pub async fn list_collections(
         "#,
     )
     .bind(user_id)
+    .bind(platform)
     .fetch_one(pool)
     .await?;
 
@@ -235,6 +253,7 @@ pub async fn list_collections(
 pub async fn get_collection_items(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
     id: &str,
     params: CollectionItemsParams,
 ) -> Result<CollectionItemsResponse, RepoError> {
@@ -311,25 +330,26 @@ pub async fn get_collection_items(
             SELECT COUNT(*)
             FROM saved_items si
             WHERE si.user_id = $1
-              AND si.platform = 'instagram'
+              AND si.platform = $2
               AND NOT EXISTS (
                   SELECT 1 FROM saved_item_collections sic
                   WHERE sic.saved_item_id = si.id
               )
               AND (
-                  $2::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $2 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $2 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $2 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $2 ESCAPE '\'
+                  $3::text IS NULL
+                  OR COALESCE(si.caption, '') ILIKE $3 ESCAPE '\'
+                  OR COALESCE(si.title, '') ILIKE $3 ESCAPE '\'
+                  OR COALESCE(si.owner_name, '') ILIKE $3 ESCAPE '\'
+                  OR COALESCE(si.owner_username, '') ILIKE $3 ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $2 ESCAPE '\'
+                      WHERE tag ILIKE $3 ESCAPE '\'
                   )
               )
             "#,
         )
         .bind(user_id)
+        .bind(platform)
         .bind(&search_pattern)
         .fetch_one(pool)
         .await?;
@@ -341,36 +361,37 @@ pub async fn get_collection_items(
                    NULL::text AS membership_source, si.raw_data
             FROM saved_items si
             WHERE si.user_id = $1
-              AND si.platform = 'instagram'
+              AND si.platform = $2
               AND NOT EXISTS (
                   SELECT 1 FROM saved_item_collections sic
                   WHERE sic.saved_item_id = si.id
               )
               AND (
-                  $2::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $2 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $2 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $2 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $2 ESCAPE '\'
+                  $3::text IS NULL
+                  OR COALESCE(si.caption, '') ILIKE $3 ESCAPE '\'
+                  OR COALESCE(si.title, '') ILIKE $3 ESCAPE '\'
+                  OR COALESCE(si.owner_name, '') ILIKE $3 ESCAPE '\'
+                  OR COALESCE(si.owner_username, '') ILIKE $3 ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $2 ESCAPE '\'
+                      WHERE tag ILIKE $3 ESCAPE '\'
                   )
               )
               AND (
-                  NOT $3
-                  OR ($4 AND (
-                      si.saved_at < $5
-                      OR (si.saved_at = $5 AND si.id > $6)
+                  NOT $4
+                  OR ($5 AND (
+                      si.saved_at < $6
+                      OR (si.saved_at = $6 AND si.id > $7)
                       OR si.saved_at IS NULL
                   ))
-                  OR (NOT $4 AND si.saved_at IS NULL AND si.id > $6)
+                  OR (NOT $5 AND si.saved_at IS NULL AND si.id > $7)
               )
             ORDER BY si.saved_at DESC NULLS LAST, si.id ASC
-            LIMIT $7 OFFSET $8
+            LIMIT $8 OFFSET $9
             "#,
         )
         .bind(user_id)
+        .bind(platform)
         .bind(&search_pattern)
         .bind(has_cursor)
         .bind(cursor_has_ts)
@@ -400,12 +421,13 @@ pub async fn get_collection_items(
                    COUNT(sic.saved_item_id) FILTER (WHERE sic.source = 'manual') AS manual_item_count
             FROM collections c
             LEFT JOIN saved_item_collections sic ON sic.collection_id = c.id
-            WHERE c.id = $1 AND c.user_id = $2 AND c.platform = 'instagram'
+            WHERE c.id = $1 AND c.user_id = $2 AND c.platform = $3
             GROUP BY c.id
             "#,
         )
         .bind(collection_id)
         .bind(user_id)
+        .bind(platform)
         .fetch_optional(pool)
         .await?
         .ok_or_else(|| RepoError::NotFound("Collection not found".to_owned()))?;
@@ -417,23 +439,24 @@ pub async fn get_collection_items(
             INNER JOIN saved_item_collections sic
                 ON sic.saved_item_id = si.id AND sic.collection_id = $1
             WHERE si.user_id = $2
-              AND si.platform = 'instagram'
-              AND ($3::text IS NULL OR sic.source = $3)
+              AND si.platform = $3
+              AND ($4::text IS NULL OR sic.source = $4)
               AND (
-                  $4::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $4 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $4 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $4 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $4 ESCAPE '\'
+                  $5::text IS NULL
+                  OR COALESCE(si.caption, '') ILIKE $5 ESCAPE '\'
+                  OR COALESCE(si.title, '') ILIKE $5 ESCAPE '\'
+                  OR COALESCE(si.owner_name, '') ILIKE $5 ESCAPE '\'
+                  OR COALESCE(si.owner_username, '') ILIKE $5 ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $4 ESCAPE '\'
+                      WHERE tag ILIKE $5 ESCAPE '\'
                   )
               )
             "#,
         )
         .bind(collection_id)
         .bind(user_id)
+        .bind(platform)
         .bind(&source_filter)
         .bind(&search_pattern)
         .fetch_one(pool)
@@ -448,34 +471,35 @@ pub async fn get_collection_items(
             INNER JOIN saved_item_collections sic
                 ON sic.saved_item_id = si.id AND sic.collection_id = $1
             WHERE si.user_id = $2
-              AND si.platform = 'instagram'
-              AND ($3::text IS NULL OR sic.source = $3)
+              AND si.platform = $3
+              AND ($4::text IS NULL OR sic.source = $4)
               AND (
-                  $4::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $4 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $4 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $4 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $4 ESCAPE '\'
+                  $5::text IS NULL
+                  OR COALESCE(si.caption, '') ILIKE $5 ESCAPE '\'
+                  OR COALESCE(si.title, '') ILIKE $5 ESCAPE '\'
+                  OR COALESCE(si.owner_name, '') ILIKE $5 ESCAPE '\'
+                  OR COALESCE(si.owner_username, '') ILIKE $5 ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $4 ESCAPE '\'
+                      WHERE tag ILIKE $5 ESCAPE '\'
                   )
               )
               AND (
-                  NOT $5
-                  OR ($6 AND (
-                      si.saved_at < $7
-                      OR (si.saved_at = $7 AND si.id > $8)
+                  NOT $6
+                  OR ($7 AND (
+                      si.saved_at < $8
+                      OR (si.saved_at = $8 AND si.id > $9)
                       OR si.saved_at IS NULL
                   ))
-                  OR (NOT $6 AND si.saved_at IS NULL AND si.id > $8)
+                  OR (NOT $7 AND si.saved_at IS NULL AND si.id > $9)
               )
             ORDER BY si.saved_at DESC NULLS LAST, si.id ASC
-            LIMIT $9 OFFSET $10
+            LIMIT $10 OFFSET $11
             "#,
         )
         .bind(collection_id)
         .bind(user_id)
+        .bind(platform)
         .bind(&source_filter)
         .bind(&search_pattern)
         .bind(has_cursor)
@@ -522,23 +546,25 @@ pub async fn get_collection_items(
     })
 }
 
-/// Creates a new manual Instagram collection after enforcing emoji and near-duplicate checks.
+/// Creates a new manual collection for `platform` after enforcing emoji and near-duplicate checks.
 pub async fn create_manual_collection(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
     raw_name: &str,
 ) -> Result<CollectionSummary, RepoError> {
     let mut transaction = pool.begin().await?;
-    let lock_key = instagram_collections_lock_key(user_id);
+    let lock_key = platform_collections_lock_key(platform, user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let existing_names: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM collections WHERE user_id = $1 AND platform = 'instagram' ORDER BY name",
+        "SELECT name FROM collections WHERE user_id = $1 AND platform = $2 ORDER BY name",
     )
     .bind(user_id)
+    .bind(platform)
     .fetch_all(&mut *transaction)
     .await?;
 
@@ -548,18 +574,19 @@ pub async fn create_manual_collection(
     sqlx::query(
         r#"
         INSERT INTO collections (id, user_id, platform, name, source, source_name, raw_data)
-        VALUES ($1, $2, 'instagram', $3, 'manual', $3, $4)
+        VALUES ($1, $2, $3, $4, 'manual', $4, $5)
         "#,
     )
     .bind(id)
     .bind(user_id)
+    .bind(platform)
     .bind(&clean_name)
     .bind(json!({}))
     .execute(&mut *transaction)
     .await?;
 
     transaction.commit().await?;
-    tracing::info!(user_id, collection_id = %id, name = %clean_name, "Created manual collection");
+    tracing::info!(user_id, platform, collection_id = %id, name = %clean_name, "Created manual collection");
 
     Ok(CollectionSummary {
         id: id.to_string(),
@@ -574,10 +601,11 @@ pub async fn create_manual_collection(
     })
 }
 
-/// Renames a manual Instagram collection. Exported collections and `"other"` cannot be renamed.
+/// Renames a manual collection. Imported collections and `"other"` cannot be renamed.
 pub async fn rename_manual_collection(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
     id: &str,
     raw_name: &str,
 ) -> Result<CollectionSummary, RepoError> {
@@ -590,31 +618,33 @@ pub async fn rename_manual_collection(
         .map_err(|_| RepoError::BadRequest("Collection ID must be a UUID".to_owned()))?;
 
     let mut transaction = pool.begin().await?;
-    let lock_key = instagram_collections_lock_key(user_id);
+    let lock_key = platform_collections_lock_key(platform, user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let source: Option<String> = sqlx::query_scalar(
-        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = 'instagram'",
+        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3",
     )
     .bind(collection_id)
     .bind(user_id)
+    .bind(platform)
     .fetch_optional(&mut *transaction)
     .await?;
 
     let source = source.ok_or_else(|| RepoError::NotFound("Collection not found".to_owned()))?;
     if source != "manual" {
         return Err(RepoError::Forbidden(
-            "Exported Instagram collections cannot be renamed".to_owned(),
+            "Imported collections cannot be renamed".to_owned(),
         ));
     }
 
     let other_names: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM collections WHERE user_id = $1 AND platform = 'instagram' AND id <> $2 ORDER BY name",
+        "SELECT name FROM collections WHERE user_id = $1 AND platform = $2 AND id <> $3 ORDER BY name",
     )
     .bind(user_id)
+    .bind(platform)
     .bind(collection_id)
     .fetch_all(&mut *transaction)
     .await?;
@@ -624,14 +654,15 @@ pub async fn rename_manual_collection(
     sqlx::query(
         r#"
         UPDATE collections
-        SET name = $3,
-            source_name = $3,
+        SET name = $4,
+            source_name = $4,
             updated_at = NOW()
-        WHERE id = $1 AND user_id = $2 AND platform = 'instagram'
+        WHERE id = $1 AND user_id = $2 AND platform = $3
         "#,
     )
     .bind(collection_id)
     .bind(user_id)
+    .bind(platform)
     .bind(&clean_name)
     .execute(&mut *transaction)
     .await?;
@@ -649,24 +680,26 @@ pub async fn rename_manual_collection(
                COUNT(sic.saved_item_id) FILTER (WHERE sic.source = 'manual') AS manual_item_count
         FROM collections c
         LEFT JOIN saved_item_collections sic ON sic.collection_id = c.id
-        WHERE c.id = $1 AND c.user_id = $2 AND c.platform = 'instagram'
+        WHERE c.id = $1 AND c.user_id = $2 AND c.platform = $3
         GROUP BY c.id
         "#,
     )
     .bind(collection_id)
     .bind(user_id)
+    .bind(platform)
     .fetch_one(&mut *transaction)
     .await?;
 
     transaction.commit().await?;
-    tracing::info!(user_id, %collection_id, name = %clean_name, "Renamed manual collection");
+    tracing::info!(user_id, platform, %collection_id, name = %clean_name, "Renamed manual collection");
     Ok(summary)
 }
 
-/// Deletes a manual Instagram collection, cascading its memberships so orphaned posts return to `"Other"`.
+/// Deletes a manual collection, cascading its memberships so orphaned posts return to `"Other"`.
 pub async fn delete_manual_collection(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
     id: &str,
 ) -> Result<DeleteCollectionResult, RepoError> {
     if id == OTHER_COLLECTION_ID {
@@ -678,24 +711,25 @@ pub async fn delete_manual_collection(
         .map_err(|_| RepoError::BadRequest("Collection ID must be a UUID".to_owned()))?;
 
     let mut transaction = pool.begin().await?;
-    let lock_key = instagram_collections_lock_key(user_id);
+    let lock_key = platform_collections_lock_key(platform, user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let source: Option<String> = sqlx::query_scalar(
-        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = 'instagram'",
+        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3",
     )
     .bind(collection_id)
     .bind(user_id)
+    .bind(platform)
     .fetch_optional(&mut *transaction)
     .await?;
 
     let source = source.ok_or_else(|| RepoError::NotFound("Collection not found".to_owned()))?;
     if source != "manual" {
         return Err(RepoError::Forbidden(
-            "Exported Instagram collections cannot be deleted".to_owned(),
+            "Imported collections cannot be deleted".to_owned(),
         ));
     }
 
@@ -716,24 +750,26 @@ pub async fn delete_manual_collection(
     .fetch_one(&mut *transaction)
     .await?;
 
-    sqlx::query("DELETE FROM collections WHERE id = $1 AND user_id = $2 AND platform = 'instagram'")
+    sqlx::query("DELETE FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3")
         .bind(collection_id)
         .bind(user_id)
+        .bind(platform)
         .execute(&mut *transaction)
         .await?;
 
     transaction.commit().await?;
-    tracing::info!(user_id, %collection_id, returned_to_other_count, "Deleted manual collection");
+    tracing::info!(user_id, platform, %collection_id, returned_to_other_count, "Deleted manual collection");
     Ok(DeleteCollectionResult {
         deleted_collection_id: collection_id,
         returned_to_other_count,
     })
 }
 
-/// Moves one or more unassigned (`"Other"`) Instagram posts into `target_id` atomically.
+/// Moves one or more unassigned (`"Other"`) posts into `target_id` atomically.
 pub async fn move_unassigned_items(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
     target_id_str: &str,
     item_ids: Vec<Uuid>,
 ) -> Result<MoveItemsResult, RepoError> {
@@ -763,17 +799,18 @@ pub async fn move_unassigned_items(
     }
 
     let mut transaction = pool.begin().await?;
-    let lock_key = instagram_collections_lock_key(user_id);
+    let lock_key = platform_collections_lock_key(platform, user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let target_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = 'instagram')",
+        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3)",
     )
     .bind(target_id)
     .bind(user_id)
+    .bind(platform)
     .fetch_one(&mut *transaction)
     .await?;
     if !target_exists {
@@ -781,9 +818,10 @@ pub async fn move_unassigned_items(
     }
 
     let existing_item_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform = 'instagram' AND id = ANY($2)",
+        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform = $2 AND id = ANY($3)",
     )
     .bind(user_id)
+    .bind(platform)
     .bind(&deduped_ids)
     .fetch_one(&mut *transaction)
     .await?;
@@ -821,6 +859,7 @@ pub async fn move_unassigned_items(
     transaction.commit().await?;
     tracing::info!(
         user_id,
+        platform,
         collection_id = %target_id,
         moved_count = deduped_ids.len(),
         "Moved unassigned items into collection"
@@ -836,6 +875,7 @@ pub async fn move_unassigned_items(
 pub async fn undo_manual_item_move(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
     collection_id_str: &str,
     item_id: Uuid,
 ) -> Result<UndoItemMoveResult, RepoError> {
@@ -848,7 +888,7 @@ pub async fn undo_manual_item_move(
         .map_err(|_| RepoError::BadRequest("Collection ID must be a UUID".to_owned()))?;
 
     let mut transaction = pool.begin().await?;
-    let lock_key = instagram_collections_lock_key(user_id);
+    let lock_key = platform_collections_lock_key(platform, user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
@@ -862,12 +902,13 @@ pub async fn undo_manual_item_move(
         INNER JOIN saved_items si ON si.id = sic.saved_item_id
         WHERE c.user_id = $1
           AND si.user_id = $1
-          AND c.platform = 'instagram'
-          AND sic.collection_id = $2
-          AND sic.saved_item_id = $3
+          AND c.platform = $2
+          AND sic.collection_id = $3
+          AND sic.saved_item_id = $4
         "#,
     )
     .bind(user_id)
+    .bind(platform)
     .bind(collection_id)
     .bind(item_id)
     .fetch_optional(&mut *transaction)
@@ -877,7 +918,7 @@ pub async fn undo_manual_item_move(
         .ok_or_else(|| RepoError::NotFound("Item is not in this collection".to_owned()))?;
     if membership_source != "manual" {
         return Err(RepoError::Forbidden(
-            "Exported Instagram collection items cannot be removed".to_owned(),
+            "Imported collection items cannot be removed".to_owned(),
         ));
     }
 
@@ -895,7 +936,7 @@ pub async fn undo_manual_item_move(
     .await?;
 
     transaction.commit().await?;
-    tracing::info!(user_id, %collection_id, %item_id, "Undid manual collection assignment");
+    tracing::info!(user_id, platform, %collection_id, %item_id, "Undid manual collection assignment");
     Ok(UndoItemMoveResult {
         collection_id,
         item_id,
@@ -907,6 +948,7 @@ pub async fn undo_manual_item_move(
 pub async fn reassign_manual_item(
     pool: &PgPool,
     user_id: i64,
+    platform: &str,
     item_id: Uuid,
     from_collection_id: Uuid,
     to_collection_id: Uuid,
@@ -918,17 +960,18 @@ pub async fn reassign_manual_item(
     }
 
     let mut transaction = pool.begin().await?;
-    let lock_key = instagram_collections_lock_key(user_id);
+    let lock_key = platform_collections_lock_key(platform, user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let target_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = 'instagram')",
+        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3)",
     )
     .bind(to_collection_id)
     .bind(user_id)
+    .bind(platform)
     .fetch_one(&mut *transaction)
     .await?;
     if !target_exists {
@@ -943,12 +986,13 @@ pub async fn reassign_manual_item(
         INNER JOIN saved_items si ON si.id = sic.saved_item_id
         WHERE c.user_id = $1
           AND si.user_id = $1
-          AND c.platform = 'instagram'
-          AND sic.collection_id = $2
-          AND sic.saved_item_id = $3
+          AND c.platform = $2
+          AND sic.collection_id = $3
+          AND sic.saved_item_id = $4
         "#,
     )
     .bind(user_id)
+    .bind(platform)
     .bind(from_collection_id)
     .bind(item_id)
     .fetch_optional(&mut *transaction)
@@ -958,7 +1002,7 @@ pub async fn reassign_manual_item(
         .ok_or_else(|| RepoError::NotFound("Item is not in the source collection".to_owned()))?;
     if membership_source != "manual" {
         return Err(RepoError::Forbidden(
-            "Exported Instagram collection items cannot be moved".to_owned(),
+            "Imported collection items cannot be moved".to_owned(),
         ));
     }
 
@@ -1009,6 +1053,7 @@ pub async fn reassign_manual_item(
     transaction.commit().await?;
     tracing::info!(
         user_id,
+        platform,
         %item_id,
         %from_collection_id,
         %to_collection_id,

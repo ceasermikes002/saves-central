@@ -1,38 +1,59 @@
-//! HTTP API for importing Instagram saves, managing manual collections, and browsing saved posts.
+//! HTTP API for importing Instagram & X saves, managing manual collections, and browsing saved posts.
 
+mod account;
 mod auth;
 mod config;
 mod db;
+mod email;
 mod logging;
 mod platforms;
 mod repositories;
 
+use account::{
+    AccountError, AccountOverviewResponse, DeleteAccountPayload, DeleteAccountResponse,
+    UpdateProfilePayload, UpdateProfileResponse,
+};
 use auth::PgAuthState;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{delete, get, patch, post},
 };
 use chrono::{DateTime, Utc};
-use config::AppConfig;
+use config::{
+    AppConfig, DEFAULT_FRONTEND_URL, DEFAULT_X_AUTO_SYNC_INTERVAL_DAYS,
+    DEFAULT_X_MANUAL_SYNC_COOLDOWN_HOURS,
+};
+use platforms::x::{
+    client::XApiClient,
+    crypto::TokenCipher,
+    importer::{self as x_importer, SyncTrigger, XSyncError},
+    models::XConnectionStatusResponse,
+};
 use repositories::collections::{
     self as collections_repo, CollectionItemsParams, CollectionItemsResponse, CollectionSummary,
     DeleteCollectionResult, MoveItemsResult, ReassignItemResult, RepoError, UndoItemMoveResult,
+    parse_platform,
 };
 use rs_auth::axum::{auth_router, extract::CurrentUser, middleware::require_auth};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{net::SocketAddr, sync::Arc};
+use url::Url;
 use uuid::Uuid;
 
 /// Shared application state for request handlers.
 #[derive(Clone)]
 struct AppState {
     pool: PgPool,
+    frontend_url: String,
+    auth_cookie_secure: bool,
+    x_client: Option<XApiClient>,
+    x_cipher: TokenCipher,
 }
 
 /// Result and status fields for an Instagram import batch.
@@ -51,9 +72,16 @@ struct BatchResponse {
     completed_at: Option<DateTime<Utc>>,
 }
 
+/// Optional platform query parameter (defaults to `"instagram"` for backward compatibility).
+#[derive(Deserialize, Default)]
+struct PlatformQuery {
+    platform: Option<String>,
+}
+
 /// Query parameters for browsing, filtering, and paginating items in a collection.
 #[derive(Deserialize)]
 struct CollectionItemsQuery {
+    platform: Option<String>,
     page: Option<i64>,
     per_page: Option<i64>,
     cursor: Option<String>,
@@ -65,6 +93,33 @@ struct CollectionItemsQuery {
 #[derive(Deserialize)]
 struct CollectionNamePayload {
     name: String,
+    #[serde(default)]
+    platform: Option<String>,
+}
+
+/// Query parameters sent by X on OAuth 2.0 callback redirects.
+#[derive(Deserialize)]
+struct XOAuthCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+/// Response returned when initiating an X OAuth 2.0 connection.
+#[derive(Serialize)]
+struct XConnectResponse {
+    authorize_url: String,
+}
+
+/// Response returned after completing a manual X bookmark sync.
+#[derive(Serialize)]
+struct XSyncResponse {
+    batch_id: Uuid,
+    status: &'static str,
+    fetched_items: usize,
+    new_items: usize,
+    imported_collections: usize,
 }
 
 /// Request payload for moving one or more unassigned (`"Other"`) items into a collection.
@@ -86,6 +141,7 @@ struct ApiError {
     status: StatusCode,
     id: Option<Uuid>,
     conflicting_collection: Option<String>,
+    next_manual_sync_at: Option<DateTime<Utc>>,
     message: String,
 }
 
@@ -96,6 +152,7 @@ impl ApiError {
             status,
             id: None,
             conflicting_collection: None,
+            next_manual_sync_at: None,
             message: message.into(),
         }
     }
@@ -106,8 +163,72 @@ impl ApiError {
             status,
             id: Some(id),
             conflicting_collection: None,
+            next_manual_sync_at: None,
             message: message.into(),
         }
+    }
+}
+
+impl From<XSyncError> for ApiError {
+    fn from(error: XSyncError) -> Self {
+        match error {
+            XSyncError::NotConnected => Self::new(StatusCode::NOT_FOUND, error.to_string()),
+            XSyncError::ReauthRequired(_) => Self::new(StatusCode::UNAUTHORIZED, error.to_string()),
+            XSyncError::AlreadyInProgress => Self::new(StatusCode::CONFLICT, error.to_string()),
+            XSyncError::CooldownActive {
+                next_manual_sync_at,
+            } => Self {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                id: None,
+                conflicting_collection: None,
+                next_manual_sync_at: Some(next_manual_sync_at),
+                message: format!(
+                    "Manual X sync is limited to once every 24 hours. Try again after {}.",
+                    next_manual_sync_at.to_rfc3339()
+                ),
+            },
+            XSyncError::InvalidOAuthState => Self::new(StatusCode::BAD_REQUEST, error.to_string()),
+            XSyncError::Api(api_err) => {
+                use platforms::x::client::XApiError;
+                match api_err {
+                    XApiError::RateLimited { .. } => {
+                        Self::new(StatusCode::TOO_MANY_REQUESTS, api_err.to_string())
+                    }
+                    XApiError::Unauthorized(_) | XApiError::InvalidGrant(_) => {
+                        Self::new(StatusCode::UNAUTHORIZED, api_err.to_string())
+                    }
+                    XApiError::Forbidden(_) => {
+                        Self::new(StatusCode::FORBIDDEN, api_err.to_string())
+                    }
+                    XApiError::Upstream { .. } | XApiError::Network(_) => {
+                        Self::new(StatusCode::BAD_GATEWAY, api_err.to_string())
+                    }
+                }
+            }
+            XSyncError::Crypto(msg) => {
+                tracing::error!(error = %msg, "X token crypto failure");
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal credential decryption error",
+                )
+            }
+            XSyncError::Database(db_err) => {
+                tracing::error!(error = %db_err, "X integration database failure");
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal database error",
+                )
+            }
+        }
+    }
+}
+
+impl From<AccountError> for ApiError {
+    fn from(error: AccountError) -> Self {
+        if let AccountError::Database(ref db_err) = error {
+            tracing::error!(error = %db_err, "Account database operation failed");
+        }
+        Self::new(error.status_code(), error.client_message())
     }
 }
 
@@ -124,6 +245,7 @@ impl From<RepoError> for ApiError {
                 status: StatusCode::CONFLICT,
                 id: None,
                 conflicting_collection,
+                next_manual_sync_at: None,
                 message,
             },
             RepoError::Database(error) => {
@@ -163,6 +285,9 @@ impl IntoResponse for ApiError {
         }
         if let Some(conflicting_collection) = self.conflicting_collection {
             body["conflicting_collection"] = json!(conflicting_collection);
+        }
+        if let Some(next_manual_sync_at) = self.next_manual_sync_at {
+            body["next_manual_sync_at"] = json!(next_manual_sync_at);
         }
         (self.status, Json(body)).into_response()
     }
@@ -415,59 +540,76 @@ async fn get_batch(
     Ok(Json(fetch_batch(&state.pool, user.id, id).await?))
 }
 
-/// Lists Instagram collections with total, imported, and manual saved-post counts.
+/// Lists collections for the requested platform (defaults to `"instagram"`).
 async fn get_collections(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
 ) -> Result<(HeaderMap, Json<Vec<CollectionSummary>>), ApiError> {
-    let rows = collections_repo::list_collections(&state.pool, user.id).await?;
+    let platform = parse_platform(query.platform.as_deref())?;
+    let rows = collections_repo::list_collections(&state.pool, user.id, platform).await?;
     Ok((no_store_headers(), Json(rows)))
 }
 
-/// Creates a new manual Instagram collection.
+/// Creates a new manual collection for the requested platform.
 async fn create_collection(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
     Json(payload): Json<CollectionNamePayload>,
 ) -> Result<(StatusCode, Json<CollectionSummary>), ApiError> {
+    let platform = parse_platform(payload.platform.as_deref().or(query.platform.as_deref()))?;
     let created =
-        collections_repo::create_manual_collection(&state.pool, user.id, &payload.name).await?;
+        collections_repo::create_manual_collection(&state.pool, user.id, platform, &payload.name)
+            .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// Renames an existing manual Instagram collection.
+/// Renames an existing manual collection.
 async fn rename_collection(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
+    Query(query): Query<PlatformQuery>,
     Json(payload): Json<CollectionNamePayload>,
 ) -> Result<Json<CollectionSummary>, ApiError> {
-    let updated =
-        collections_repo::rename_manual_collection(&state.pool, user.id, &id, &payload.name)
-            .await?;
+    let platform = parse_platform(payload.platform.as_deref().or(query.platform.as_deref()))?;
+    let updated = collections_repo::rename_manual_collection(
+        &state.pool,
+        user.id,
+        platform,
+        &id,
+        &payload.name,
+    )
+    .await?;
     Ok(Json(updated))
 }
 
-/// Deletes an existing manual Instagram collection, returning orphaned items to `"Other"`.
+/// Deletes an existing manual collection, returning orphaned items to `"Other"`.
 async fn delete_collection(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
+    Query(query): Query<PlatformQuery>,
 ) -> Result<Json<DeleteCollectionResult>, ApiError> {
-    let result = collections_repo::delete_manual_collection(&state.pool, user.id, &id).await?;
+    let platform = parse_platform(query.platform.as_deref())?;
+    let result =
+        collections_repo::delete_manual_collection(&state.pool, user.id, platform, &id).await?;
     Ok(Json(result))
 }
 
-/// Returns a page of saved posts and their exported metadata for a collection.
+/// Returns a page of saved posts and their metadata for a collection.
 async fn get_collection_items(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
     Query(query): Query<CollectionItemsQuery>,
 ) -> Result<(HeaderMap, Json<CollectionItemsResponse>), ApiError> {
+    let platform = parse_platform(query.platform.as_deref())?;
     let response = collections_repo::get_collection_items(
         &state.pool,
         user.id,
+        platform,
         &id,
         CollectionItemsParams {
             page: query.page,
@@ -486,11 +628,18 @@ async fn move_collection_items(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
+    Query(query): Query<PlatformQuery>,
     Json(payload): Json<MoveItemsPayload>,
 ) -> Result<Json<MoveItemsResult>, ApiError> {
-    let result =
-        collections_repo::move_unassigned_items(&state.pool, user.id, &id, payload.item_ids)
-            .await?;
+    let platform = parse_platform(query.platform.as_deref())?;
+    let result = collections_repo::move_unassigned_items(
+        &state.pool,
+        user.id,
+        platform,
+        &id,
+        payload.item_ids,
+    )
+    .await?;
     Ok(Json(result))
 }
 
@@ -499,10 +648,17 @@ async fn undo_collection_item(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Path((collection_id, item_id)): Path<(String, Uuid)>,
+    Query(query): Query<PlatformQuery>,
 ) -> Result<Json<UndoItemMoveResult>, ApiError> {
-    let result =
-        collections_repo::undo_manual_item_move(&state.pool, user.id, &collection_id, item_id)
-            .await?;
+    let platform = parse_platform(query.platform.as_deref())?;
+    let result = collections_repo::undo_manual_item_move(
+        &state.pool,
+        user.id,
+        platform,
+        &collection_id,
+        item_id,
+    )
+    .await?;
     Ok(Json(result))
 }
 
@@ -511,17 +667,236 @@ async fn reassign_item(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Path(item_id): Path<Uuid>,
+    Query(query): Query<PlatformQuery>,
     Json(payload): Json<ReassignItemPayload>,
 ) -> Result<Json<ReassignItemResult>, ApiError> {
+    let platform = parse_platform(query.platform.as_deref())?;
     let result = collections_repo::reassign_manual_item(
         &state.pool,
         user.id,
+        platform,
         item_id,
         payload.from_collection_id,
         payload.to_collection_id,
     )
     .await?;
     Ok(Json(result))
+}
+
+/// Returns X OAuth connection status, sync cadence windows, and saved bookmark count.
+async fn get_x_status(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+) -> Result<(HeaderMap, Json<XConnectionStatusResponse>), ApiError> {
+    let (configured, auto_days, manual_hours) = match state.x_client.as_ref() {
+        Some(client) => (
+            true,
+            client.config().auto_sync_interval_days,
+            client.config().manual_sync_cooldown_hours,
+        ),
+        None => (
+            false,
+            DEFAULT_X_AUTO_SYNC_INTERVAL_DAYS,
+            DEFAULT_X_MANUAL_SYNC_COOLDOWN_HOURS,
+        ),
+    };
+    let status = x_importer::get_connection_status(
+        &state.pool,
+        user.id,
+        configured,
+        auto_days,
+        manual_hours,
+    )
+    .await
+    .map_err(|error| {
+        tracing::error!(user_id = user.id, error = %error, "Failed to read X connection status");
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not retrieve X connection status",
+        )
+    })?;
+    Ok((no_store_headers(), Json(status)))
+}
+
+/// Initiates an X OAuth 2.0 PKCE connection flow and returns the X authorization URL.
+async fn connect_x(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+) -> Result<Json<XConnectResponse>, ApiError> {
+    let client = state.x_client.as_ref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "X integration is not configured on this server (missing X_CLIENT_ID / X_CLIENT_SECRET).",
+        )
+    })?;
+    let authorize_url = x_importer::start_oauth_connect(&state.pool, client, user.id).await?;
+    Ok(Json(XConnectResponse { authorize_url }))
+}
+
+/// Handles X's OAuth 2.0 callback redirect, stores encrypted tokens, starts initial sync, and
+/// redirects the browser back to the Saves Central UI.
+async fn x_oauth_callback(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<XOAuthCallbackQuery>,
+) -> Response {
+    let Some(client) = state.x_client.clone() else {
+        return Redirect::to(&build_frontend_x_redirect(
+            &state.frontend_url,
+            "import",
+            Some("X integration is not configured on this server."),
+            false,
+        ))
+        .into_response();
+    };
+
+    if let Some(err_code) = query.error {
+        let message = query
+            .error_description
+            .filter(|desc| !desc.trim().is_empty())
+            .unwrap_or_else(|| {
+                if err_code == "access_denied" {
+                    "X authorization was cancelled.".to_owned()
+                } else {
+                    format!("X authorization failed ({err_code}).")
+                }
+            });
+        return Redirect::to(&build_frontend_x_redirect(
+            &state.frontend_url,
+            "import",
+            Some(&message),
+            false,
+        ))
+        .into_response();
+    }
+
+    let (Some(code), Some(oauth_state)) = (query.code, query.state) else {
+        return Redirect::to(&build_frontend_x_redirect(
+            &state.frontend_url,
+            "import",
+            Some("Missing authorization code or state from X."),
+            false,
+        ))
+        .into_response();
+    };
+
+    if let Err(error) = x_importer::complete_oauth_callback(
+        &state.pool,
+        &client,
+        &state.x_cipher,
+        user.id,
+        &code,
+        &oauth_state,
+    )
+    .await
+    {
+        tracing::warn!(user_id = user.id, error = %error, "X OAuth callback failed");
+        return Redirect::to(&build_frontend_x_redirect(
+            &state.frontend_url,
+            "import",
+            Some(&error.to_string()),
+            false,
+        ))
+        .into_response();
+    }
+
+    // Spawn the initial full bookmark import asynchronously so the OAuth callback returns promptly
+    // and the UI can display live sync progress via `/api/v1/integrations/x/status`.
+    let pool = state.pool.clone();
+    let cipher = state.x_cipher.clone();
+    let user_id = user.id;
+    tokio::spawn(async move {
+        if let Err(error) =
+            x_importer::sync_user_bookmarks(&pool, &client, &cipher, user_id, SyncTrigger::Initial)
+                .await
+        {
+            tracing::warn!(user_id, error = %error, "Initial X bookmark sync failed");
+        }
+    });
+
+    Redirect::to(&build_frontend_x_redirect(
+        &state.frontend_url,
+        "x",
+        None,
+        true,
+    ))
+    .into_response()
+}
+
+/// Triggers a manual incremental X bookmark sync (rate-limited to once every 24 hours).
+async fn sync_x_now(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+) -> Result<(HeaderMap, Json<XSyncResponse>), ApiError> {
+    let client = state.x_client.as_ref().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "X integration is not configured on this server.",
+        )
+    })?;
+
+    let outcome = x_importer::sync_user_bookmarks(
+        &state.pool,
+        client,
+        &state.x_cipher,
+        user.id,
+        SyncTrigger::Manual,
+    )
+    .await?;
+
+    Ok((
+        no_store_headers(),
+        Json(XSyncResponse {
+            batch_id: outcome.batch_id,
+            status: "completed",
+            fetched_items: outcome.fetched_items,
+            new_items: outcome.new_items,
+            imported_collections: outcome.imported_collections,
+        }),
+    ))
+}
+
+/// Disconnects the user's X account while retaining already-imported bookmarks locally.
+async fn disconnect_x(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+) -> Result<(HeaderMap, Json<Value>), ApiError> {
+    let disconnected = x_importer::disconnect_x(&state.pool, user.id)
+        .await
+        .map_err(|error| {
+            tracing::error!(user_id = user.id, error = %error, "Failed to disconnect X account");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not disconnect X account",
+            )
+        })?;
+    Ok((no_store_headers(), Json(json!({ "disconnected": disconnected }))))
+}
+
+fn build_frontend_x_redirect(
+    frontend_url: &str,
+    view: &str,
+    error_message: Option<&str>,
+    connected: bool,
+) -> String {
+    let base = format!("{}/library", frontend_url.trim_end_matches('/'));
+    let mut url = Url::parse(&base).unwrap_or_else(|_| {
+        Url::parse(&format!("{DEFAULT_FRONTEND_URL}/library")).expect("valid default URL")
+    });
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("view", view);
+        if view == "import" {
+            pairs.append_pair("platform", "x");
+        }
+        if connected {
+            pairs.append_pair("x_connected", "1");
+        }
+        if let Some(error) = error_message {
+            pairs.append_pair("x_error", error);
+        }
+    }
+    url.to_string()
 }
 
 /// Prevents intermediaries and browsers from serving stale counts after collection mutations.
@@ -534,16 +909,63 @@ fn no_store_headers() -> HeaderMap {
     headers
 }
 
+/// Returns the signed-in user's account profile and library counts.
+async fn get_account(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+) -> Result<(HeaderMap, Json<AccountOverviewResponse>), ApiError> {
+    let overview = account::get_account_overview(&state.pool, user.id).await?;
+    Ok((no_store_headers(), Json(overview)))
+}
+
+/// Updates the signed-in user's display name.
+async fn update_account_profile(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    Json(payload): Json<UpdateProfilePayload>,
+) -> Result<(HeaderMap, Json<UpdateProfileResponse>), ApiError> {
+    let updated =
+        account::update_profile_name(&state.pool, user.id, payload.name.as_deref()).await?;
+    Ok((no_store_headers(), Json(UpdateProfileResponse { user: updated })))
+}
+
+/// Permanently deletes the signed-in user's account, cascading all library data and clearing the session cookie.
+async fn delete_account(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    Json(payload): Json<DeleteAccountPayload>,
+) -> Result<(HeaderMap, Json<DeleteAccountResponse>), ApiError> {
+    account::delete_user_account(&state.pool, user.id, &payload).await?;
+    Ok((
+        account::clear_session_cookie_headers(state.auth_cookie_secure),
+        Json(DeleteAccountResponse { deleted: true }),
+    ))
+}
+
 /// Builds the full Axum router with `rs-auth` routes mounted at `/api/v1/auth` and all library
 /// endpoints protected by `require_auth`.
-fn build_app(pool: PgPool, auth_state: PgAuthState, max_import_body_bytes: usize) -> Router {
-    let app_state = Arc::new(AppState { pool });
+fn build_app(
+    app_state: AppState,
+    auth_state: PgAuthState,
+    max_import_body_bytes: usize,
+) -> Router {
+    let app_state = Arc::new(app_state);
 
-    let auth_routes = auth_router(auth_state.clone()).with_state(auth_state.clone());
+    let auth_routes = auth_router(auth_state.clone())
+        .route("/resend-verification", post(auth::resend_verification))
+        .route("/forgot-password", post(auth::forgot_password))
+        .with_state(auth_state.clone());
 
     let protected_api = Router::new()
+        .route("/account", get(get_account).delete(delete_account))
+        .route("/account/profile", patch(update_account_profile))
         .route("/imports/instagram", post(import_instagram))
         .route("/imports/{id}", get(get_batch))
+        .route("/integrations/x/status", get(get_x_status))
+        .route("/integrations/x/connect", post(connect_x))
+        .route("/integrations/x/callback", get(x_oauth_callback))
+        .route("/integrations/x/sync", post(sync_x_now))
+        .route("/integrations/x/disconnect", delete(disconnect_x))
         .route("/collections", get(get_collections).post(create_collection))
         .route(
             "/collections/{id}",
@@ -569,7 +991,7 @@ fn build_app(pool: PgPool, auth_state: PgAuthState, max_import_body_bytes: usize
 }
 
 #[tokio::main]
-/// Loads configuration, connects to PostgreSQL, and serves the API.
+/// Loads configuration, connects to PostgreSQL, starts background sync workers, and serves the API.
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
     logging::init();
@@ -580,8 +1002,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db::migrate(&pool).await?;
     tracing::info!("Applied database migrations");
 
-    let auth_state = auth::build_auth_state(pool.clone(), &config);
-    let app = build_app(pool, auth_state, config.max_import_body_bytes);
+    let x_cipher = TokenCipher::from_secret(&config.auth_secret);
+    let x_client = match config.x_oauth.clone() {
+        Some(x_config) => {
+            let client = XApiClient::new(x_config)?;
+            x_importer::spawn_x_sync_worker(pool.clone(), client.clone(), x_cipher.clone());
+            Some(client)
+        }
+        None => {
+            tracing::info!("X OAuth credentials not set; X bookmark sync endpoints disabled");
+            None
+        }
+    };
+
+    let auth_state = auth::build_auth_state(pool.clone(), &config)?;
+    let email_provider = auth_state.service.email.provider_name();
+    let app_state = AppState {
+        pool,
+        frontend_url: config.frontend_url.clone(),
+        auth_cookie_secure: config.auth_cookie_secure,
+        x_client: x_client.clone(),
+        x_cipher,
+    };
+    let app = build_app(app_state, auth_state, config.max_import_body_bytes);
 
     let address = SocketAddr::from(([0, 0, 0, 0], config.port));
     let listener = tokio::net::TcpListener::bind(address).await?;
@@ -589,6 +1032,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         %address,
         max_import_body_mb = config.max_import_body_bytes / (1024 * 1024),
         cookie_secure = config.auth_cookie_secure,
+        email_provider,
+        email_verification_required = config.auth_require_email_verification,
+        x_integration_enabled = x_client.is_some(),
         "Saves Central backend listening"
     );
     axum::serve(listener, app).await?;
@@ -727,13 +1173,27 @@ mod postgres_integration_tests {
             let pool = pool.clone();
             async move {
                 db::migrate(&pool).await.expect("apply migrations");
-                let auth_state =
-                    auth::build_auth_state_from_parts(pool.clone(), TEST_AUTH_SECRET.to_owned(), false);
-                let state = Arc::new(AppState { pool: pool.clone() });
+                let auth_state = auth::build_auth_state_from_parts(
+                    pool.clone(),
+                    TEST_AUTH_SECRET.to_owned(),
+                    false,
+                    false,
+                    email::AppEmailSender::Log {
+                        frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                    },
+                );
+                let app_state = AppState {
+                    pool: pool.clone(),
+                    frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                    auth_cookie_secure: false,
+                    x_client: None,
+                    x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                };
+                let state = Arc::new(app_state.clone());
 
                 // 0. Verify end-to-end HTTP auth cookie flow on the real Axum router.
                 let app = build_app(
-                    pool.clone(),
+                    app_state,
                     auth_state.clone(),
                     config::DEFAULT_MAX_IMPORT_BODY_BYTES,
                 );
@@ -891,9 +1351,13 @@ mod postgres_integration_tests {
                     .expect("persist initial export");
 
                 // 2. Verify Alice's collections list includes Design (import) and Other (virtual, count 3).
-                let (_, Json(list)) = get_collections(State(state.clone()), alice.clone())
-                    .await
-                    .expect("list collections");
+                let (_, Json(list)) = get_collections(
+                    State(state.clone()),
+                    alice.clone(),
+                    Query(PlatformQuery::default()),
+                )
+                .await
+                .expect("list collections");
                 assert_eq!(list.len(), 2);
                 let design = list.iter().find(|c| c.name == "Design").unwrap();
                 assert_eq!(design.source, "import");
@@ -906,9 +1370,13 @@ mod postgres_integration_tests {
                 assert_eq!(other.item_count, 3);
 
                 // Verify strict user isolation: Bob sees zero collections and cannot access Alice's batch or collection.
-                let (_, Json(bob_list)) = get_collections(State(state.clone()), bob.clone())
-                    .await
-                    .expect("list bob collections");
+                let (_, Json(bob_list)) = get_collections(
+                    State(state.clone()),
+                    bob.clone(),
+                    Query(PlatformQuery::default()),
+                )
+                .await
+                .expect("list bob collections");
                 assert!(bob_list.is_empty(), "Bob must not see Alice's collections");
 
                 let err = get_batch(State(state.clone()), bob.clone(), Path(batch_id))
@@ -922,6 +1390,7 @@ mod postgres_integration_tests {
                     bob.clone(),
                     Path(design.id.clone()),
                     Query(CollectionItemsQuery {
+                        platform: None,
                         page: Some(1),
                         per_page: Some(20),
                         cursor: None,
@@ -938,8 +1407,10 @@ mod postgres_integration_tests {
                 let (bob_status, Json(bob_design)) = create_collection(
                     State(state.clone()),
                     bob.clone(),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Design".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -952,8 +1423,10 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(design.id.clone()),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Renamed".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -965,6 +1438,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(design.id.clone()),
+                    Query(PlatformQuery::default()),
                 )
                 .await
                 .err()
@@ -975,6 +1449,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path("other".to_owned()),
+                    Query(PlatformQuery::default()),
                 )
                 .await
                 .err()
@@ -985,8 +1460,10 @@ mod postgres_integration_tests {
                 let err = create_collection(
                     State(state.clone()),
                     alice.clone(),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Travel ✈️".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -997,8 +1474,10 @@ mod postgres_integration_tests {
                 let err = create_collection(
                     State(state.clone()),
                     alice.clone(),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Others".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -1009,8 +1488,10 @@ mod postgres_integration_tests {
                 let err = create_collection(
                     State(state.clone()),
                     alice.clone(),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Desgin".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -1023,8 +1504,10 @@ mod postgres_integration_tests {
                 let (status, Json(created)) = create_collection(
                     State(state.clone()),
                     alice.clone(),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "  Travel  ".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -1039,8 +1522,10 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     bob.clone(),
                     Path(created.id.clone()),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Hijacked".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -1052,8 +1537,10 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(created.id.clone()),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Trips".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -1064,8 +1551,10 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(created.id.clone()),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Travel".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -1078,6 +1567,7 @@ mod postgres_integration_tests {
                     alice.clone(),
                     Path("other".to_owned()),
                     Query(CollectionItemsQuery {
+                        platform: None,
                         page: Some(1),
                         per_page: Some(20),
                         cursor: None,
@@ -1095,6 +1585,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     bob.clone(),
                     Path(bob_design.id.clone()),
+                    Query(PlatformQuery::default()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other1_id],
                     }),
@@ -1109,6 +1600,7 @@ mod postgres_integration_tests {
                     alice.clone(),
                     Path("other".to_owned()),
                     Query(CollectionItemsQuery {
+                        platform: None,
                         page: Some(1),
                         per_page: Some(1),
                         cursor: None,
@@ -1132,6 +1624,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(travel_id.to_string()),
+                    Query(PlatformQuery::default()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other1_id],
                     }),
@@ -1145,6 +1638,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(design_id.to_string()),
+                    Query(PlatformQuery::default()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other1_id],
                     }),
@@ -1160,6 +1654,7 @@ mod postgres_integration_tests {
                     alice.clone(),
                     Path("other".to_owned()),
                     Query(CollectionItemsQuery {
+                        platform: None,
                         page: None,
                         per_page: Some(10),
                         cursor: Some(cursor_after_first),
@@ -1179,6 +1674,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(design_id.to_string()),
+                    Query(PlatformQuery::default()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other2_id, other3_id],
                     }),
@@ -1187,10 +1683,13 @@ mod postgres_integration_tests {
                 .expect("bulk move into Design");
                 assert_eq!(bulk_moved.moved_count, 2);
 
-                let (_, Json(list_after_empty_other)) =
-                    get_collections(State(state.clone()), alice.clone())
-                        .await
-                        .expect("list collections when other is empty");
+                let (_, Json(list_after_empty_other)) = get_collections(
+                    State(state.clone()),
+                    alice.clone(),
+                    Query(PlatformQuery::default()),
+                )
+                .await
+                .expect("list collections when other is empty");
                 assert!(
                     list_after_empty_other.iter().all(|c| c.id != "other"),
                     "Other must be hidden when empty"
@@ -1208,6 +1707,7 @@ mod postgres_integration_tests {
                     alice.clone(),
                     Path(design_id.to_string()),
                     Query(CollectionItemsQuery {
+                        platform: None,
                         page: Some(1),
                         per_page: Some(20),
                         cursor: None,
@@ -1229,6 +1729,7 @@ mod postgres_integration_tests {
                     alice.clone(),
                     Path(design_id.to_string()),
                     Query(CollectionItemsQuery {
+                        platform: None,
                         page: Some(1),
                         per_page: Some(20),
                         cursor: None,
@@ -1245,6 +1746,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path((design_id.to_string(), design_imported_item_id)),
+                    Query(PlatformQuery::default()),
                 )
                 .await
                 .err()
@@ -1256,15 +1758,19 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path((design_id.to_string(), other2_id)),
+                    Query(PlatformQuery::default()),
                 )
                 .await
                 .expect("undo manual move");
                 assert!(undone.undone);
 
-                let (_, Json(list_other_back)) =
-                    get_collections(State(state.clone()), alice.clone())
-                        .await
-                        .expect("list after undo");
+                let (_, Json(list_other_back)) = get_collections(
+                    State(state.clone()),
+                    alice.clone(),
+                    Query(PlatformQuery::default()),
+                )
+                .await
+                .expect("list after undo");
                 let other_back = list_other_back.iter().find(|c| c.id == "other").unwrap();
                 assert_eq!(other_back.item_count, 1);
 
@@ -1273,6 +1779,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(other3_id),
+                    Query(PlatformQuery::default()),
                     Json(ReassignItemPayload {
                         from_collection_id: design_id,
                         to_collection_id: travel_id,
@@ -1344,10 +1851,13 @@ mod postgres_integration_tests {
                     .await
                     .expect("persist re-import");
 
-                let (_, Json(list_after_reimport)) =
-                    get_collections(State(state.clone()), alice.clone())
-                        .await
-                        .expect("list after re-import");
+                let (_, Json(list_after_reimport)) = get_collections(
+                    State(state.clone()),
+                    alice.clone(),
+                    Query(PlatformQuery::default()),
+                )
+                .await
+                .expect("list after re-import");
                 // Old "Design" had 0 manual items left -> pruned. "Inspiration" created.
                 assert!(list_after_reimport.iter().all(|c| c.name != "Design"));
                 assert!(list_after_reimport.iter().any(|c| c.name == "Inspiration"));
@@ -1365,8 +1875,10 @@ mod postgres_integration_tests {
                 let (_, Json(temp_cat)) = create_collection(
                     State(state.clone()),
                     alice.clone(),
+                    Query(PlatformQuery::default()),
                     Json(CollectionNamePayload {
                         name: "Temporary".to_owned(),
+                        platform: None,
                     }),
                 )
                 .await
@@ -1375,6 +1887,7 @@ mod postgres_integration_tests {
                     State(state.clone()),
                     alice.clone(),
                     Path(temp_cat.id.clone()),
+                    Query(PlatformQuery::default()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other2_id],
                     }),
@@ -1383,17 +1896,551 @@ mod postgres_integration_tests {
                 .expect("move OTHER2 to Temporary");
                 assert_eq!(moved_temp.moved_count, 1);
 
-                let Json(deleted) =
-                    delete_collection(State(state.clone()), alice.clone(), Path(temp_cat.id))
-                        .await
-                        .expect("delete temporary manual collection");
+                let Json(deleted) = delete_collection(
+                    State(state.clone()),
+                    alice.clone(),
+                    Path(temp_cat.id),
+                    Query(PlatformQuery::default()),
+                )
+                .await
+                .expect("delete temporary manual collection");
                 assert_eq!(deleted.returned_to_other_count, 1);
 
-                let (_, Json(final_list)) = get_collections(State(state.clone()), alice)
-                    .await
-                    .expect("final list");
+                let (_, Json(final_list)) = get_collections(
+                    State(state.clone()),
+                    alice,
+                    Query(PlatformQuery::default()),
+                )
+                .await
+                .expect("final list");
                 let final_other = final_list.iter().find(|c| c.id == "other").unwrap();
                 assert_eq!(final_other.item_count, 1);
+            }
+        })
+        .await;
+
+        pool.close().await;
+        drop_isolated_schema(&database_url, &schema).await;
+
+        if let Err(join_err) = outcome {
+            std::panic::resume_unwind(join_err.into_panic());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live DATABASE_URL; runs in an isolated temporary schema"]
+    async fn verifies_email_verification_and_resend_flow_on_live_postgres() {
+        use std::sync::Mutex;
+
+        dotenvy::dotenv().ok();
+        let database_url =
+            std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
+        let schema = format!("verify_email_tmp_{}", Uuid::new_v4().simple());
+        let pool = create_isolated_schema_pool(&database_url, &schema).await;
+
+        let outcome = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                db::migrate(&pool).await.expect("apply migrations");
+
+                // Spin up a local mock Resend endpoint to capture issued verification URLs.
+                let captured_emails: Arc<Mutex<Vec<serde_json::Value>>> =
+                    Arc::new(Mutex::new(Vec::new()));
+                let mock_resend = Router::new()
+                    .route(
+                        "/emails",
+                        post({
+                            let captured_emails = captured_emails.clone();
+                            move |Json(body): Json<serde_json::Value>| {
+                                let captured_emails = captured_emails.clone();
+                                async move {
+                                    captured_emails.lock().unwrap().push(body);
+                                    (StatusCode::OK, Json(json!({ "id": "re_live_test" })))
+                                }
+                            }
+                        }),
+                    );
+                let resend_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind mock Resend listener");
+                let resend_addr = resend_listener.local_addr().expect("mock Resend addr");
+                let resend_server = tokio::spawn(async move {
+                    let _ = axum::serve(resend_listener, mock_resend).await;
+                });
+
+                let email_sender = email::AppEmailSender::Resend(
+                    email::ResendEmailSender::new_for_test(
+                        config::ResendConfig {
+                            api_key: "re_test_key".to_owned(),
+                            from: config::DEFAULT_RESEND_FROM_EMAIL.to_owned(),
+                            api_base_url: format!("http://{resend_addr}"),
+                        },
+                        DEFAULT_FRONTEND_URL.to_owned(),
+                    ),
+                );
+                let auth_state = auth::build_auth_state_from_parts(
+                    pool.clone(),
+                    TEST_AUTH_SECRET.to_owned(),
+                    false,
+                    true,
+                    email_sender,
+                );
+                let app_state = AppState {
+                    pool: pool.clone(),
+                    frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                    auth_cookie_secure: false,
+                    x_client: None,
+                    x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                };
+                let app = build_app(app_state, auth_state, config::DEFAULT_MAX_IMPORT_BODY_BYTES);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind test app listener");
+                let addr = listener.local_addr().expect("app addr");
+                let app_server = tokio::spawn(async move {
+                    let _ = axum::serve(listener, app).await;
+                });
+
+                let extract_token = |index: usize| -> String {
+                    let emails = captured_emails.lock().unwrap();
+                    let text = emails[index]["text"].as_str().expect("email text body");
+                    let marker = "http://localhost:3000/verify-email?token=";
+                    let start = text.find(marker).expect("verify link in email") + marker.len();
+                    text[start..]
+                        .chars()
+                        .take_while(|ch| !ch.is_whitespace())
+                        .collect()
+                };
+
+                // 1. Signup requires verification: 201 Created, no session cookie, 1 email sent.
+                let signup_payload = json!({
+                    "email": "verify-user@example.com",
+                    "password": "password123",
+                    "name": "Verify User"
+                })
+                .to_string();
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/signup",
+                    None,
+                    Some(&signup_payload),
+                )
+                .await;
+                assert_eq!(status, 201);
+                assert!(
+                    !headers.iter().any(|(k, _)| k == "set-cookie"),
+                    "unverified signup must not issue a session cookie"
+                );
+                assert_eq!(captured_emails.lock().unwrap().len(), 1);
+                let first_token = extract_token(0);
+
+                // 2. Login before verification is rejected with 403.
+                let login_payload = json!({
+                    "email": "verify-user@example.com",
+                    "password": "password123"
+                })
+                .to_string();
+                let (status, _, body) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/login",
+                    None,
+                    Some(&login_payload),
+                )
+                .await;
+                assert_eq!(status, 403);
+                assert!(body.contains("email not verified"));
+
+                // 3. Unknown email resend returns generic 200 without sending email.
+                let unknown_resend = json!({ "email": "nobody@example.com" }).to_string();
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/resend-verification",
+                    None,
+                    Some(&unknown_resend),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert_eq!(captured_emails.lock().unwrap().len(), 1);
+
+                // 4. Immediate resend for the newly signed-up user hits 429 cooldown.
+                let user_resend = json!({ "email": "verify-user@example.com" }).to_string();
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/resend-verification",
+                    None,
+                    Some(&user_resend),
+                )
+                .await;
+                assert_eq!(status, 429);
+                assert!(headers.iter().any(|(k, _)| k == "retry-after"));
+                assert_eq!(captured_emails.lock().unwrap().len(), 1);
+
+                // 5. After cooldown expires, resend succeeds and rotates the token.
+                sqlx::query(
+                    "UPDATE verifications SET created_at = now() - interval '61 seconds' WHERE identifier = $1",
+                )
+                .bind("email-verify:verify-user@example.com")
+                .execute(&pool)
+                .await
+                .expect("age verification token");
+
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/resend-verification",
+                    None,
+                    Some(&user_resend),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert_eq!(captured_emails.lock().unwrap().len(), 2);
+                let second_token = extract_token(1);
+                assert_ne!(first_token, second_token);
+
+                // 6. Superseded token is rejected; fresh token verifies & auto-signs-in.
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "GET",
+                    &format!("/api/v1/auth/verify/{first_token}"),
+                    None,
+                    None,
+                )
+                .await;
+                assert_eq!(status, 400);
+
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "GET",
+                    &format!("/api/v1/auth/verify/{second_token}"),
+                    None,
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200);
+                let session_cookie = headers
+                    .iter()
+                    .find(|(k, _)| k == "set-cookie")
+                    .map(|(_, v)| v.split(';').next().unwrap().to_owned())
+                    .expect("verify must issue signed session cookie");
+
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/v1/auth/session",
+                    Some(&session_cookie),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200);
+
+                // 7. Resend after verification returns generic 200 and sends no further email.
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/resend-verification",
+                    None,
+                    Some(&user_resend),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert_eq!(captured_emails.lock().unwrap().len(), 2);
+
+                // 8. Forgot password: unknown email returns generic 200 with no email sent.
+                let unknown_forgot = json!({ "email": "nobody@example.com" }).to_string();
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/forgot-password",
+                    None,
+                    Some(&unknown_forgot),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert_eq!(captured_emails.lock().unwrap().len(), 2);
+
+                // 9. Forgot password for verified user sends reset link and enforces cooldown.
+                let user_forgot = json!({ "email": "verify-user@example.com" }).to_string();
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/forgot-password",
+                    None,
+                    Some(&user_forgot),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert_eq!(captured_emails.lock().unwrap().len(), 3);
+
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/forgot-password",
+                    None,
+                    Some(&user_forgot),
+                )
+                .await;
+                assert_eq!(status, 429);
+                assert!(headers.iter().any(|(k, _)| k == "retry-after"));
+                assert_eq!(captured_emails.lock().unwrap().len(), 3);
+
+                let reset_token: String = {
+                    let emails = captured_emails.lock().unwrap();
+                    let text = emails[2]["text"].as_str().expect("reset email text");
+                    let marker = "http://localhost:3000/reset-password?token=";
+                    let start = text.find(marker).expect("reset link in email") + marker.len();
+                    text[start..]
+                        .chars()
+                        .take_while(|ch| !ch.is_whitespace())
+                        .collect()
+                };
+
+                // 10. Reset password rejects weak passwords, updates hash, revokes existing sessions,
+                // and rejects token reuse.
+                let weak_reset = json!({
+                    "token": reset_token,
+                    "password": "short"
+                })
+                .to_string();
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/reset",
+                    None,
+                    Some(&weak_reset),
+                )
+                .await;
+                assert_eq!(status, 400);
+
+                let valid_reset = json!({
+                    "token": reset_token,
+                    "password": "new-secure-password-456"
+                })
+                .to_string();
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/reset",
+                    None,
+                    Some(&valid_reset),
+                )
+                .await;
+                assert_eq!(status, 200);
+
+                // Reusing the consumed reset token must fail.
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/reset",
+                    None,
+                    Some(&valid_reset),
+                )
+                .await;
+                assert_eq!(status, 400);
+
+                // Prior session cookie must be revoked after password reset.
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/v1/auth/session",
+                    Some(&session_cookie),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 401);
+
+                // Old password fails; new password succeeds.
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/login",
+                    None,
+                    Some(&login_payload),
+                )
+                .await;
+                assert_eq!(status, 401);
+
+                let new_login_payload = json!({
+                    "email": "verify-user@example.com",
+                    "password": "new-secure-password-456"
+                })
+                .to_string();
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/login",
+                    None,
+                    Some(&new_login_payload),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert!(headers.iter().any(|(k, _)| k == "set-cookie"));
+
+                app_server.abort();
+                resend_server.abort();
+            }
+        })
+        .await;
+
+        pool.close().await;
+        drop_isolated_schema(&database_url, &schema).await;
+
+        if let Err(join_err) = outcome {
+            std::panic::resume_unwind(join_err.into_panic());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live DATABASE_URL; creates and drops an isolated schema"]
+    async fn verifies_account_profile_and_deletion_flow() {
+        dotenvy::dotenv().ok();
+        let database_url =
+            std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
+        let schema = format!("verify_acct_{}", Uuid::new_v4().simple());
+        let pool = create_isolated_schema_pool(&database_url, &schema).await;
+
+        let outcome = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                db::migrate(&pool).await.expect("apply migrations");
+                let auth_state = auth::build_auth_state_from_parts(
+                    pool.clone(),
+                    TEST_AUTH_SECRET.to_owned(),
+                    false,
+                    false,
+                    email::AppEmailSender::Log {
+                        frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                    },
+                );
+                let app_state = AppState {
+                    pool: pool.clone(),
+                    frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                    auth_cookie_secure: false,
+                    x_client: None,
+                    x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                };
+                let app = build_app(app_state, auth_state, config::DEFAULT_MAX_IMPORT_BODY_BYTES);
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind test app listener");
+                let addr = listener.local_addr().expect("app addr");
+                let app_server = tokio::spawn(async move {
+                    let _ = axum::serve(listener, app).await;
+                });
+
+                // Sign up user and grab session cookie.
+                let signup_body = json!({
+                    "email": "delete-me@example.com",
+                    "password": "password-1234",
+                    "name": "Original Name"
+                })
+                .to_string();
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/signup",
+                    None,
+                    Some(&signup_body),
+                )
+                .await;
+                assert_eq!(status, 201);
+                let cookie = headers
+                    .iter()
+                    .find(|(k, _)| k == "set-cookie")
+                    .expect("session cookie")
+                    .1
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+
+                // Create a manual collection so we can verify stats & cascade deletion.
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/collections?platform=instagram",
+                    Some(&cookie),
+                    Some(r#"{"name":"Travel"}"#),
+                )
+                .await;
+                assert_eq!(status, 201);
+
+                // GET /api/v1/account reflects profile & stats.
+                let (status, _, body) =
+                    send_http_request(addr, "GET", "/api/v1/account", Some(&cookie), None).await;
+                assert_eq!(status, 200);
+                let overview: Value = serde_json::from_str(&body).expect("account JSON");
+                assert_eq!(overview["user"]["email"], "delete-me@example.com");
+                assert_eq!(overview["user"]["name"], "Original Name");
+                assert_eq!(overview["has_password"], true);
+                assert_eq!(overview["stats"]["instagram_collections"], 1);
+
+                // PATCH /api/v1/account/profile updates name.
+                let (status, _, body) = send_http_request(
+                    addr,
+                    "PATCH",
+                    "/api/v1/account/profile",
+                    Some(&cookie),
+                    Some(r#"{"name":"  Updated   Name  "}"#),
+                )
+                .await;
+                assert_eq!(status, 200);
+                let updated: Value = serde_json::from_str(&body).expect("updated JSON");
+                assert_eq!(updated["user"]["name"], "Updated Name");
+
+                // DELETE /api/v1/account rejects wrong confirmation and wrong password.
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "DELETE",
+                    "/api/v1/account",
+                    Some(&cookie),
+                    Some(r#"{"password":"password-1234","confirmation":"nope"}"#),
+                )
+                .await;
+                assert_eq!(status, 400);
+
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "DELETE",
+                    "/api/v1/account",
+                    Some(&cookie),
+                    Some(r#"{"password":"wrong-password","confirmation":"DELETE"}"#),
+                )
+                .await;
+                assert_eq!(status, 401);
+
+                // Valid DELETE succeeds, clears cookie, and cascades all user rows.
+                let (status, headers, body) = send_http_request(
+                    addr,
+                    "DELETE",
+                    "/api/v1/account",
+                    Some(&cookie),
+                    Some(r#"{"password":"password-1234","confirmation":"DELETE"}"#),
+                )
+                .await;
+                assert_eq!(status, 200);
+                let deleted: Value = serde_json::from_str(&body).expect("delete JSON");
+                assert_eq!(deleted["deleted"], true);
+                assert!(headers.iter().any(|(k, v)| {
+                    k == "set-cookie" && v.contains("rs_auth_session=;") && v.contains("Max-Age=0")
+                }));
+
+                // Subsequent authenticated request fails with 401 and collections are gone.
+                let (status, _, _) =
+                    send_http_request(addr, "GET", "/api/v1/auth/session", Some(&cookie), None)
+                        .await;
+                assert_eq!(status, 401);
+
+                let remaining_collections: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM collections")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("count collections");
+                assert_eq!(remaining_collections, 0);
+
+                app_server.abort();
             }
         })
         .await;

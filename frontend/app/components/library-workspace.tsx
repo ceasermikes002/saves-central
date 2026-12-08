@@ -1,23 +1,24 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ImportWorkspace } from "./import-workspace";
 import { LeftNavigation, type WorkspaceView } from "./left-navigation";
 import { logoutSession, type AuthUser } from "../lib/auth-api";
 import { platforms, type PlatformId } from "../platforms/platform-registry";
 
-function parseInitialView(
+function parseWorkspaceLocation(
   viewParam: string | null,
   platformParam: string | null,
+  fallback: PlatformId = "instagram",
 ): { view: WorkspaceView; platform: PlatformId } {
   const validPlatform = platforms.find(
     (entry) => entry.id === platformParam,
   )?.id;
-  const fallbackPlatform: PlatformId = validPlatform ?? "instagram";
+  const resolvedPlatform: PlatformId = validPlatform ?? fallback;
 
   if (viewParam === "import") {
-    return { view: "import", platform: fallbackPlatform };
+    return { view: "import", platform: resolvedPlatform };
   }
   const viewAsPlatform = platforms.find(
     (entry) => entry.id === viewParam,
@@ -25,29 +26,74 @@ function parseInitialView(
   if (viewAsPlatform) {
     return { view: viewAsPlatform, platform: viewAsPlatform };
   }
-  return { view: fallbackPlatform, platform: fallbackPlatform };
+  return { view: resolvedPlatform, platform: resolvedPlatform };
 }
 
 interface LibraryWorkspaceProps {
   initialUser: AuthUser;
+  initialViewParam?: string | null;
+  initialPlatformParam?: string | null;
 }
 
-export function LibraryWorkspace({ initialUser }: LibraryWorkspaceProps) {
+export function LibraryWorkspace({
+  initialUser,
+  initialViewParam = null,
+  initialPlatformParam = null,
+}: LibraryWorkspaceProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
-  const initial = parseInitialView(
-    searchParams.get("view"),
-    searchParams.get("platform"),
-  );
 
-  const [selectedView, setSelectedView] = useState<WorkspaceView>(initial.view);
-  const [lastPlatform, setLastPlatform] = useState<PlatformId>(initial.platform);
+  // Derive the active view directly from the live URL search params so client navigations
+  // between `/library` and `/library?view=import`, back/forward, and sidebar switches never
+  // get stuck on stale React state.
+  const initialServerSelection = parseWorkspaceLocation(
+    initialViewParam,
+    initialPlatformParam,
+  );
+  const [lastPlatform, setLastPlatform] = useState<PlatformId>(
+    initialServerSelection.platform,
+  );
   const [signingOut, setSigningOut] = useState(false);
 
+  const currentSelection = parseWorkspaceLocation(
+    searchParams.get("view"),
+    searchParams.get("platform"),
+    lastPlatform,
+  );
+  const selectedView = currentSelection.view;
+  const effectivePlatform = currentSelection.platform;
+
   const handleSelectView = (view: WorkspaceView) => {
-    setSelectedView(view);
+    if (view === "settings") {
+      router.push("/settings/profile");
+      return;
+    }
+
+    const nextPlatform = view === "import" ? effectivePlatform : view;
     if (view !== "import") {
       setLastPlatform(view);
+    }
+
+    const currentQuery = searchParams.toString();
+    const params = new URLSearchParams(currentQuery);
+    params.set("view", view);
+    if (view === "import") {
+      params.set("platform", nextPlatform);
+    } else {
+      params.delete("platform");
+    }
+    // Clear one-shot X OAuth redirect flags once the user leaves the landing view.
+    params.delete("x_error");
+    params.delete("x_connected");
+
+    const nextQuery = params.toString();
+    if (nextQuery !== currentQuery && typeof window !== "undefined") {
+      // Use replaceState instead of router.replace so sidebar tab switches stay
+      // client-side and do not re-run the server session check in /library/page.tsx.
+      // Next.js patches history.replaceState to keep `useSearchParams()` in sync.
+      const nextUrl = nextQuery ? `${pathname}?${nextQuery}` : pathname;
+      window.history.replaceState(null, "", nextUrl);
     }
   };
 
@@ -81,7 +127,8 @@ export function LibraryWorkspace({ initialUser }: LibraryWorkspaceProps) {
       <main id="main-content" className="workspace" tabIndex={-1}>
         {selectedView === "import" ? (
           <ImportWorkspace
-            initialPlatform={lastPlatform}
+            key={effectivePlatform}
+            initialPlatform={effectivePlatform}
             onOpenLibrary={handleSelectView}
           />
         ) : ActiveLibrary ? (

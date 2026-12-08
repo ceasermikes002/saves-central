@@ -1,0 +1,375 @@
+//! Account profile retrieval, display-name updates, and permanent account deletion.
+
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use chrono::{DateTime, Utc};
+use rs_auth::crypto::hash::verify_password;
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+
+/// Maximum allowed length (in Unicode scalar values) for a user's display name.
+pub const MAX_PROFILE_NAME_LENGTH: usize = 80;
+
+/// Exact confirmation keyword required to permanently delete an account.
+pub const DELETE_CONFIRMATION_KEYWORD: &str = "DELETE";
+
+const SESSION_COOKIE_NAME: &str = "rs_auth_session";
+
+/// Public account profile metadata returned by `GET /api/v1/account` and `PATCH /api/v1/account/profile`.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct AccountProfile {
+    pub id: i64,
+    pub email: String,
+    pub name: Option<String>,
+    pub image: Option<String>,
+    pub email_verified_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Per-platform saved-library counts displayed on the Profile settings screen.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountLibraryStats {
+    pub instagram_items: i64,
+    pub instagram_collections: i64,
+    pub x_items: i64,
+    pub x_collections: i64,
+    pub x_connected: bool,
+    pub x_username: Option<String>,
+}
+
+/// Full response body for `GET /api/v1/account`.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountOverviewResponse {
+    pub user: AccountProfile,
+    pub has_password: bool,
+    pub stats: AccountLibraryStats,
+}
+
+/// Request payload for `PATCH /api/v1/account/profile`.
+#[derive(Debug, Deserialize)]
+pub struct UpdateProfilePayload {
+    pub name: Option<String>,
+}
+
+/// Response body for `PATCH /api/v1/account/profile`.
+#[derive(Debug, Serialize)]
+pub struct UpdateProfileResponse {
+    pub user: AccountProfile,
+}
+
+/// Request payload for `DELETE /api/v1/account`.
+#[derive(Debug, Deserialize)]
+pub struct DeleteAccountPayload {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub confirmation: String,
+}
+
+/// Response body for `DELETE /api/v1/account`.
+#[derive(Debug, Serialize)]
+pub struct DeleteAccountResponse {
+    pub deleted: bool,
+}
+
+/// Domain errors returned by account operations.
+#[derive(Debug)]
+pub enum AccountError {
+    BadRequest(String),
+    Unauthorized(String),
+    NotFound(String),
+    Database(sqlx::Error),
+}
+
+impl AccountError {
+    pub fn status_code(&self) -> StatusCode {
+        match self {
+            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub fn client_message(&self) -> &str {
+        match self {
+            Self::BadRequest(msg) | Self::Unauthorized(msg) | Self::NotFound(msg) => msg,
+            Self::Database(_) => "Internal database error",
+        }
+    }
+}
+
+impl From<sqlx::Error> for AccountError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+/// Validates and normalizes an optional display name for profile updates.
+pub fn validate_profile_name(raw: Option<&str>) -> Result<Option<String>, AccountError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.chars().any(char::is_control) {
+        return Err(AccountError::BadRequest(
+            "Display name cannot contain control characters.".to_owned(),
+        ));
+    }
+    let cleaned = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return Ok(None);
+    }
+    if cleaned.chars().count() > MAX_PROFILE_NAME_LENGTH {
+        return Err(AccountError::BadRequest(format!(
+            "Display name must be at most {MAX_PROFILE_NAME_LENGTH} characters."
+        )));
+    }
+    Ok(Some(cleaned))
+}
+
+/// Loads the signed-in user's profile, password presence flag, and per-platform library counts.
+pub async fn get_account_overview(
+    pool: &PgPool,
+    user_id: i64,
+) -> Result<AccountOverviewResponse, AccountError> {
+    #[derive(sqlx::FromRow)]
+    struct UserRow {
+        id: i64,
+        email: String,
+        name: Option<String>,
+        image: Option<String>,
+        email_verified_at: Option<DateTime<Utc>>,
+        created_at: DateTime<Utc>,
+        has_password: bool,
+    }
+
+    let user_row = sqlx::query_as::<_, UserRow>(
+        r#"
+        SELECT id,
+               email,
+               name,
+               image,
+               email_verified_at,
+               created_at,
+               (password_hash IS NOT NULL AND password_hash <> '') AS has_password
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
+
+    let (instagram_items, x_items): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT COUNT(*) FILTER (WHERE platform = 'instagram') AS instagram_items,
+               COUNT(*) FILTER (WHERE platform = 'x') AS x_items
+        FROM saved_items
+        WHERE user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+
+    let (instagram_collections, x_collections): (i64, i64) = sqlx::query_as(
+        r#"
+        SELECT COUNT(*) FILTER (WHERE platform = 'instagram') AS instagram_collections,
+               COUNT(*) FILTER (WHERE platform = 'x') AS x_collections
+        FROM collections
+        WHERE user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+
+    let x_connection: Option<(Option<String>,)> = sqlx::query_as(
+        r#"
+        SELECT external_username
+        FROM platform_connections
+        WHERE user_id = $1 AND platform = 'x'
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(AccountOverviewResponse {
+        user: AccountProfile {
+            id: user_row.id,
+            email: user_row.email,
+            name: user_row.name,
+            image: user_row.image,
+            email_verified_at: user_row.email_verified_at,
+            created_at: user_row.created_at,
+        },
+        has_password: user_row.has_password,
+        stats: AccountLibraryStats {
+            instagram_items,
+            instagram_collections,
+            x_items,
+            x_collections,
+            x_connected: x_connection.is_some(),
+            x_username: x_connection.and_then(|(username,)| username),
+        },
+    })
+}
+
+/// Updates the signed-in user's display name and returns the updated profile.
+pub async fn update_profile_name(
+    pool: &PgPool,
+    user_id: i64,
+    raw_name: Option<&str>,
+) -> Result<AccountProfile, AccountError> {
+    let clean_name = validate_profile_name(raw_name)?;
+
+    let updated = sqlx::query_as::<_, AccountProfile>(
+        r#"
+        UPDATE users
+        SET name = $2,
+            updated_at = NOW()
+        WHERE id = $1
+        RETURNING id, email, name, image, email_verified_at, created_at
+        "#,
+    )
+    .bind(user_id)
+    .bind(&clean_name)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
+
+    tracing::info!(user_id, "Updated account display name");
+    Ok(updated)
+}
+
+/// Permanently deletes the signed-in user's account and all associated library, integration,
+/// session, and verification records inside a single PostgreSQL transaction.
+pub async fn delete_user_account(
+    pool: &PgPool,
+    user_id: i64,
+    payload: &DeleteAccountPayload,
+) -> Result<(), AccountError> {
+    if payload.confirmation.trim() != DELETE_CONFIRMATION_KEYWORD {
+        return Err(AccountError::BadRequest(format!(
+            "Type {DELETE_CONFIRMATION_KEYWORD} to confirm permanent account deletion."
+        )));
+    }
+
+    let mut transaction = pool.begin().await?;
+
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT email, password_hash
+        FROM users
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *transaction)
+    .await?;
+
+    let (email, password_hash) =
+        row.ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
+
+    if let Some(hash) = password_hash.as_deref().filter(|value| !value.is_empty()) {
+        let supplied = payload.password.as_deref().unwrap_or("");
+        if supplied.is_empty() {
+            return Err(AccountError::BadRequest(
+                "Enter your current password to delete your account.".to_owned(),
+            ));
+        }
+        let valid = verify_password(supplied, hash).map_err(|error| {
+            tracing::error!(user_id, error = %error, "Password verification failed during account deletion");
+            AccountError::Unauthorized("Incorrect password.".to_owned())
+        })?;
+        if !valid {
+            return Err(AccountError::Unauthorized(
+                "Incorrect password.".to_owned(),
+            ));
+        }
+    }
+
+    // Remove non-FK auth artifacts tied to this user before deleting the user row.
+    // All library, session, account, and platform-integration tables cascade from `users(id)`.
+    let normalized_email = email.trim().to_ascii_lowercase();
+    let verify_identifier = format!("email-verify:{normalized_email}");
+    let reset_identifier = format!("password-reset:{normalized_email}");
+    sqlx::query("DELETE FROM verifications WHERE identifier = $1 OR identifier = $2")
+        .bind(&verify_identifier)
+        .bind(&reset_identifier)
+        .execute(&mut *transaction)
+        .await?;
+
+    sqlx::query("DELETE FROM oauth_states WHERE link_user_id = $1")
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await?;
+
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user_id)
+        .execute(&mut *transaction)
+        .await?;
+
+    transaction.commit().await?;
+    tracing::info!(user_id, "Permanently deleted user account and associated data");
+    Ok(())
+}
+
+/// Builds `Set-Cookie` and `Cache-Control` headers that expire the `rs_auth_session` cookie.
+pub fn clear_session_cookie_headers(cookie_secure: bool) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    let cookie = if cookie_secure {
+        format!("{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure")
+    } else {
+        format!("{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+    };
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        headers.insert(header::SET_COOKIE, value);
+    }
+    headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_profile_names() {
+        assert_eq!(validate_profile_name(None).unwrap(), None);
+        assert_eq!(validate_profile_name(Some("   ")).unwrap(), None);
+        assert_eq!(
+            validate_profile_name(Some("  Ada   Lovelace  ")).unwrap(),
+            Some("Ada Lovelace".to_owned())
+        );
+        assert!(validate_profile_name(Some("Ada\nLovelace")).is_err());
+        let too_long = "a".repeat(MAX_PROFILE_NAME_LENGTH + 1);
+        assert!(validate_profile_name(Some(&too_long)).is_err());
+    }
+
+    #[test]
+    fn builds_session_clearing_cookie_header() {
+        let secure_headers = clear_session_cookie_headers(true);
+        let secure_cookie = secure_headers
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(secure_cookie.contains("rs_auth_session=;"));
+        assert!(secure_cookie.contains("Max-Age=0"));
+        assert!(secure_cookie.contains("HttpOnly"));
+        assert!(secure_cookie.contains("Secure"));
+
+        let dev_headers = clear_session_cookie_headers(false);
+        let dev_cookie = dev_headers
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert!(dev_cookie.contains("rs_auth_session=;"));
+        assert!(!dev_cookie.contains("Secure"));
+    }
+}

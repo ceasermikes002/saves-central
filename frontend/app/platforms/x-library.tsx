@@ -1,16 +1,369 @@
-export function XLibraryUnavailable() {
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Loader } from "@/components/ui/loader";
+import { CollectionNavigation } from "../components/collection-navigation";
+import { XPost } from "../components/platforms/x-post";
+import { SavedPostViewer } from "../components/saved-post-viewer";
+import { useSavedLibrary } from "../hooks/use-saved-library";
+import {
+  getXConnectionStatus,
+  startXConnect,
+  syncXBookmarks,
+  xLibraryApi,
+  type XConnectionStatus,
+} from "../lib/platforms/x-api";
+import {
+  ApiRequestError,
+  clearApiResponseCache,
+} from "../lib/saved-library-api";
+
+function formatStatusError(caught: unknown): string {
+  if (caught instanceof ApiRequestError) {
+    return `Could not load X connection status (${caught.status}).`;
+  }
+  if (caught instanceof Error && caught.message.trim()) {
+    return caught.message;
+  }
+  return "Could not load X connection status.";
+}
+
+function formatRelativeTimeUntil(isoDate: string): string | null {
+  const target = new Date(isoDate).getTime();
+  if (Number.isNaN(target)) return null;
+  const diffMs = target - Date.now();
+  if (diffMs <= 0) return null;
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours >= 1) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return `${totalMinutes}m`;
+}
+
+function formatDateLabel(isoDate: string | null): string | null {
+  if (!isoDate) return null;
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
+    parsed,
+  );
+}
+
+export function XLibrary() {
+  const library = useSavedLibrary(xLibraryApi);
+  const { retry: retryLibrary } = library;
+  const [status, setStatus] = useState<XConnectionStatus | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const wasSyncingRef = useRef(false);
+
+  const refreshStatus = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const next = await getXConnectionStatus(signal);
+      if (signal?.aborted) return;
+      const finishedSync = wasSyncingRef.current && !next.syncInProgress;
+      wasSyncingRef.current = next.syncInProgress;
+      setStatus(next);
+      setStatusError(null);
+      if (finishedSync) {
+        clearApiResponseCache();
+        retryLibrary();
+      }
+    } catch (caught) {
+      if (!signal?.aborted) {
+        setStatusError(formatStatusError(caught));
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingStatus(false);
+      }
+    }
+  }, [retryLibrary]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    getXConnectionStatus(controller.signal)
+      .then((next) => {
+        if (cancelled) return;
+        wasSyncingRef.current = next.syncInProgress;
+        setStatus(next);
+        setStatusError(null);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setStatusError(formatStatusError(caught));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingStatus(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!status?.syncInProgress) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void refreshStatus(controller.signal);
+    }, 2500);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [status?.syncInProgress, refreshStatus]);
+
+  const handleRetryStatus = () => {
+    setLoadingStatus(true);
+    setStatusError(null);
+    void refreshStatus();
+    if (library.error) {
+      retryLibrary();
+    }
+  };
+
+  const handleConnect = async () => {
+    setActionBusy(true);
+    setActionError(null);
+    setActionMessage(null);
+    try {
+      const authorizeUrl = await startXConnect();
+      window.location.assign(authorizeUrl);
+    } catch (caught) {
+      setActionBusy(false);
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not start X authorization.",
+      );
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setActionBusy(true);
+    setActionError(null);
+    setActionMessage(null);
+    try {
+      const result = await syncXBookmarks();
+      setActionMessage(
+        result.newItems > 0
+          ? `Synced ${result.newItems} new ${result.newItems === 1 ? "bookmark" : "bookmarks"}.`
+          : "Your X bookmarks are already up to date.",
+      );
+      await refreshStatus();
+      library.retry();
+    } catch (caught) {
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not sync your X bookmarks.",
+      );
+      await refreshStatus();
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const selectedCollection = library.selectedCollection;
+  const numberFormatter = new Intl.NumberFormat();
+  const isSyncing = Boolean(status?.syncInProgress || actionBusy);
+  const cooldownLabel =
+    status && !status.canManualSync && status.nextManualSyncAt
+      ? formatRelativeTimeUntil(status.nextManualSyncAt)
+      : null;
+  const needsReauth = status?.status === "reauth_required";
+  const hasSavedItems =
+    library.collections.length > 0 || (status?.totalSavedItems ?? 0) > 0;
+  const nextAutoSyncLabel = formatDateLabel(status?.nextScheduledSyncAt ?? null);
+  const showStatusErrorCard =
+    !loadingStatus && status === null && Boolean(statusError) && !hasSavedItems;
+  const bannerError =
+    actionError ??
+    (!showStatusErrorCard ? statusError : null) ??
+    (status?.lastSyncError ? `Last sync issue: ${status.lastSyncError}` : null);
+
   return (
-    <div className="platform-empty">
-      <header className="platform-empty-header">
-        <p className="section-label">Your library</p>
-        <h1>X</h1>
+    <div className="library">
+      <header className="library-header">
+        <div className="library-heading">
+          <p className="section-label">
+            X{status?.xUsername ? ` · @${status.xUsername}` : ""}
+          </p>
+          <h1>{selectedCollection?.name ?? "Saved bookmarks"}</h1>
+        </div>
+
+        <div className="library-header-right">
+          {status?.connected && (
+            <div className="x-sync-controls">
+              {needsReauth ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={actionBusy}
+                  onClick={handleConnect}
+                  className="import-primary-button"
+                >
+                  Reconnect X
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!status.canManualSync || isSyncing}
+                  onClick={handleSyncNow}
+                  title={
+                    cooldownLabel
+                      ? `Manual sync is limited to once every ${status.manualSyncCooldownHours} hours (available in ${cooldownLabel}).`
+                      : "Check X for new bookmarks"
+                  }
+                >
+                  {isSyncing
+                    ? "Syncing…"
+                    : cooldownLabel
+                      ? `Sync in ${cooldownLabel}`
+                      : "Sync now"}
+                </Button>
+              )}
+            </div>
+          )}
+
+          <CollectionNavigation
+            collections={library.collections}
+            selectedId={library.selectedCollectionId}
+            loading={library.loadingCollections}
+            onSelect={library.selectCollection}
+          />
+        </div>
       </header>
-      <div className="platform-empty-content">
-        <p>X posts aren’t available here yet.</p>
-        <span>
-          Your X saves will have their own viewer when support is ready.
-        </span>
+
+      {(bannerError || actionMessage) && (
+        <div className="x-status-banner-wrap">
+          {bannerError ? (
+            <p className="import-error x-status-banner" role="alert">
+              {bannerError}
+            </p>
+          ) : actionMessage ? (
+            <p className="import-notice x-status-banner" role="status">
+              {actionMessage}
+            </p>
+          ) : null}
+        </div>
+      )}
+
+      <div className="viewer-stage">
+        {showStatusErrorCard ? (
+          <div className="x-empty-connect" role="alert">
+            <h2>Couldn’t check X connection status</h2>
+            <p>{statusError}</p>
+            <div className="import-actions">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleRetryStatus}
+              >
+                Try again
+              </Button>
+            </div>
+          </div>
+        ) : !loadingStatus && status !== null && !status.connected && !hasSavedItems ? (
+          <div className="x-empty-connect">
+            <h2>Connect X to sync your bookmarks</h2>
+            <p>
+              Saves Central imports up to X’s 800 most recent bookmarks into your
+              library, refreshes automatically every{" "}
+              {status?.autoSyncIntervalDays ?? 14} days, and lets you manually
+              sync once every {status?.manualSyncCooldownHours ?? 24} hours.
+            </p>
+            <p className="x-empty-subnote">
+              X Premium folders import automatically; free accounts land in{" "}
+              <strong>Other</strong> so you can organize them into custom
+              collections.
+            </p>
+            <div className="import-actions">
+              <Button
+                type="button"
+                disabled={actionBusy || status?.configured === false}
+                onClick={handleConnect}
+                className="import-primary-button"
+              >
+                {actionBusy ? "Redirecting to X…" : "Connect X account"}
+              </Button>
+            </div>
+            {status?.configured === false && (
+              <p className="import-error" role="alert">
+                Set <code>X_CLIENT_ID</code> and <code>X_CLIENT_SECRET</code> in
+                the backend environment to enable X OAuth.
+              </p>
+            )}
+          </div>
+        ) : status?.syncInProgress && !hasSavedItems ? (
+          <div className="x-empty-connect" role="status" aria-live="polite">
+            <Loader
+              variant="dots"
+              size={32}
+              speed={1}
+              label="Importing your X bookmarks…"
+            />
+            <h2>Importing your X bookmarks…</h2>
+            <p>
+              Fetching your saved posts from X and storing them locally. This
+              page will update automatically when finished.
+            </p>
+          </div>
+        ) : (
+          <SavedPostViewer
+            item={library.currentItem}
+            pageData={library.pageData}
+            itemIndex={library.itemIndex}
+            loading={library.loadingItems || library.loadingCollections}
+            error={library.error}
+            emptyMessage={
+              library.loadingCollections
+                ? "Loading bookmarks…"
+                : "No X bookmarks saved yet."
+            }
+            emptyItemsMessage={
+              selectedCollection?.id === "other"
+                ? "Bookmarks outside custom folders appear here. Organize them anytime under Settings → X."
+                : selectedCollection?.source === "manual"
+                  ? "Add bookmarks to this custom collection under Settings → X."
+                  : "Bookmarks in this folder will appear here after syncing."
+            }
+            onRetry={library.retry}
+            onNavigate={library.navigate}
+            renderItem={(post) => <XPost key={post.id} post={post} />}
+          />
+        )}
       </div>
+
+      <footer className="library-footer">
+        <span className="library-footer-position">
+          {library.pageData
+            ? library.pageData.items.length > 0
+              ? `${numberFormatter.format(library.itemIndex + 1)} of ${numberFormatter.format(library.pageData.items.length)} in this page`
+              : "No saved bookmarks"
+            : "Your X bookmarks"}
+        </span>
+        <span>
+          {library.pageData && library.pageData.totalPages > 0
+            ? `Page ${numberFormatter.format(library.pageData.page)} of ${numberFormatter.format(library.pageData.totalPages)}`
+            : nextAutoSyncLabel
+              ? `Next auto-sync: ${nextAutoSyncLabel}`
+              : ""}
+        </span>
+      </footer>
     </div>
   );
 }

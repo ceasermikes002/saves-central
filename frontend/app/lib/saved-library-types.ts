@@ -1,21 +1,43 @@
+export type LibraryPlatform = "instagram" | "x" | "tiktok";
+
+export type CollectionSource = "import" | "manual" | "virtual";
+
+export type MembershipSource = "import" | "manual";
+
 export interface LibraryCollection {
   id: string;
   name: string;
-  itemCount?: number;
+  source: CollectionSource;
+  itemCount: number;
+  importedItemCount: number;
+  manualItemCount: number;
+}
+
+export interface LibraryItemBase {
+  id: string;
+  membership_source: MembershipSource | null;
 }
 
 export interface LibraryPage<TItem> {
   items: TItem[];
   page: number;
   totalPages: number;
+  totalItems: number;
 }
 
-export interface PlatformLibraryApi<TItem> {
+export interface ListItemsOptions {
+  source?: MembershipSource | null;
+  query?: string;
+}
+
+export interface PlatformLibraryApi<TItem extends LibraryItemBase> {
+  platform: LibraryPlatform;
   listCollections(signal?: AbortSignal): Promise<LibraryCollection[]>;
   listItems(
     collectionId: string,
     page: number,
     perPage: number,
     signal?: AbortSignal,
+    options?: ListItemsOptions,
   ): Promise<LibraryPage<TItem>>;
 }
