@@ -1,6 +1,7 @@
 import {
   ApiRequestError,
   cacheRequest,
+  clearApiResponseCache,
   isRecord,
   requestJson,
 } from "../saved-library-api";
@@ -90,6 +91,194 @@ function parseItemsPage(value: unknown): LibraryPage<InstagramSavedPost> {
     page,
     totalPages,
   };
+}
+
+export const INSTAGRAM_MAX_IMPORT_BYTES = 50 * 1024 * 1024;
+
+export interface InstagramImportDiscrepancy {
+  collection: string;
+  url: string;
+  reason: string;
+}
+
+export interface InstagramImportBatch {
+  id: string;
+  status: string;
+  totalItems: number;
+  totalCollections: number;
+  importedItems: number;
+  importedCollections: number;
+  discrepancies: InstagramImportDiscrepancy[];
+  completedAt: string | null;
+}
+
+export interface InstagramImportProgress {
+  phase: "uploading" | "processing";
+  percent: number;
+}
+
+function parseDiscrepancy(value: unknown): InstagramImportDiscrepancy | null {
+  if (!isRecord(value)) return null;
+  if (
+    typeof value.collection !== "string" ||
+    typeof value.url !== "string" ||
+    typeof value.reason !== "string"
+  ) {
+    return null;
+  }
+  return {
+    collection: value.collection,
+    url: value.url,
+    reason: value.reason,
+  };
+}
+
+function parseImportBatch(value: unknown): InstagramImportBatch {
+  if (!isRecord(value)) {
+    throw new Error("The Instagram import response was invalid.");
+  }
+
+  const discrepancies = Array.isArray(value.discrepancies)
+    ? value.discrepancies
+        .map(parseDiscrepancy)
+        .filter((item): item is InstagramImportDiscrepancy => item !== null)
+    : [];
+
+  return {
+    id: requiredString(value.id, "import batch ID"),
+    status: requiredString(value.status, "import status"),
+    totalItems: typeof value.total_items === "number" ? value.total_items : 0,
+    totalCollections:
+      typeof value.total_collections === "number" ? value.total_collections : 0,
+    importedItems:
+      typeof value.imported_items === "number" ? value.imported_items : 0,
+    importedCollections:
+      typeof value.imported_collections === "number"
+        ? value.imported_collections
+        : 0,
+    discrepancies,
+    completedAt: nullableString(value.completed_at, "completion time"),
+  };
+}
+
+function parseErrorMessage(responseText: string, status: number): string {
+  if (status === 413) {
+    return "Your combined upload exceeds the 50 MB limit.";
+  }
+  if (responseText) {
+    try {
+      const parsed: unknown = JSON.parse(responseText);
+      if (isRecord(parsed) && typeof parsed.error === "string" && parsed.error.trim()) {
+        return parsed.error;
+      }
+    } catch {
+      // Fall through to status-based message when response body is not JSON.
+    }
+  }
+  if (status === 502 || status === 503) {
+    return "Could not reach the backend server. Make sure it is running and try again.";
+  }
+  return `Import failed (${status}).`;
+}
+
+/**
+ * Uploads both Instagram export JSON files (`saved_posts` and `saved_collections`),
+ * reports upload/processing progress, and clears the client library cache on success.
+ */
+export function importInstagramExport({
+  savedPosts,
+  savedCollections,
+  onProgress,
+  signal,
+}: {
+  savedPosts: File;
+  savedCollections: File;
+  onProgress?: (progress: InstagramImportProgress) => void;
+  signal?: AbortSignal;
+}): Promise<InstagramImportBatch> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Import cancelled.", "AbortError"));
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("saved_posts", savedPosts, savedPosts.name);
+    formData.append("saved_collections", savedCollections, savedCollections.name);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/v1/imports/instagram");
+    xhr.setRequestHeader("Accept", "application/json");
+
+    const onAbort = () => {
+      xhr.abort();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || event.total <= 0) return;
+      const ratio = Math.min(1, event.loaded / event.total);
+      onProgress?.({
+        phase: "uploading",
+        percent: Math.max(8, Math.round(ratio * 75)),
+      });
+    };
+
+    xhr.upload.onload = () => {
+      onProgress?.({
+        phase: "processing",
+        percent: 86,
+      });
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed: unknown = JSON.parse(xhr.responseText);
+          const batch = parseImportBatch(parsed);
+          clearApiResponseCache();
+          onProgress?.({ phase: "processing", percent: 100 });
+          resolve(batch);
+        } catch (error) {
+          reject(
+            error instanceof Error
+              ? error
+              : new Error("Could not read the Instagram import result."),
+          );
+        }
+        return;
+      }
+
+      reject(
+        new ApiRequestError(
+          parseErrorMessage(xhr.responseText, xhr.status),
+          xhr.status,
+        ),
+      );
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(
+        new Error(
+          "Network error while uploading your Instagram export. Check your connection and try again.",
+        ),
+      );
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException("Import cancelled.", "AbortError"));
+    };
+
+    onProgress?.({ phase: "uploading", percent: 8 });
+    xhr.send(formData);
+  });
 }
 
 export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {

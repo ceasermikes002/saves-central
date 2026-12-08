@@ -6,9 +6,10 @@ The backend exposes a PostgreSQL-backed Instagram export importer.
 
 Set `DATABASE_URL` to a PostgreSQL database URL. On startup, the service applies
 the SQL migrations in `migrations/`. The HTTP port defaults to `3000` and can be
-overridden with `PORT`. Structured logs are written to `stderr` and controlled
-with `RUST_LOG` (defaults to `backend=info,sqlx=warn`, e.g.
-`RUST_LOG=backend=debug,sqlx=warn`).
+overridden with `PORT`. The combined multipart upload limit defaults to 50 MB
+and can be overridden with `MAX_IMPORT_BODY_BYTES`. Structured logs are written
+to `stderr` and controlled with `RUST_LOG` (defaults to `backend=info,sqlx=warn`,
+e.g. `RUST_LOG=backend=debug,sqlx=warn`).
 
 ```sh
 cargo run

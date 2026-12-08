@@ -1,6 +1,7 @@
 //! Transactional persistence for parsed Instagram exports.
 
-use super::model::InstagramImport;
+use super::model::{InstagramImport, SavedItem};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
@@ -10,12 +11,18 @@ use uuid::Uuid;
 /// collection creation, renaming, and import reconciliation.
 pub const INSTAGRAM_COLLECTIONS_LOCK_KEY: &str = "saves_central:instagram_collections";
 
+/// Number of `saved_items` rows upserted per PostgreSQL `UNNEST` batch.
+/// Keeps query payloads manageable even when raw JSONB export records are large.
+const ITEM_UPSERT_CHUNK_SIZE: usize = 500;
+
+/// Number of `saved_item_collections` memberships inserted per `UNNEST` batch.
+const MEMBERSHIP_UPSERT_CHUNK_SIZE: usize = 1_000;
+
 /// Upserts imported posts and collections, links memberships, and completes the batch.
 ///
+/// Uses chunked `UNNEST` batch statements so large exports (tens of thousands of posts / 200+ MB
+/// JSON files) complete in a handful of database round-trips rather than one query per row.
 /// Manual collection assignments (`source = 'manual'`) are preserved across re-imports.
-/// Exported collections matching an existing manual collection merge into it and promote
-/// the collection to `'import'`, while previously exported collections absent from the new
-/// export are removed if empty or demoted to `'manual'` if they still hold manual items.
 pub async fn persist(
     pool: &PgPool,
     batch_id: Uuid,
@@ -34,17 +41,91 @@ pub async fn persist(
         .await?;
 
     let mut item_ids = HashMap::with_capacity(import.items.len());
-    for item in import.items {
-        let identity_key = item.identity_key.clone();
-        let item_id: Uuid = sqlx::query_scalar(
+    let mut remaining_items = import.items.into_iter();
+    loop {
+        let chunk: Vec<SavedItem> = remaining_items
+            .by_ref()
+            .take(ITEM_UPSERT_CHUNK_SIZE)
+            .collect();
+        if chunk.is_empty() {
+            break;
+        }
+
+        let len = chunk.len();
+        let mut ids = Vec::with_capacity(len);
+        let mut identity_keys = Vec::with_capacity(len);
+        let mut external_ids: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut urls = Vec::with_capacity(len);
+        let mut canonical_urls = Vec::with_capacity(len);
+        let mut captions: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut titles: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut hashtags_json: Vec<Value> = Vec::with_capacity(len);
+        let mut owner_names: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut owner_usernames: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut owner_urls: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut saved_ats: Vec<Option<DateTime<Utc>>> = Vec::with_capacity(len);
+        let mut raw_datas: Vec<Value> = Vec::with_capacity(len);
+
+        for item in chunk {
+            ids.push(Uuid::new_v4());
+            identity_keys.push(item.identity_key);
+            external_ids.push(item.external_id);
+            urls.push(item.url);
+            canonical_urls.push(item.canonical_url);
+            captions.push(item.caption);
+            titles.push(item.title);
+            hashtags_json.push(Value::Array(
+                item.hashtags.into_iter().map(Value::String).collect(),
+            ));
+            owner_names.push(item.owner_name);
+            owner_usernames.push(item.owner_username);
+            owner_urls.push(item.owner_url);
+            saved_ats.push(item.saved_at);
+            raw_datas.push(item.raw_data);
+        }
+
+        // Pass per-row hashtags as `jsonb[]` rather than `text[][]` because PostgreSQL
+        // multidimensional arrays require uniform inner lengths across all rows.
+        let upserted: Vec<(String, Uuid)> = sqlx::query_as(
             r#"
             INSERT INTO saved_items (
                 id, platform, identity_key, external_id, url, canonical_url,
                 caption, title, hashtags, owner_name, owner_username, owner_url,
                 saved_at, raw_data
             )
-            VALUES (
-                $1, 'instagram', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+            SELECT
+                u.id,
+                'instagram',
+                u.identity_key,
+                u.external_id,
+                u.url,
+                u.canonical_url,
+                u.caption,
+                u.title,
+                COALESCE(ARRAY(SELECT jsonb_array_elements_text(u.hashtags_json)), '{}'::text[]),
+                u.owner_name,
+                u.owner_username,
+                u.owner_url,
+                u.saved_at,
+                u.raw_data
+            FROM UNNEST(
+                $1::uuid[],
+                $2::text[],
+                $3::text[],
+                $4::text[],
+                $5::text[],
+                $6::text[],
+                $7::text[],
+                $8::jsonb[],
+                $9::text[],
+                $10::text[],
+                $11::text[],
+                $12::timestamptz[],
+                $13::jsonb[]
+            ) AS u(
+                id, identity_key, external_id, url, canonical_url,
+                caption, title, hashtags_json, owner_name, owner_username,
+                owner_url, saved_at, raw_data
             )
             ON CONFLICT (platform, identity_key) DO UPDATE SET
                 external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
@@ -60,39 +141,44 @@ pub async fn persist(
                 saved_at = COALESCE(EXCLUDED.saved_at, saved_items.saved_at),
                 raw_data = EXCLUDED.raw_data,
                 updated_at = NOW()
-            RETURNING id
+            RETURNING identity_key, id
             "#,
         )
-        .bind(Uuid::new_v4())
-        .bind(item.identity_key)
-        .bind(item.external_id)
-        .bind(item.url)
-        .bind(item.canonical_url)
-        .bind(item.caption)
-        .bind(item.title)
-        .bind(item.hashtags)
-        .bind(item.owner_name)
-        .bind(item.owner_username)
-        .bind(item.owner_url)
-        .bind(item.saved_at)
-        .bind(item.raw_data)
-        .fetch_one(&mut *transaction)
+        .bind(&ids)
+        .bind(&identity_keys)
+        .bind(&external_ids)
+        .bind(&urls)
+        .bind(&canonical_urls)
+        .bind(&captions)
+        .bind(&titles)
+        .bind(&hashtags_json)
+        .bind(&owner_names)
+        .bind(&owner_usernames)
+        .bind(&owner_urls)
+        .bind(&saved_ats)
+        .bind(&raw_datas)
+        .fetch_all(&mut *transaction)
         .await?;
-        item_ids.insert(identity_key, item_id);
+
+        for (identity_key, item_id) in upserted {
+            item_ids.insert(identity_key, item_id);
+        }
     }
 
     // Only clear import-sourced memberships so manual categorization done in the app survives re-imports.
     let imported_item_ids: Vec<Uuid> = item_ids.values().copied().collect();
-    sqlx::query(
-        r#"
-        DELETE FROM saved_item_collections
-        WHERE saved_item_id = ANY($1)
-          AND source = 'import'
-        "#,
-    )
-    .bind(&imported_item_ids)
-    .execute(&mut *transaction)
-    .await?;
+    for chunk in imported_item_ids.chunks(MEMBERSHIP_UPSERT_CHUNK_SIZE) {
+        sqlx::query(
+            r#"
+            DELETE FROM saved_item_collections
+            WHERE saved_item_id = ANY($1)
+              AND source = 'import'
+            "#,
+        )
+        .bind(chunk)
+        .execute(&mut *transaction)
+        .await?;
+    }
 
     let mut seen_collection_ids = HashSet::with_capacity(import.collections.len());
     for collection in import.collections {
@@ -167,21 +253,30 @@ pub async fn persist(
         };
         seen_collection_ids.insert(collection_id);
 
-        for identity_key in collection.item_keys {
-            if let Some(item_id) = item_ids.get(&identity_key) {
-                sqlx::query(
-                    r#"
-                    INSERT INTO saved_item_collections (saved_item_id, collection_id, source)
-                    VALUES ($1, $2, 'import')
-                    ON CONFLICT (saved_item_id, collection_id) DO UPDATE
-                    SET source = 'import'
-                    "#,
-                )
-                .bind(item_id)
-                .bind(collection_id)
-                .execute(&mut *transaction)
-                .await?;
-            }
+        // Deduplicate member item IDs before batch-inserting so ON CONFLICT DO UPDATE never
+        // touches the same (saved_item_id, collection_id) pair twice in one statement.
+        let mut seen_members = HashSet::with_capacity(collection.item_keys.len());
+        let member_ids: Vec<Uuid> = collection
+            .item_keys
+            .into_iter()
+            .filter_map(|identity_key| item_ids.get(&identity_key).copied())
+            .filter(|item_id| seen_members.insert(*item_id))
+            .collect();
+
+        for chunk in member_ids.chunks(MEMBERSHIP_UPSERT_CHUNK_SIZE) {
+            sqlx::query(
+                r#"
+                INSERT INTO saved_item_collections (saved_item_id, collection_id, source)
+                SELECT item_id, $1, 'import'
+                FROM UNNEST($2::uuid[]) AS item_id
+                ON CONFLICT (saved_item_id, collection_id) DO UPDATE
+                SET source = 'import'
+                "#,
+            )
+            .bind(collection_id)
+            .bind(chunk)
+            .execute(&mut *transaction)
+            .await?;
         }
     }
 

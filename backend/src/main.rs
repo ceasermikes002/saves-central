@@ -24,6 +24,10 @@ use sqlx::PgPool;
 use std::{net::SocketAddr, sync::Arc};
 use uuid::Uuid;
 
+/// Default maximum combined multipart body size accepted for platform export uploads (50 MB).
+/// Covers tens of thousands of JSON-only saved posts and can be overridden with `MAX_IMPORT_BODY_BYTES`.
+const DEFAULT_MAX_IMPORT_BODY_BYTES: usize = 50 * 1024 * 1024;
+
 /// Shared application state for request handlers.
 #[derive(Clone)]
 struct AppState {
@@ -261,17 +265,29 @@ async fn import_instagram(
         }
     }
 
-    let result = async {
-        let posts = saved_posts.ok_or_else(|| "Missing saved_posts upload".to_owned())?;
-        let collections =
-            saved_collections.ok_or_else(|| "Missing saved_collections upload".to_owned())?;
-        let posts: Value = serde_json::from_slice(&posts)
-            .map_err(|error| format!("saved_posts is not valid JSON: {error}"))?;
-        let collections: Value = serde_json::from_slice(&collections)
-            .map_err(|error| format!("saved_collections is not valid JSON: {error}"))?;
+    let result = tokio::task::spawn_blocking(move || {
+        let posts: Value = {
+            let bytes = saved_posts.ok_or_else(|| "Missing saved_posts upload".to_owned())?;
+            serde_json::from_slice(&bytes)
+                .map_err(|error| format!("saved_posts is not valid JSON: {error}"))?
+        };
+        let collections: Value = {
+            let bytes =
+                saved_collections.ok_or_else(|| "Missing saved_collections upload".to_owned())?;
+            serde_json::from_slice(&bytes)
+                .map_err(|error| format!("saved_collections is not valid JSON: {error}"))?
+        };
         platforms::instagram::model::parse(posts, collections)
-    }
-    .await;
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(%batch_id, error = %error, "Instagram import parse task panicked");
+        ApiError::for_batch(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            batch_id,
+            "Failed to parse Instagram export",
+        )
+    })?;
 
     let import = match result {
         Ok(import) => {
@@ -495,6 +511,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Connected to PostgreSQL database");
     db::migrate(&pool).await?;
     tracing::info!("Applied database migrations");
+    let max_import_body_bytes = std::env::var("MAX_IMPORT_BODY_BYTES")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_MAX_IMPORT_BODY_BYTES);
     let state = Arc::new(AppState { pool });
     let app = Router::new()
         .route("/api/v1/imports/instagram", post(import_instagram))
@@ -517,7 +538,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route("/api/v1/items/{item_id}/move", post(reassign_item))
         .layer(middleware::from_fn(logging::log_http_request))
-        .layer(DefaultBodyLimit::max(20 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(max_import_body_bytes))
         .with_state(state);
 
     let port = std::env::var("PORT")
@@ -525,7 +546,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let address = SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(address).await?;
-    tracing::info!(%address, "Saves Central backend listening");
+    tracing::info!(
+        %address,
+        max_import_body_mb = max_import_body_bytes / (1024 * 1024),
+        "Saves Central backend listening"
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }

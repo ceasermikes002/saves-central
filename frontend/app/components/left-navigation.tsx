@@ -5,16 +5,19 @@ import Image from "next/image";
 import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
 import type { PlatformEntry, PlatformId } from "../platforms/platform-registry";
+import { PlatformIcon } from "./platforms/platform-icon";
+
+export type WorkspaceView = PlatformId | "import";
 
 interface LeftNavigationProps {
   platforms: readonly PlatformEntry[];
-  selectedPlatform: PlatformId;
-  onSelect: (platform: PlatformId) => void;
+  selectedView: WorkspaceView;
+  onSelect: (view: WorkspaceView) => void;
 }
 
 export function LeftNavigation({
   platforms,
-  selectedPlatform,
+  selectedView,
   onSelect,
 }: LeftNavigationProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -70,7 +73,10 @@ export function LeftNavigation({
         aria-expanded={libraryExpanded}
         aria-controls="platform-navigation"
       >
-        <span className="sidebar-label">Your library</span>
+        <span className="sidebar-section-label">
+          <LibraryIcon />
+          <span className="sidebar-label">Your library</span>
+        </span>
         <CaretIcon expanded={libraryExpanded} />
       </button>
       <div
@@ -81,21 +87,37 @@ export function LeftNavigation({
       >
         <nav className="platform-navigation" aria-label="Social platforms">
           {platforms.map((platform) => (
-          <button
-            key={platform.id}
-            type="button"
-            data-slot="platform-link"
-            onClick={() => onSelect(platform.id)}
-            aria-pressed={selectedPlatform === platform.id}
-            aria-label={platform.label}
-            className={`platform-link${selectedPlatform === platform.id ? " is-active" : ""}`}
-          >
-            <PlatformIcon platform={platform.id} />
-            <span>{platform.label}</span>
-          </button>
+            <button
+              key={platform.id}
+              type="button"
+              data-slot="platform-link"
+              onClick={() => onSelect(platform.id)}
+              aria-pressed={selectedView === platform.id}
+              aria-label={platform.label}
+              title={sidebarCollapsed ? platform.label : undefined}
+              className={`platform-link${selectedView === platform.id ? " is-active" : ""}`}
+            >
+              <PlatformIcon platform={platform.id} />
+              <span>{platform.label}</span>
+            </button>
           ))}
         </nav>
       </div>
+      <div className="sidebar-divider" aria-hidden="true" />
+      <nav className="sidebar-utility-nav" aria-label="Import">
+        <button
+          type="button"
+          data-slot="import-link"
+          onClick={() => onSelect("import")}
+          aria-pressed={selectedView === "import"}
+          aria-label="Import saves"
+          title={sidebarCollapsed ? "Import" : undefined}
+          className={`platform-link sidebar-import-link${selectedView === "import" ? " is-active" : ""}`}
+        >
+          <ImportIcon />
+          <span>Import</span>
+        </button>
+      </nav>
       <div className="sidebar-footer">A home for what you save.</div>
     </aside>
   );
@@ -106,6 +128,20 @@ function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
     <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
       {collapsed ? <path d="m8 4 6 6-6 6" /> : <path d="m12 4-6 6 6 6" />}
       <path d="M3 3v14" />
+    </svg>
+  );
+}
+
+function LibraryIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      className="library-icon"
+      viewBox="0 0 20 20"
+      fill="none"
+    >
+      <path d="M3.5 5.25A2.25 2.25 0 0 1 5.75 3h10.5v14H5.75a2.25 2.25 0 0 1 0-4.5h10.5" />
+      <path d="M16.25 12.5H5.75A2.25 2.25 0 0 1 3.5 10.25V5.25" />
     </svg>
   );
 }
@@ -123,28 +159,12 @@ function CaretIcon({ expanded }: { expanded: boolean }) {
   );
 }
 
-function PlatformIcon({ platform }: { platform: PlatformId }) {
-  if (platform === "instagram") {
-    return (
-      <svg className="platform-icon platform-icon-instagram" aria-hidden="true" viewBox="0 0 24 24" fill="none">
-        <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5.25" />
-        <circle cx="12" cy="12" r="4.1" />
-        <circle className="icon-dot" cx="17.6" cy="6.5" r="1.15" />
-      </svg>
-    );
-  }
-
-  if (platform === "tiktok") {
-    return (
-      <svg className="platform-icon platform-icon-tiktok" aria-hidden="true" viewBox="0 0 24 24" fill="none">
-        <path d="M15.2 3.5c.35 2.22 1.6 3.84 3.8 4.55v3.4a9.5 9.5 0 0 1-3.8-1.28v5.68a5.78 5.78 0 1 1-5.78-5.78c.43 0 .85.05 1.25.14v3.53a2.42 2.42 0 1 0 1.18 2.08V3.5h3.35Z" />
-      </svg>
-    );
-  }
-
+function ImportIcon() {
   return (
-    <svg className="platform-icon platform-icon-x" aria-hidden="true" viewBox="0 0 24 24" fill="none">
-      <path d="M18.9 3H21l-6.9 7.9L22.2 21h-6.4l-5-6.5L5.1 21H3l7.4-8.5L2.5 3h6.6l4.5 6L18.9 3Zm-1.1 16.2H19L7 4.7H5.7l12.1 14.5Z" />
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <path d="M12 4v10" />
+      <path d="m8.25 7.75 3.75-3.75 3.75 3.75" />
+      <path d="M4.5 14.5v2.75A2.75 2.75 0 0 0 7.25 20h9.5a2.75 2.75 0 0 0 2.75-2.75V14.5" />
     </svg>
   );
 }
