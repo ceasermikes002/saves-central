@@ -1,7 +1,10 @@
+import { Suspense } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
+import { LandingSignOutButton } from "./components/landing-sign-out-button";
 import { PlatformIcon } from "./components/platforms/platform-icon";
+import { getServerSession } from "./lib/server/session";
 import type { PlatformId } from "./platforms/platform-registry";
 
 const WORKFLOW_STEPS = [
@@ -52,6 +55,24 @@ const PLATFORM_STATUS: readonly {
   },
 ];
 
+async function LandingAuthNavItem() {
+  const session = await getServerSession();
+  if (session.status === "authenticated") {
+    return <LandingSignOutButton />;
+  }
+
+  return (
+    <Link
+      href="/login"
+      data-slot="button"
+      data-variant="ghost"
+      className="landing-nav-link"
+    >
+      Sign in
+    </Link>
+  );
+}
+
 export default function LandingPage() {
   return (
     <div className="landing-page">
@@ -84,6 +105,9 @@ export default function LandingPage() {
               className="sound-toggle"
               title="Toggle interface sounds"
             />
+            <Suspense fallback={null}>
+              <LandingAuthNavItem />
+            </Suspense>
             <Link
               href="/library?view=import"
               data-slot="button"
@@ -136,13 +160,11 @@ export default function LandingPage() {
             </div>
 
             <div className="landing-hero-stage">
-              <Image
-                src="/sc-hero-img.png"
-                alt="Illustration of someone browsing a saved social media post on their phone"
-                width={2000}
-                height={2000}
-                sizes="(max-width: 960px) 100vw, 520px"
-                preload
+              <object
+                data="/sc-hero-illustration.svg"
+                type="image/svg+xml"
+                aria-label="Illustration of someone browsing a saved social media post on their phone"
+                tabIndex={-1}
                 className="landing-hero-image"
               />
             </div>
@@ -159,7 +181,7 @@ export default function LandingPage() {
                 Import periodically, browse calmly
               </h2>
               <p className="landing-section-copy">
-                No browser extensions, account logins, or complicated syncing.
+                No browser extensions or complicated syncing.
                 Export on your own schedule and view all your saves in one
                 place.
               </p>

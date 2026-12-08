@@ -1,83 +1,67 @@
-"use client";
+import { Suspense } from "react";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { LibraryWorkspace } from "../components/library-workspace";
+import { buildLoginRedirectPath } from "../lib/auth-redirect";
+import { getServerSession } from "../lib/server/session";
 
-import { Suspense, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { ImportWorkspace } from "../components/import-workspace";
-import {
-  LeftNavigation,
-  type WorkspaceView,
-} from "../components/left-navigation";
-import { platforms, type PlatformId } from "../platforms/platform-registry";
+type LibrarySearchParams = Record<string, string | string[] | undefined>;
 
-function parseInitialView(
-  viewParam: string | null,
-  platformParam: string | null,
-): { view: WorkspaceView; platform: PlatformId } {
-  const validPlatform = platforms.find(
-    (entry) => entry.id === platformParam,
-  )?.id;
-  const fallbackPlatform: PlatformId = validPlatform ?? "instagram";
-
-  if (viewParam === "import") {
-    return { view: "import", platform: fallbackPlatform };
-  }
-  const viewAsPlatform = platforms.find(
-    (entry) => entry.id === viewParam,
-  )?.id;
-  if (viewAsPlatform) {
-    return { view: viewAsPlatform, platform: viewAsPlatform };
-  }
-  return { view: fallbackPlatform, platform: fallbackPlatform };
-}
-
-function LibraryWorkspaceShell() {
-  const searchParams = useSearchParams();
-  const initial = parseInitialView(
-    searchParams.get("view"),
-    searchParams.get("platform"),
-  );
-
-  const [selectedView, setSelectedView] = useState<WorkspaceView>(initial.view);
-  const [lastPlatform, setLastPlatform] = useState<PlatformId>(initial.platform);
-
-  const handleSelectView = (view: WorkspaceView) => {
-    setSelectedView(view);
-    if (view !== "import") {
-      setLastPlatform(view);
+function serializeSearchParams(params: LibrarySearchParams): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value === "string") {
+      query.append(key, value);
+    } else if (Array.isArray(value)) {
+      for (const entry of value) {
+        query.append(key, entry);
+      }
     }
-  };
-
-  const activePlatform =
-    selectedView === "import"
-      ? undefined
-      : platforms.find((platform) => platform.id === selectedView);
-  const ActiveLibrary = activePlatform?.Library;
-
-  return (
-    <div className="app-shell">
-      <LeftNavigation
-        platforms={platforms}
-        selectedView={selectedView}
-        onSelect={handleSelectView}
-      />
-      <main id="main-content" className="workspace" tabIndex={-1}>
-        {selectedView === "import" ? (
-          <ImportWorkspace
-            initialPlatform={lastPlatform}
-            onOpenLibrary={handleSelectView}
-          />
-        ) : ActiveLibrary ? (
-          <ActiveLibrary />
-        ) : null}
-      </main>
-    </div>
-  );
+  }
+  const encoded = query.toString();
+  return encoded ? `?${encoded}` : "";
 }
 
-export default function LibraryPage() {
+async function AuthenticatedLibrary({
+  searchParams,
+}: {
+  searchParams: Promise<LibrarySearchParams>;
+}) {
+  const [session, resolvedParams] = await Promise.all([
+    getServerSession(),
+    searchParams,
+  ]);
+
+  if (session.status === "unauthenticated") {
+    const search = serializeSearchParams(resolvedParams);
+    redirect(buildLoginRedirectPath("/library", search));
+  }
+
+  if (session.status === "unavailable") {
+    return (
+      <div className="auth-gate">
+        <div className="auth-card auth-gate-card">
+          <h1 className="auth-title">Couldn’t reach the backend</h1>
+          <p className="auth-subtitle">{session.message}</p>
+          <Link href="/library" className="landing-btn-primary auth-submit">
+            Try again
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  return <LibraryWorkspace initialUser={session.user} />;
+}
+
+export default function LibraryPage({
+  searchParams,
+}: {
+  searchParams: Promise<LibrarySearchParams>;
+}) {
   return (
     <Suspense fallback={<div className="app-shell" aria-busy="true" />}>
-      <LibraryWorkspaceShell />
+      <AuthenticatedLibrary searchParams={searchParams} />
     </Suspense>
   );
 }

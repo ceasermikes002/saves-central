@@ -1,3 +1,5 @@
+import { buildLoginRedirectPath } from "./auth-redirect";
+
 export class ApiRequestError extends Error {
   constructor(
     message: string,
@@ -62,6 +64,13 @@ export async function requestJson(
   signal?: AbortSignal,
 ): Promise<unknown> {
   const response = await fetch(url, { cache: "no-store", signal });
+  if (response.status === 401 && typeof window !== "undefined") {
+    clearApiResponseCache();
+    window.location.assign(
+      buildLoginRedirectPath(window.location.pathname, window.location.search),
+    );
+    throw new ApiRequestError("Your session has expired.", 401);
+  }
   if (!response.ok) {
     throw new ApiRequestError(
       `The request failed (${response.status}).`,

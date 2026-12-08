@@ -1,3 +1,4 @@
+import { buildLoginRedirectPath } from "../auth-redirect";
 import {
   ApiRequestError,
   cacheRequest,
@@ -251,6 +252,15 @@ export function importInstagramExport({
               : new Error("Could not read the Instagram import result."),
           );
         }
+        return;
+      }
+
+      if (xhr.status === 401 && typeof window !== "undefined") {
+        clearApiResponseCache();
+        window.location.assign(
+          buildLoginRedirectPath(window.location.pathname, window.location.search),
+        );
+        reject(new ApiRequestError("Your session has expired.", 401));
         return;
       }
 

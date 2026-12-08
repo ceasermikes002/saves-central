@@ -4,6 +4,7 @@ import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
+import type { AuthUser } from "../lib/auth-api";
 import type { PlatformEntry, PlatformId } from "../platforms/platform-registry";
 import { PlatformIcon } from "./platforms/platform-icon";
 
@@ -13,12 +14,18 @@ interface LeftNavigationProps {
   platforms: readonly PlatformEntry[];
   selectedView: WorkspaceView;
   onSelect: (view: WorkspaceView) => void;
+  user?: AuthUser | null;
+  signingOut?: boolean;
+  onSignOut?: () => void;
 }
 
 export function LeftNavigation({
   platforms,
   selectedView,
   onSelect,
+  user,
+  signingOut = false,
+  onSignOut,
 }: LeftNavigationProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [libraryExpanded, setLibraryExpanded] = useState(true);
@@ -118,7 +125,35 @@ export function LeftNavigation({
           <span>Import</span>
         </button>
       </nav>
-      <div className="sidebar-footer">A home for what you save.</div>
+      <div className="sidebar-footer">
+        {user ? (
+          <div className="sidebar-account">
+            <div className="sidebar-account-meta" title={user.email}>
+              <span className="sidebar-account-name">
+                {user.name?.trim() || user.email}
+              </span>
+              {user.name?.trim() ? (
+                <span className="sidebar-account-email">{user.email}</span>
+              ) : null}
+            </div>
+            {onSignOut ? (
+              <button
+                type="button"
+                onClick={onSignOut}
+                disabled={signingOut}
+                aria-label="Sign out"
+                title={sidebarCollapsed ? "Sign out" : undefined}
+                className="sidebar-signout-button"
+              >
+                <SignOutIcon />
+                <span>{signingOut ? "Signing out…" : "Sign out"}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          "A home for what you save."
+        )}
+      </div>
     </aside>
   );
 }
@@ -165,6 +200,16 @@ function ImportIcon() {
       <path d="M12 4v10" />
       <path d="m8.25 7.75 3.75-3.75 3.75 3.75" />
       <path d="M4.5 14.5v2.75A2.75 2.75 0 0 0 7.25 20h9.5a2.75 2.75 0 0 0 2.75-2.75V14.5" />
+    </svg>
+  );
+}
+
+function SignOutIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+      <path d="M10 17l5-5-5-5" />
+      <path d="M15 12H3" />
     </svg>
   );
 }

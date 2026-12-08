@@ -1,10 +1,13 @@
 //! HTTP API for importing Instagram saves, managing manual collections, and browsing saved posts.
 
+mod auth;
+mod config;
 mod db;
 mod logging;
 mod platforms;
 mod repositories;
 
+use auth::PgAuthState;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
@@ -14,19 +17,17 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 use chrono::{DateTime, Utc};
+use config::AppConfig;
 use repositories::collections::{
     self as collections_repo, CollectionItemsParams, CollectionItemsResponse, CollectionSummary,
     DeleteCollectionResult, MoveItemsResult, ReassignItemResult, RepoError, UndoItemMoveResult,
 };
+use rs_auth::axum::{auth_router, extract::CurrentUser, middleware::require_auth};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{net::SocketAddr, sync::Arc};
 use uuid::Uuid;
-
-/// Default maximum combined multipart body size accepted for platform export uploads (50 MB).
-/// Covers tens of thousands of JSON-only saved posts and can be overridden with `MAX_IMPORT_BODY_BYTES`.
-const DEFAULT_MAX_IMPORT_BODY_BYTES: usize = 50 * 1024 * 1024;
 
 /// Shared application state for request handlers.
 #[derive(Clone)]
@@ -167,43 +168,105 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Creates a processing batch before an Instagram import is parsed.
-async fn create_batch(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+/// Creates a processing batch owned by `user_id` before an Instagram import is parsed.
+async fn create_batch(pool: &PgPool, user_id: i64) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO import_batches (id, platform, status) VALUES ($1, 'instagram', 'processing')",
+        "INSERT INTO import_batches (id, user_id, platform, status) VALUES ($1, $2, 'instagram', 'processing')",
     )
     .bind(id)
+    .bind(user_id)
     .execute(pool)
     .await?;
     Ok(id)
 }
 
-/// Marks an import batch as failed and stores its error message.
-async fn fail_batch(pool: &PgPool, id: Uuid, message: &str) -> Result<(), sqlx::Error> {
+/// Marks an import batch owned by `user_id` as failed and stores its error message.
+async fn fail_batch(
+    pool: &PgPool,
+    user_id: i64,
+    id: Uuid,
+    message: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE import_batches SET status = 'failed', error_message = $2, completed_at = NOW() WHERE id = $1",
+        "UPDATE import_batches SET status = 'failed', error_message = $3, completed_at = NOW() WHERE id = $1 AND user_id = $2",
     )
     .bind(id)
+    .bind(user_id)
     .bind(message)
     .execute(pool)
     .await?;
     Ok(())
 }
 
+/// Fetches a single import batch owned by `user_id`.
+async fn fetch_batch(pool: &PgPool, user_id: i64, id: Uuid) -> Result<BatchResponse, ApiError> {
+    let row = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            String,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            Option<i32>,
+            Value,
+            Option<String>,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+        ),
+    >(
+        r#"
+        SELECT id, platform, status, total_items, total_collections,
+               imported_items, imported_collections, discrepancies,
+               error_message, started_at, completed_at
+        FROM import_batches
+        WHERE id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Could not retrieve import batch: {error}"),
+        )
+    })?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Import batch not found"))?;
+
+    Ok(BatchResponse {
+        id: row.0,
+        platform: row.1,
+        status: row.2,
+        total_items: row.3,
+        total_collections: row.4,
+        imported_items: row.5,
+        imported_collections: row.6,
+        discrepancies: row.7.as_array().cloned().unwrap_or_default(),
+        error_message: row.8,
+        started_at: row.9,
+        completed_at: row.10,
+    })
+}
+
 /// Accepts both Instagram export files and imports their saved posts and collections.
 async fn import_instagram(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     mut multipart: Multipart,
 ) -> Result<Json<BatchResponse>, ApiError> {
-    let batch_id = create_batch(&state.pool).await.map_err(|error| {
-        tracing::error!(error = %error, "Failed to create import batch");
+    let user_id = user.id;
+    let batch_id = create_batch(&state.pool, user_id).await.map_err(|error| {
+        tracing::error!(user_id, error = %error, "Failed to create import batch");
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not create import batch",
         )
     })?;
-    tracing::info!(%batch_id, "Started Instagram import batch");
+    tracing::info!(user_id, %batch_id, "Started Instagram import batch");
 
     let mut saved_posts = None;
     let mut saved_collections = None;
@@ -213,7 +276,7 @@ async fn import_instagram(
             Ok(None) => break,
             Err(error) => {
                 let message = format!("Invalid multipart upload: {error}");
-                fail_batch(&state.pool, batch_id, &message)
+                fail_batch(&state.pool, user_id, batch_id, &message)
                     .await
                     .map_err(|failure| {
                         ApiError::for_batch(
@@ -230,7 +293,7 @@ async fn import_instagram(
             Ok(bytes) => bytes,
             Err(error) => {
                 let message = format!("Could not read {name}: {error}");
-                fail_batch(&state.pool, batch_id, &message)
+                fail_batch(&state.pool, user_id, batch_id, &message)
                     .await
                     .map_err(|failure| {
                         ApiError::for_batch(
@@ -252,7 +315,7 @@ async fn import_instagram(
         };
         if target.replace(bytes.to_vec()).is_some() {
             let message = format!("Duplicate multipart field: {name}");
-            fail_batch(&state.pool, batch_id, &message)
+            fail_batch(&state.pool, user_id, batch_id, &message)
                 .await
                 .map_err(|error| {
                     ApiError::for_batch(
@@ -281,7 +344,7 @@ async fn import_instagram(
     })
     .await
     .map_err(|error| {
-        tracing::error!(%batch_id, error = %error, "Instagram import parse task panicked");
+        tracing::error!(user_id, %batch_id, error = %error, "Instagram import parse task panicked");
         ApiError::for_batch(
             StatusCode::INTERNAL_SERVER_ERROR,
             batch_id,
@@ -292,6 +355,7 @@ async fn import_instagram(
     let import = match result {
         Ok(import) => {
             tracing::info!(
+                user_id,
                 %batch_id,
                 items = import.items.len(),
                 collections = import.collections.len(),
@@ -301,7 +365,7 @@ async fn import_instagram(
             import
         }
         Err(message) => {
-            fail_batch(&state.pool, batch_id, &message)
+            fail_batch(&state.pool, user_id, batch_id, &message)
                 .await
                 .map_err(|error| {
                     ApiError::for_batch(
@@ -318,11 +382,12 @@ async fn import_instagram(
         }
     };
 
-    if let Err(error) = platforms::instagram::importer::persist(&state.pool, batch_id, import).await
+    if let Err(error) =
+        platforms::instagram::importer::persist(&state.pool, user_id, batch_id, import).await
     {
-        tracing::error!(%batch_id, error = %error, "Failed to persist Instagram import");
+        tracing::error!(user_id, %batch_id, error = %error, "Failed to persist Instagram import");
         let message = format!("Could not persist Instagram import: {error}");
-        fail_batch(&state.pool, batch_id, &message)
+        fail_batch(&state.pool, user_id, batch_id, &message)
             .await
             .map_err(|failure| {
                 ApiError::for_batch(
@@ -338,108 +403,71 @@ async fn import_instagram(
         ));
     }
 
-    get_batch(State(state), Path(batch_id)).await
+    Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
 }
 
-/// Retrieves the status and outcome of an import batch.
+/// Retrieves the status and outcome of an import batch owned by the signed-in user.
 async fn get_batch(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<BatchResponse>, ApiError> {
-    let row = sqlx::query_as::<
-        _,
-        (
-            Uuid,
-            String,
-            String,
-            Option<i32>,
-            Option<i32>,
-            Option<i32>,
-            Option<i32>,
-            Value,
-            Option<String>,
-            DateTime<Utc>,
-            Option<DateTime<Utc>>,
-        ),
-    >(
-        r#"
-        SELECT id, platform, status, total_items, total_collections,
-               imported_items, imported_collections, discrepancies,
-               error_message, started_at, completed_at
-        FROM import_batches WHERE id = $1
-        "#,
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|error| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not retrieve import batch: {error}"),
-        )
-    })?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Import batch not found"))?;
-
-    Ok(Json(BatchResponse {
-        id: row.0,
-        platform: row.1,
-        status: row.2,
-        total_items: row.3,
-        total_collections: row.4,
-        imported_items: row.5,
-        imported_collections: row.6,
-        discrepancies: row.7.as_array().cloned().unwrap_or_default(),
-        error_message: row.8,
-        started_at: row.9,
-        completed_at: row.10,
-    }))
+    Ok(Json(fetch_batch(&state.pool, user.id, id).await?))
 }
 
 /// Lists Instagram collections with total, imported, and manual saved-post counts.
 async fn get_collections(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
 ) -> Result<(HeaderMap, Json<Vec<CollectionSummary>>), ApiError> {
-    let rows = collections_repo::list_collections(&state.pool).await?;
+    let rows = collections_repo::list_collections(&state.pool, user.id).await?;
     Ok((no_store_headers(), Json(rows)))
 }
 
 /// Creates a new manual Instagram collection.
 async fn create_collection(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Json(payload): Json<CollectionNamePayload>,
 ) -> Result<(StatusCode, Json<CollectionSummary>), ApiError> {
-    let created = collections_repo::create_manual_collection(&state.pool, &payload.name).await?;
+    let created =
+        collections_repo::create_manual_collection(&state.pool, user.id, &payload.name).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
 /// Renames an existing manual Instagram collection.
 async fn rename_collection(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
     Json(payload): Json<CollectionNamePayload>,
 ) -> Result<Json<CollectionSummary>, ApiError> {
     let updated =
-        collections_repo::rename_manual_collection(&state.pool, &id, &payload.name).await?;
+        collections_repo::rename_manual_collection(&state.pool, user.id, &id, &payload.name)
+            .await?;
     Ok(Json(updated))
 }
 
 /// Deletes an existing manual Instagram collection, returning orphaned items to `"Other"`.
 async fn delete_collection(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
 ) -> Result<Json<DeleteCollectionResult>, ApiError> {
-    let result = collections_repo::delete_manual_collection(&state.pool, &id).await?;
+    let result = collections_repo::delete_manual_collection(&state.pool, user.id, &id).await?;
     Ok(Json(result))
 }
 
 /// Returns a page of saved posts and their exported metadata for a collection.
 async fn get_collection_items(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
     Query(query): Query<CollectionItemsQuery>,
 ) -> Result<(HeaderMap, Json<CollectionItemsResponse>), ApiError> {
     let response = collections_repo::get_collection_items(
         &state.pool,
+        user.id,
         &id,
         CollectionItemsParams {
             page: query.page,
@@ -456,32 +484,38 @@ async fn get_collection_items(
 /// Moves one or more unassigned (`"Other"`) posts into a collection.
 async fn move_collection_items(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<String>,
     Json(payload): Json<MoveItemsPayload>,
 ) -> Result<Json<MoveItemsResult>, ApiError> {
     let result =
-        collections_repo::move_unassigned_items(&state.pool, &id, payload.item_ids).await?;
+        collections_repo::move_unassigned_items(&state.pool, user.id, &id, payload.item_ids)
+            .await?;
     Ok(Json(result))
 }
 
 /// Undoes a manual collection assignment, returning the item to `"Other"`.
 async fn undo_collection_item(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Path((collection_id, item_id)): Path<(String, Uuid)>,
 ) -> Result<Json<UndoItemMoveResult>, ApiError> {
     let result =
-        collections_repo::undo_manual_item_move(&state.pool, &collection_id, item_id).await?;
+        collections_repo::undo_manual_item_move(&state.pool, user.id, &collection_id, item_id)
+            .await?;
     Ok(Json(result))
 }
 
 /// Reassigns a manually-moved item to a different collection.
 async fn reassign_item(
     State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
     Path(item_id): Path<Uuid>,
     Json(payload): Json<ReassignItemPayload>,
 ) -> Result<Json<ReassignItemResult>, ApiError> {
     let result = collections_repo::reassign_manual_item(
         &state.pool,
+        user.id,
         item_id,
         payload.from_collection_id,
         payload.to_collection_id,
@@ -500,55 +534,61 @@ fn no_store_headers() -> HeaderMap {
     headers
 }
 
+/// Builds the full Axum router with `rs-auth` routes mounted at `/api/v1/auth` and all library
+/// endpoints protected by `require_auth`.
+fn build_app(pool: PgPool, auth_state: PgAuthState, max_import_body_bytes: usize) -> Router {
+    let app_state = Arc::new(AppState { pool });
+
+    let auth_routes = auth_router(auth_state.clone()).with_state(auth_state.clone());
+
+    let protected_api = Router::new()
+        .route("/imports/instagram", post(import_instagram))
+        .route("/imports/{id}", get(get_batch))
+        .route("/collections", get(get_collections).post(create_collection))
+        .route(
+            "/collections/{id}",
+            patch(rename_collection).delete(delete_collection),
+        )
+        .route(
+            "/collections/{id}/items",
+            get(get_collection_items).post(move_collection_items),
+        )
+        .route(
+            "/collections/{id}/items/{item_id}",
+            delete(undo_collection_item),
+        )
+        .route("/items/{item_id}/move", post(reassign_item))
+        .layer(middleware::from_fn_with_state(auth_state, require_auth))
+        .with_state(app_state);
+
+    Router::new()
+        .nest("/api/v1/auth", auth_routes)
+        .nest("/api/v1", protected_api)
+        .layer(middleware::from_fn(logging::log_http_request))
+        .layer(DefaultBodyLimit::max(max_import_body_bytes))
+}
+
 #[tokio::main]
 /// Loads configuration, connects to PostgreSQL, and serves the API.
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenvy::dotenv().ok();
     logging::init();
 
-    let database_url = std::env::var("DATABASE_URL")?;
-    let pool = db::create_pool(&database_url).await?;
+    let config = AppConfig::from_env()?;
+    let pool = db::create_pool(&config.database_url).await?;
     tracing::info!("Connected to PostgreSQL database");
     db::migrate(&pool).await?;
     tracing::info!("Applied database migrations");
-    let max_import_body_bytes = std::env::var("MAX_IMPORT_BODY_BYTES")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_MAX_IMPORT_BODY_BYTES);
-    let state = Arc::new(AppState { pool });
-    let app = Router::new()
-        .route("/api/v1/imports/instagram", post(import_instagram))
-        .route("/api/v1/imports/{id}", get(get_batch))
-        .route(
-            "/api/v1/collections",
-            get(get_collections).post(create_collection),
-        )
-        .route(
-            "/api/v1/collections/{id}",
-            patch(rename_collection).delete(delete_collection),
-        )
-        .route(
-            "/api/v1/collections/{id}/items",
-            get(get_collection_items).post(move_collection_items),
-        )
-        .route(
-            "/api/v1/collections/{id}/items/{item_id}",
-            delete(undo_collection_item),
-        )
-        .route("/api/v1/items/{item_id}/move", post(reassign_item))
-        .layer(middleware::from_fn(logging::log_http_request))
-        .layer(DefaultBodyLimit::max(max_import_body_bytes))
-        .with_state(state);
 
-    let port = std::env::var("PORT")
-        .unwrap_or_else(|_| "3000".to_owned())
-        .parse()?;
-    let address = SocketAddr::from(([0, 0, 0, 0], port));
+    let auth_state = auth::build_auth_state(pool.clone(), &config);
+    let app = build_app(pool, auth_state, config.max_import_body_bytes);
+
+    let address = SocketAddr::from(([0, 0, 0, 0], config.port));
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(
         %address,
-        max_import_body_mb = max_import_body_bytes / (1024 * 1024),
+        max_import_body_mb = config.max_import_body_bytes / (1024 * 1024),
+        cookie_secure = config.auth_cookie_secure,
         "Saves Central backend listening"
     );
     axum::serve(listener, app).await?;
@@ -558,7 +598,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod postgres_integration_tests {
     use super::*;
+    use rs_auth::types::{NewUser, PublicUser};
     use sqlx::{Executor, postgres::PgPoolOptions};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const TEST_AUTH_SECRET: &str = "test-secret-key-at-least-32-bytes-long-for-rs-auth-tests";
 
     async fn create_isolated_schema_pool(database_url: &str, schema: &str) -> PgPool {
         let admin_pool = db::create_pool(database_url)
@@ -594,9 +638,84 @@ mod postgres_integration_tests {
         }
     }
 
+    async fn signup_test_user(auth_state: &PgAuthState, email: &str, name: &str) -> CurrentUser {
+        let signup = auth_state
+            .service
+            .signup(
+                NewUser {
+                    email: email.to_owned(),
+                    name: Some(name.to_owned()),
+                    password: "password123".to_owned(),
+                },
+                None,
+                None,
+            )
+            .await
+            .expect("signup test user");
+        CurrentUser {
+            user: PublicUser::from(signup.user),
+            session: signup.session.expect("auto sign-in session expected"),
+        }
+    }
+
+    async fn send_http_request(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        json_body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, String) {
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect to test server");
+        let body = json_body.unwrap_or("");
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+        );
+        if let Some(cookie) = cookie {
+            request.push_str(&format!("Cookie: {cookie}\r\n"));
+        }
+        if json_body.is_some() {
+            request.push_str("Content-Type: application/json\r\n");
+            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        request.push_str("\r\n");
+        request.push_str(body);
+
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .expect("write http request");
+
+        let mut raw = Vec::new();
+        stream
+            .read_to_end(&mut raw)
+            .await
+            .expect("read http response");
+        let response = String::from_utf8(raw).expect("utf8 http response");
+        let (head, body_part) = response
+            .split_once("\r\n\r\n")
+            .expect("http header/body separator");
+        let mut lines = head.lines();
+        let status_line = lines.next().expect("status line");
+        let status: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .expect("status code")
+            .parse()
+            .expect("numeric status code");
+        let headers = lines
+            .filter_map(|line| {
+                line.split_once(':')
+                    .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            })
+            .collect();
+        (status, headers, body_part.to_owned())
+    }
+
     #[tokio::test]
     #[ignore = "requires live DATABASE_URL; runs in an isolated temporary schema"]
-    async fn verifies_full_collection_lifecycle_on_live_postgres() {
+    async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres() {
         dotenvy::dotenv().ok();
         logging::init();
         let database_url =
@@ -608,10 +727,115 @@ mod postgres_integration_tests {
             let pool = pool.clone();
             async move {
                 db::migrate(&pool).await.expect("apply migrations");
+                let auth_state =
+                    auth::build_auth_state_from_parts(pool.clone(), TEST_AUTH_SECRET.to_owned(), false);
                 let state = Arc::new(AppState { pool: pool.clone() });
 
-                // 1. Initial Instagram import: 1 exported collection ("Design") + 3 unassigned ("Other") posts.
-                let batch_id = create_batch(&pool).await.expect("create batch");
+                // 0. Verify end-to-end HTTP auth cookie flow on the real Axum router.
+                let app = build_app(
+                    pool.clone(),
+                    auth_state.clone(),
+                    config::DEFAULT_MAX_IMPORT_BODY_BYTES,
+                );
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("bind ephemeral test listener");
+                let addr = listener.local_addr().expect("listener local addr");
+                let server = tokio::spawn(async move {
+                    let _ = axum::serve(listener, app).await;
+                });
+
+                let (status, _, _) =
+                    send_http_request(addr, "GET", "/api/v1/collections", None, None).await;
+                assert_eq!(status, 401, "unauthenticated request must return 401");
+
+                let signup_payload = json!({
+                    "email": "http-user@example.com",
+                    "password": "password123",
+                    "name": "HTTP User"
+                })
+                .to_string();
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/signup",
+                    None,
+                    Some(&signup_payload),
+                )
+                .await;
+                assert_eq!(status, 201);
+                let set_cookie = headers
+                    .iter()
+                    .find(|(k, _)| k == "set-cookie")
+                    .map(|(_, v)| v.split(';').next().unwrap().to_owned())
+                    .expect("signup must set signed session cookie");
+
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/v1/auth/session",
+                    Some(&set_cookie),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200);
+
+                let (status, _, body) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/v1/collections",
+                    Some(&set_cookie),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert_eq!(body.trim(), "[]");
+
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/logout",
+                    Some(&set_cookie),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 200);
+
+                let (status, _, _) = send_http_request(
+                    addr,
+                    "GET",
+                    "/api/v1/collections",
+                    Some(&set_cookie),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 401, "revoked session cookie must return 401");
+
+                let login_payload = json!({
+                    "email": "http-user@example.com",
+                    "password": "password123"
+                })
+                .to_string();
+                let (status, headers, _) = send_http_request(
+                    addr,
+                    "POST",
+                    "/api/v1/auth/login",
+                    None,
+                    Some(&login_payload),
+                )
+                .await;
+                assert_eq!(status, 200);
+                assert!(headers.iter().any(|(k, _)| k == "set-cookie"));
+
+                server.abort();
+
+                let alice = signup_test_user(&auth_state, "alice@example.com", "Alice").await;
+                let bob = signup_test_user(&auth_state, "bob@example.com", "Bob").await;
+
+                // 1. Initial Instagram import for Alice: 1 exported collection ("Design") + 3 unassigned ("Other") posts.
+                let batch_id = create_batch(&pool, alice.user.id)
+                    .await
+                    .expect("create batch");
                 let posts = json!([
                     {
                         "timestamp": 1700000100,
@@ -662,12 +886,12 @@ mod postgres_integration_tests {
                 ]);
                 let parsed = platforms::instagram::model::parse(posts, collections)
                     .expect("parse initial export");
-                platforms::instagram::importer::persist(&pool, batch_id, parsed)
+                platforms::instagram::importer::persist(&pool, alice.user.id, batch_id, parsed)
                     .await
                     .expect("persist initial export");
 
-                // 2. Verify collections list includes Design (import) and Other (virtual, count 3).
-                let (_, Json(list)) = get_collections(State(state.clone()))
+                // 2. Verify Alice's collections list includes Design (import) and Other (virtual, count 3).
+                let (_, Json(list)) = get_collections(State(state.clone()), alice.clone())
                     .await
                     .expect("list collections");
                 assert_eq!(list.len(), 2);
@@ -681,9 +905,52 @@ mod postgres_integration_tests {
                 assert_eq!(other.source, "virtual");
                 assert_eq!(other.item_count, 3);
 
+                // Verify strict user isolation: Bob sees zero collections and cannot access Alice's batch or collection.
+                let (_, Json(bob_list)) = get_collections(State(state.clone()), bob.clone())
+                    .await
+                    .expect("list bob collections");
+                assert!(bob_list.is_empty(), "Bob must not see Alice's collections");
+
+                let err = get_batch(State(state.clone()), bob.clone(), Path(batch_id))
+                    .await
+                    .err()
+                    .expect("Bob must not read Alice's import batch");
+                assert_eq!(err.status, StatusCode::NOT_FOUND);
+
+                let err = get_collection_items(
+                    State(state.clone()),
+                    bob.clone(),
+                    Path(design.id.clone()),
+                    Query(CollectionItemsQuery {
+                        page: Some(1),
+                        per_page: Some(20),
+                        cursor: None,
+                        source: None,
+                        q: None,
+                    }),
+                )
+                .await
+                .err()
+                .expect("Bob must not read Alice's collection");
+                assert_eq!(err.status, StatusCode::NOT_FOUND);
+
+                // Bob can create his own "Design" collection without colliding with Alice's.
+                let (bob_status, Json(bob_design)) = create_collection(
+                    State(state.clone()),
+                    bob.clone(),
+                    Json(CollectionNamePayload {
+                        name: "Design".to_owned(),
+                    }),
+                )
+                .await
+                .expect("Bob can create identically named collection");
+                assert_eq!(bob_status, StatusCode::CREATED);
+                assert_ne!(bob_design.id, design.id);
+
                 // 3. Verify exported collection & "other" cannot be renamed or deleted.
                 let err = rename_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Path(design.id.clone()),
                     Json(CollectionNamePayload {
                         name: "Renamed".to_owned(),
@@ -694,21 +961,30 @@ mod postgres_integration_tests {
                 .expect("exported rename must fail");
                 assert_eq!(err.status, StatusCode::FORBIDDEN);
 
-                let err = delete_collection(State(state.clone()), Path(design.id.clone()))
-                    .await
-                    .err()
-                    .expect("exported delete must fail");
+                let err = delete_collection(
+                    State(state.clone()),
+                    alice.clone(),
+                    Path(design.id.clone()),
+                )
+                .await
+                .err()
+                .expect("exported delete must fail");
                 assert_eq!(err.status, StatusCode::FORBIDDEN);
 
-                let err = delete_collection(State(state.clone()), Path("other".to_owned()))
-                    .await
-                    .err()
-                    .expect("other delete must fail");
+                let err = delete_collection(
+                    State(state.clone()),
+                    alice.clone(),
+                    Path("other".to_owned()),
+                )
+                .await
+                .err()
+                .expect("other delete must fail");
                 assert_eq!(err.status, StatusCode::FORBIDDEN);
 
                 // 4. Verify emoji, reserved, and near-duplicate name checks.
                 let err = create_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Json(CollectionNamePayload {
                         name: "Travel ✈️".to_owned(),
                     }),
@@ -720,6 +996,7 @@ mod postgres_integration_tests {
 
                 let err = create_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Json(CollectionNamePayload {
                         name: "Others".to_owned(),
                     }),
@@ -731,6 +1008,7 @@ mod postgres_integration_tests {
 
                 let err = create_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Json(CollectionNamePayload {
                         name: "Desgin".to_owned(),
                     }),
@@ -744,6 +1022,7 @@ mod postgres_integration_tests {
                 // 5. Create, rename, and rename back a manual collection ("Travel").
                 let (status, Json(created)) = create_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Json(CollectionNamePayload {
                         name: "  Travel  ".to_owned(),
                     }),
@@ -755,8 +1034,23 @@ mod postgres_integration_tests {
                 assert_eq!(created.source, "manual");
                 let travel_id = Uuid::parse_str(&created.id).unwrap();
 
+                // Bob cannot rename or delete Alice's manual collection.
+                let err = rename_collection(
+                    State(state.clone()),
+                    bob.clone(),
+                    Path(created.id.clone()),
+                    Json(CollectionNamePayload {
+                        name: "Hijacked".to_owned(),
+                    }),
+                )
+                .await
+                .err()
+                .expect("Bob must not rename Alice's collection");
+                assert_eq!(err.status, StatusCode::NOT_FOUND);
+
                 let Json(renamed) = rename_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Path(created.id.clone()),
                     Json(CollectionNamePayload {
                         name: "Trips".to_owned(),
@@ -768,6 +1062,7 @@ mod postgres_integration_tests {
 
                 let Json(renamed_back) = rename_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Path(created.id.clone()),
                     Json(CollectionNamePayload {
                         name: "Travel".to_owned(),
@@ -780,6 +1075,7 @@ mod postgres_integration_tests {
                 // 6. Search & keyset cursor pagination on "other" while moving items out.
                 let (_, Json(search_res)) = get_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path("other".to_owned()),
                     Query(CollectionItemsQuery {
                         page: Some(1),
@@ -794,8 +1090,23 @@ mod postgres_integration_tests {
                 assert_eq!(search_res.items.len(), 1);
                 let other1_id = search_res.items[0].id;
 
+                // Bob cannot move Alice's unassigned item into Bob's collection.
+                let err = move_collection_items(
+                    State(state.clone()),
+                    bob.clone(),
+                    Path(bob_design.id.clone()),
+                    Json(MoveItemsPayload {
+                        item_ids: vec![other1_id],
+                    }),
+                )
+                .await
+                .err()
+                .expect("Bob must not move Alice's items");
+                assert_eq!(err.status, StatusCode::NOT_FOUND);
+
                 let (_, Json(first_cursor_page)) = get_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path("other".to_owned()),
                     Query(CollectionItemsQuery {
                         page: Some(1),
@@ -819,6 +1130,7 @@ mod postgres_integration_tests {
                 // Move item #1 out of "Other" into "Travel", then advance using the saved cursor.
                 let Json(moved_one) = move_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path(travel_id.to_string()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other1_id],
@@ -831,6 +1143,7 @@ mod postgres_integration_tests {
                 // Moving the same item again must conflict (it is no longer in "Other").
                 let err = move_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path(design_id.to_string()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other1_id],
@@ -844,6 +1157,7 @@ mod postgres_integration_tests {
                 // Fetch remaining 2 items via cursor — verifies zero skipped items after moving #1.
                 let (_, Json(next_cursor_page)) = get_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path("other".to_owned()),
                     Query(CollectionItemsQuery {
                         page: None,
@@ -863,6 +1177,7 @@ mod postgres_integration_tests {
                 // 7. Bulk-move remaining 2 items into exported "Design" -> "Other" disappears from list!
                 let Json(bulk_moved) = move_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path(design_id.to_string()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other2_id, other3_id],
@@ -872,9 +1187,10 @@ mod postgres_integration_tests {
                 .expect("bulk move into Design");
                 assert_eq!(bulk_moved.moved_count, 2);
 
-                let (_, Json(list_after_empty_other)) = get_collections(State(state.clone()))
-                    .await
-                    .expect("list collections when other is empty");
+                let (_, Json(list_after_empty_other)) =
+                    get_collections(State(state.clone()), alice.clone())
+                        .await
+                        .expect("list collections when other is empty");
                 assert!(
                     list_after_empty_other.iter().all(|c| c.id != "other"),
                     "Other must be hidden when empty"
@@ -889,6 +1205,7 @@ mod postgres_integration_tests {
                 // 8. Branch filtering & undo/reassign rules on Design.
                 let (_, Json(design_import_branch)) = get_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path(design_id.to_string()),
                     Query(CollectionItemsQuery {
                         page: Some(1),
@@ -909,6 +1226,7 @@ mod postgres_integration_tests {
 
                 let (_, Json(design_manual_branch)) = get_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path(design_id.to_string()),
                     Query(CollectionItemsQuery {
                         page: Some(1),
@@ -925,6 +1243,7 @@ mod postgres_integration_tests {
                 // Cannot undo imported item.
                 let err = undo_collection_item(
                     State(state.clone()),
+                    alice.clone(),
                     Path((design_id.to_string(), design_imported_item_id)),
                 )
                 .await
@@ -935,21 +1254,24 @@ mod postgres_integration_tests {
                 // Undo one manual item -> "Other" reappears with count 1.
                 let Json(undone) = undo_collection_item(
                     State(state.clone()),
+                    alice.clone(),
                     Path((design_id.to_string(), other2_id)),
                 )
                 .await
                 .expect("undo manual move");
                 assert!(undone.undone);
 
-                let (_, Json(list_other_back)) = get_collections(State(state.clone()))
-                    .await
-                    .expect("list after undo");
+                let (_, Json(list_other_back)) =
+                    get_collections(State(state.clone()), alice.clone())
+                        .await
+                        .expect("list after undo");
                 let other_back = list_other_back.iter().find(|c| c.id == "other").unwrap();
                 assert_eq!(other_back.item_count, 1);
 
                 // Reassign the other manual item from Design -> Travel.
                 let Json(reassigned) = reassign_item(
                     State(state.clone()),
+                    alice.clone(),
                     Path(other3_id),
                     Json(ReassignItemPayload {
                         from_collection_id: design_id,
@@ -961,7 +1283,9 @@ mod postgres_integration_tests {
                 assert_eq!(reassigned.to_collection_id, travel_id);
 
                 // 9. Re-import: "Design" renamed to "Inspiration" on IG, and "Travel" now exists on IG too!
-                let batch2_id = create_batch(&pool).await.expect("create batch 2");
+                let batch2_id = create_batch(&pool, alice.user.id)
+                    .await
+                    .expect("create batch 2");
                 let posts2 = json!([
                     {
                         "timestamp": 1700000100,
@@ -1016,13 +1340,14 @@ mod postgres_integration_tests {
                 ]);
                 let parsed2 = platforms::instagram::model::parse(posts2, collections2)
                     .expect("parse re-import");
-                platforms::instagram::importer::persist(&pool, batch2_id, parsed2)
+                platforms::instagram::importer::persist(&pool, alice.user.id, batch2_id, parsed2)
                     .await
                     .expect("persist re-import");
 
-                let (_, Json(list_after_reimport)) = get_collections(State(state.clone()))
-                    .await
-                    .expect("list after re-import");
+                let (_, Json(list_after_reimport)) =
+                    get_collections(State(state.clone()), alice.clone())
+                        .await
+                        .expect("list after re-import");
                 // Old "Design" had 0 manual items left -> pruned. "Inspiration" created.
                 assert!(list_after_reimport.iter().all(|c| c.name != "Design"));
                 assert!(list_after_reimport.iter().any(|c| c.name == "Inspiration"));
@@ -1039,6 +1364,7 @@ mod postgres_integration_tests {
                 // 10. Create a new manual collection, move OTHER2 into it, then delete it -> returns to Other!
                 let (_, Json(temp_cat)) = create_collection(
                     State(state.clone()),
+                    alice.clone(),
                     Json(CollectionNamePayload {
                         name: "Temporary".to_owned(),
                     }),
@@ -1047,6 +1373,7 @@ mod postgres_integration_tests {
                 .expect("create temporary manual collection");
                 let Json(moved_temp) = move_collection_items(
                     State(state.clone()),
+                    alice.clone(),
                     Path(temp_cat.id.clone()),
                     Json(MoveItemsPayload {
                         item_ids: vec![other2_id],
@@ -1056,12 +1383,13 @@ mod postgres_integration_tests {
                 .expect("move OTHER2 to Temporary");
                 assert_eq!(moved_temp.moved_count, 1);
 
-                let Json(deleted) = delete_collection(State(state.clone()), Path(temp_cat.id))
-                    .await
-                    .expect("delete temporary manual collection");
+                let Json(deleted) =
+                    delete_collection(State(state.clone()), alice.clone(), Path(temp_cat.id))
+                        .await
+                        .expect("delete temporary manual collection");
                 assert_eq!(deleted.returned_to_other_count, 1);
 
-                let (_, Json(final_list)) = get_collections(State(state.clone()))
+                let (_, Json(final_list)) = get_collections(State(state.clone()), alice)
                     .await
                     .expect("final list");
                 let final_other = final_list.iter().find(|c| c.id == "other").unwrap();
@@ -1079,8 +1407,8 @@ mod postgres_integration_tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires live DATABASE_URL; applies migration and runs read-only verification"]
-    async fn verifies_real_database_migration_and_reads() {
+    #[ignore = "requires live DATABASE_URL; applies migrations to the configured database"]
+    async fn verifies_real_database_migration() {
         dotenvy::dotenv().ok();
         let database_url =
             std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
@@ -1089,44 +1417,11 @@ mod postgres_integration_tests {
             .expect("connect to real postgres");
         db::migrate(&pool).await.expect("apply migrations to real db");
 
-        let state = Arc::new(AppState { pool: pool.clone() });
-        let (_, Json(collections)) = get_collections(State(state.clone()))
+        let user_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&pool)
             .await
-            .expect("list collections on real db");
-        println!(
-            "Real DB verified: {} collections (including Other if non-empty)",
-            collections.len()
-        );
-        for collection in &collections {
-            println!(
-                "  - {} [source={}, total={}, import={}, manual={}]",
-                collection.name,
-                collection.source,
-                collection.item_count,
-                collection.imported_item_count,
-                collection.manual_item_count
-            );
-        }
-
-        let (_, Json(other_page)) = get_collection_items(
-            State(state),
-            Path("other".to_owned()),
-            Query(CollectionItemsQuery {
-                page: Some(1),
-                per_page: Some(5),
-                cursor: None,
-                source: None,
-                q: None,
-            }),
-        )
-        .await
-        .expect("read other items on real db");
-        println!(
-            "Real DB 'other' check: total_items={}, page_items={}, has_more={}",
-            other_page.pagination.total_items,
-            other_page.items.len(),
-            other_page.pagination.has_more
-        );
+            .expect("query users table");
+        println!("Real DB verified: migrations applied, {user_count} users present");
         pool.close().await;
     }
 }

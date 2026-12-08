@@ -7,9 +7,11 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-/// Advisory lock key shared with collection mutation endpoints to serialize
-/// collection creation, renaming, and import reconciliation.
-pub const INSTAGRAM_COLLECTIONS_LOCK_KEY: &str = "saves_central:instagram_collections";
+/// Builds a per-user advisory lock key shared with collection mutation endpoints to serialize
+/// collection creation, renaming, and import reconciliation without blocking other users.
+pub fn instagram_collections_lock_key(user_id: i64) -> String {
+    format!("saves_central:instagram_collections:{user_id}")
+}
 
 /// Number of `saved_items` rows upserted per PostgreSQL `UNNEST` batch.
 /// Keeps query payloads manageable even when raw JSONB export records are large.
@@ -25,6 +27,7 @@ const MEMBERSHIP_UPSERT_CHUNK_SIZE: usize = 1_000;
 /// Manual collection assignments (`source = 'manual'`) are preserved across re-imports.
 pub async fn persist(
     pool: &PgPool,
+    user_id: i64,
     batch_id: Uuid,
     import: InstagramImport,
 ) -> Result<(), sqlx::Error> {
@@ -35,8 +38,9 @@ pub async fn persist(
     let discrepancies = Value::Array(import.discrepancies);
 
     let mut transaction = pool.begin().await?;
+    let lock_key = instagram_collections_lock_key(user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(INSTAGRAM_COLLECTIONS_LOCK_KEY)
+        .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
@@ -89,12 +93,13 @@ pub async fn persist(
         let upserted: Vec<(String, Uuid)> = sqlx::query_as(
             r#"
             INSERT INTO saved_items (
-                id, platform, identity_key, external_id, url, canonical_url,
+                id, user_id, platform, identity_key, external_id, url, canonical_url,
                 caption, title, hashtags, owner_name, owner_username, owner_url,
                 saved_at, raw_data
             )
             SELECT
                 u.id,
+                $1,
                 'instagram',
                 u.identity_key,
                 u.external_id,
@@ -109,25 +114,25 @@ pub async fn persist(
                 u.saved_at,
                 u.raw_data
             FROM UNNEST(
-                $1::uuid[],
-                $2::text[],
+                $2::uuid[],
                 $3::text[],
                 $4::text[],
                 $5::text[],
                 $6::text[],
                 $7::text[],
-                $8::jsonb[],
-                $9::text[],
+                $8::text[],
+                $9::jsonb[],
                 $10::text[],
                 $11::text[],
-                $12::timestamptz[],
-                $13::jsonb[]
+                $12::text[],
+                $13::timestamptz[],
+                $14::jsonb[]
             ) AS u(
                 id, identity_key, external_id, url, canonical_url,
                 caption, title, hashtags_json, owner_name, owner_username,
                 owner_url, saved_at, raw_data
             )
-            ON CONFLICT (platform, identity_key) DO UPDATE SET
+            ON CONFLICT (user_id, platform, identity_key) DO UPDATE SET
                 external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
                 url = EXCLUDED.url,
                 canonical_url = EXCLUDED.canonical_url,
@@ -144,6 +149,7 @@ pub async fn persist(
             RETURNING identity_key, id
             "#,
         )
+        .bind(user_id)
         .bind(&ids)
         .bind(&identity_keys)
         .bind(&external_ids)
@@ -188,12 +194,14 @@ pub async fn persist(
             r#"
             SELECT id
             FROM collections
-            WHERE platform = 'instagram'
-              AND (name = $1 OR lower(name) = lower($1))
-            ORDER BY (name = $1) DESC, (source = 'import') DESC, created_at ASC
+            WHERE user_id = $1
+              AND platform = 'instagram'
+              AND (name = $2 OR lower(name) = lower($2))
+            ORDER BY (name = $2) DESC, (source = 'import') DESC, created_at ASC
             LIMIT 1
             "#,
         )
+        .bind(user_id)
         .bind(&collection.name)
         .fetch_optional(&mut *transaction)
         .await?;
@@ -202,19 +210,20 @@ pub async fn persist(
             sqlx::query_scalar(
                 r#"
                 UPDATE collections
-                SET name = $2,
+                SET name = $3,
                     source = 'import',
-                    source_name = $3,
-                    type = COALESCE($4, type),
-                    privacy = COALESCE($5, privacy),
-                    updated_at_source = COALESCE($6, updated_at_source),
-                    raw_data = $7,
+                    source_name = $4,
+                    type = COALESCE($5, type),
+                    privacy = COALESCE($6, privacy),
+                    updated_at_source = COALESCE($7, updated_at_source),
+                    raw_data = $8,
                     updated_at = NOW()
-                WHERE id = $1
+                WHERE id = $1 AND user_id = $2
                 RETURNING id
                 "#,
             )
             .bind(existing_id)
+            .bind(user_id)
             .bind(collection.name)
             .bind(collection.source_name)
             .bind(collection.collection_type)
@@ -227,10 +236,10 @@ pub async fn persist(
             sqlx::query_scalar(
                 r#"
                 INSERT INTO collections (
-                    id, platform, name, source, source_name, type, privacy, updated_at_source, raw_data
+                    id, user_id, platform, name, source, source_name, type, privacy, updated_at_source, raw_data
                 )
-                VALUES ($1, 'instagram', $2, 'import', $3, $4, $5, $6, $7)
-                ON CONFLICT (platform, name) DO UPDATE SET
+                VALUES ($1, $2, 'instagram', $3, 'import', $4, $5, $6, $7, $8)
+                ON CONFLICT (user_id, platform, name) DO UPDATE SET
                     source = 'import',
                     source_name = EXCLUDED.source_name,
                     type = COALESCE(EXCLUDED.type, collections.type),
@@ -242,6 +251,7 @@ pub async fn persist(
                 "#,
             )
             .bind(Uuid::new_v4())
+            .bind(user_id)
             .bind(collection.name)
             .bind(collection.source_name)
             .bind(collection.collection_type)
@@ -287,12 +297,14 @@ pub async fn persist(
         DELETE FROM saved_item_collections sic
         USING collections c
         WHERE sic.collection_id = c.id
+          AND c.user_id = $1
           AND c.platform = 'instagram'
           AND c.source = 'import'
-          AND NOT (c.id = ANY($1))
+          AND NOT (c.id = ANY($2))
           AND sic.source = 'import'
         "#,
     )
+    .bind(user_id)
     .bind(&seen_ids)
     .execute(&mut *transaction)
     .await?;
@@ -300,9 +312,10 @@ pub async fn persist(
     let pruned_collections = sqlx::query(
         r#"
         DELETE FROM collections c
-        WHERE c.platform = 'instagram'
+        WHERE c.user_id = $1
+          AND c.platform = 'instagram'
           AND c.source = 'import'
-          AND NOT (c.id = ANY($1))
+          AND NOT (c.id = ANY($2))
           AND NOT EXISTS (
               SELECT 1
               FROM saved_item_collections sic
@@ -311,6 +324,7 @@ pub async fn persist(
           )
         "#,
     )
+    .bind(user_id)
     .bind(&seen_ids)
     .execute(&mut *transaction)
     .await?
@@ -323,11 +337,13 @@ pub async fn persist(
         UPDATE collections c
         SET source = 'manual',
             updated_at = NOW()
-        WHERE c.platform = 'instagram'
+        WHERE c.user_id = $1
+          AND c.platform = 'instagram'
           AND c.source = 'import'
-          AND NOT (c.id = ANY($1))
+          AND NOT (c.id = ANY($2))
         "#,
     )
+    .bind(user_id)
     .bind(&seen_ids)
     .execute(&mut *transaction)
     .await?
@@ -337,13 +353,14 @@ pub async fn persist(
     sqlx::query(
         r#"
         UPDATE import_batches
-        SET status = 'completed', total_items = $2, total_collections = $3,
-            imported_items = $2, imported_collections = $3,
-            discrepancies = $4, completed_at = NOW()
-        WHERE id = $1
+        SET status = 'completed', total_items = $3, total_collections = $4,
+            imported_items = $3, imported_collections = $4,
+            discrepancies = $5, completed_at = NOW()
+        WHERE id = $1 AND user_id = $2
         "#,
     )
     .bind(batch_id)
+    .bind(user_id)
     .bind(total_items)
     .bind(total_collections)
     .bind(discrepancies)
@@ -353,6 +370,7 @@ pub async fn persist(
     transaction.commit().await?;
     tracing::info!(
         %batch_id,
+        user_id,
         imported_items = total_items,
         imported_collections = total_collections,
         discrepancies = discrepancy_count,
