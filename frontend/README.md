@@ -1,66 +1,59 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Saves Central frontend
 
-For connecting the UI to the backend collections API and rendering Instagram
-Reels, see the [frontend integration guide](../docs/frontend-integration.md).
+Next.js 16 (App Router + Turbopack) web application for Saves Central. Uses same-origin API route handlers (`app/api/v1/**`) to proxy requests and signed session cookies to the Rust backend, plus route-level auth enforcement in [`proxy.ts`](./proxy.ts).
+
+For backend response details and Instagram embed behavior, see the [frontend integration guide](../docs/frontend-integration.md).
+
+## Routes & features
+
+| Route | Purpose |
+| --- | --- |
+| `/` | Product landing page with live session-aware navigation |
+| `/login`, `/signup` | Split-panel authentication flows with inline unverified-email recovery and post-signup verification inbox state |
+| `/verify-email` | Consumes single-use verification tokens (`POST /api/v1/auth/verify`), auto-signs in, and provides inline resend recovery |
+| `/forgot-password`, `/reset-password` | Password recovery request (60 s cooldown) and single-use password reset form |
+| `/library` | Protected workspace driven by URL search params (`?view=instagram|x|tiktok|import&platform=...`) with platform libraries and the **Import & sync** workspace |
+| `/settings/profile` | Profile display-name editor, account library stats, and permanent account deletion |
+| `/settings/instagram` (`/settings/ig`), `/settings/x` | Per-platform collection management and bulk organization for `Other` saves |
 
 ## Platform integrations
 
-The application shell and shared library navigation are platform-neutral.
-Each platform owns its API adapter and its library/post components:
+The application shell (`app/components/library-workspace.tsx`, `app/components/left-navigation.tsx`) is platform-neutral. Each platform owns its API adapter and library/post components:
 
-- Register the platform and its library component in
-  `app/platforms/platform-registry.ts`.
-- Add its platform-specific response parsing and mapping in `app/lib/platforms/`.
-  Platform APIs should map their response into the shared
-  `PlatformLibraryApi<TItem>` UI contract; do not reuse another platform's
-  response types.
-- Reuse `useSavedLibrary` for collection loading and page navigation when that
-  platform has collections and page-based results. Platforms with a different
-  browsing model can provide their own library component instead.
-- Implement the platform's post viewer separately under
-  `app/components/platforms/`.
+- Register platforms and library components in `app/platforms/platform-registry.ts`.
+- Keep response parsing and mapping isolated under `app/lib/platforms/` (`instagram-api.ts`, `x-api.ts`), mapping into the shared `PlatformLibraryApi<TItem>` contract.
+- Reuse `useSavedLibrary` (`app/hooks/use-saved-library.ts`) for collection loading, pagination, and search.
+- Implement platform-specific post renderers under `app/components/platforms/` (`instagram-post.tsx`, `x-post.tsx`, `tiktok-post.tsx`).
 
-Instagram is currently connected. TikTok and X have separate placeholders and
-should be given their own backend routes and response adapters when those
-integrations are implemented.
+**Instagram** and **X** are live; **TikTok** is a placeholder ready for its backend importer and adapter.
 
-Successful, validated API adapter results are cached in memory by platform and
-request parameters until the page is reloaded. Failed requests are not cached,
-and API responses are marked `no-store` at the HTTP layer so this session cache
-is the only caching policy. Call `clearApiResponseCache()` after a future
-mutation that should refresh library data without a reload.
+### Client caching & proxy design
 
-## Getting Started
+- Browser calls go exclusively to same-origin `/api/v1/*` route handlers (`app/lib/server/backend-proxy.ts`), which forward `Cookie` and `Set-Cookie` headers with `Cache-Control: private, no-store`.
+- Validated read responses in `app/lib/saved-library-api.ts` are cached in memory per platform and query until reload or mutation (`clearApiResponseCache()`). Failed requests are never cached.
+- Single-use token verification in `app/lib/auth-api.ts` deduplicates requests per token so React StrictMode double-effects never consume a verification token twice.
 
-First, run the development server:
+## Local development
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+1. Set the backend URL in `frontend/.env`:
+
+   ```dotenv
+   BACKEND_URL=http://localhost:8080
+   ```
+
+2. Install dependencies and start the dev server:
+
+   ```sh
+   pnpm install
+   pnpm dev
+   ```
+
+   Open [http://localhost:3000](http://localhost:3000).
+
+## Checks
+
+```sh
+pnpm exec tsc --noEmit
+pnpm lint
+pnpm build
 ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.

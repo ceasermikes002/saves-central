@@ -1,70 +1,92 @@
-# Saves Assistant backend
+# Saves Central backend
 
-The backend exposes a PostgreSQL-backed Instagram export importer.
+Rust/Axum REST API backed by PostgreSQL (`sqlx`) and [`rs-auth`](https://rs-auth.com/). Handles multi-user authentication, Resend transactional emails, account management, Instagram JSON export imports, X OAuth 2.0 PKCE bookmark sync, and multi-platform collection organization.
+
+## Configuration
+
+Copy `.env.example` to `.env` and configure the environment variables below:
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Yes | — | PostgreSQL connection URL |
+| `AUTH_SECRET` | Yes | — | Random secret (>= 32 bytes) for cookie signing and X OAuth token encryption (AES-256-GCM) |
+| `PORT` | No | `3000` | HTTP listen port (use `8080` alongside Next.js dev on `3000`) |
+| `AUTH_COOKIE_SECURE` | No | `true` | Set to `false` only for local HTTP development |
+| `FRONTEND_URL` | No | `http://localhost:3000` | Frontend origin used for email links and post-OAuth redirects |
+| `RESEND_API_KEY` | No | — | Resend API key for verification & password-reset emails (falls back to dev log sender when unset) |
+| `RESEND_FROM_EMAIL` | No | `Saves Central <onboarding@resend.dev>` | Verified sender address used with Resend |
+| `AUTH_REQUIRE_EMAIL_VERIFICATION` | No | `true` if `RESEND_API_KEY` is set, else `false` | Require email verification before login and disable auto-sign-in on signup |
+| `X_CLIENT_ID` / `X_CLIENT_SECRET` | No | — | X Developer Portal OAuth 2.0 PKCE credentials (enables X sync endpoints & background worker) |
+| `X_REDIRECT_URI` | No | `{FRONTEND_URL}/api/v1/integrations/x/callback` | Registered OAuth callback URI |
+| `X_AUTO_SYNC_INTERVAL_DAYS` | No | `14` | Days between automated background X bookmark syncs |
+| `X_MANUAL_SYNC_COOLDOWN_HOURS` | No | `24` | Minimum hours between manual user-triggered X syncs |
+| `X_WORKER_POLL_SECONDS` | No | `900` | Background X sync worker scan interval in seconds |
+| `MAX_IMPORT_BODY_BYTES` | No | `52428800` (50 MB) | Combined multipart upload body limit |
+| `RUST_LOG` | No | `backend=info,sqlx=warn` | Structured log filter (written to `stderr`) |
 
 ## Run
 
-Set `DATABASE_URL` to a PostgreSQL database URL. On startup, the service applies
-the SQL migrations in `migrations/`. The HTTP port defaults to `3000` and can be
-overridden with `PORT`. The combined multipart upload limit defaults to 50 MB
-and can be overridden with `MAX_IMPORT_BODY_BYTES`. Structured logs are written
-to `stderr` and controlled with `RUST_LOG` (defaults to `backend=info,sqlx=warn`,
-e.g. `RUST_LOG=backend=debug,sqlx=warn`).
+Migrations in `migrations/` (`0001`–`0004`) are applied automatically on startup:
 
 ```sh
 cargo run
 ```
 
-## Instagram import API
+## API reference
 
-`POST /api/v1/imports/instagram` accepts `multipart/form-data` containing both
-`saved_posts` and `saved_collections` JSON files. The response includes the
-import batch ID, status, counts, and any collection-only discrepancies.
+### Authentication & recovery (`/api/v1/auth`)
 
-`GET /api/v1/imports/{id}` retrieves the result of an import attempt. Failed
-validations and persistence attempts are recorded in the batch table when the
-database is available. Imports use a transaction for saved items, collections,
-relationships, and successful batch completion.
+- `POST /api/v1/auth/signup` — create a user (`{ "email", "password", "name?" }`). Sends a verification email when verification is enabled; otherwise signs the user in immediately.
+- `POST /api/v1/auth/login` — sign in (`{ "email", "password" }`) and set the signed `rs_auth_session` cookie. Returns `403` (`email not verified`) when verification is required and pending.
+- `GET /api/v1/auth/session` — return the active user and session (`401` when unauthenticated).
+- `POST /api/v1/auth/logout` — revoke the current session and clear the session cookie.
+- `GET /api/v1/auth/verify/{token}` — consume a single-use email verification token, mark the email verified, and issue a session cookie.
+- `POST /api/v1/auth/resend-verification` — re-issue and email a verification link (`{ "email" }`). Enforces a 60 s per-email cooldown (`429` + `Retry-After`), returns generic `200` for unknown/already-verified emails, and rolls back the token if delivery fails.
+- `POST /api/v1/auth/forgot-password` — issue and email a 1-hour password reset link (`{ "email" }`) with the same 60 s cooldown, anti-enumeration `200`, and failure rollback.
+- `POST /api/v1/auth/reset` — reset password (`{ "token", "password" }`, min 8 chars) and revoke all existing user sessions.
 
-`GET /api/v1/collections` lists collections with total, imported, and manual
-saved-post counts (`item_count`, `imported_item_count`, `manual_item_count`)
-and `source` (`import`, `manual`, or `virtual`). The synthetic `Other` category
-(`id: "other"`) is included only when at least one unassigned post exists.
+### Account (`/api/v1/account`, auth required)
 
-`GET /api/v1/collections/{id}/items?page=1&per_page=20` returns a collection's
-posts, including the original URL, normalized `canonical_url`, metadata,
-`membership_source` (`import`, `manual`, or `null` for `other`), and original
-export record. Optional query parameters: `cursor` (keyset cursor from
-`pagination.next_cursor` for drift-free browsing while moving items out of
-`other`), `source` (`import` or `manual`, for viewing branches of a merged
-collection), and `q` (case-insensitive search across caption, title, owner, and
-hashtags). Use `canonical_url` as the Instagram embed permalink. Captions are
-repaired when recognizable Latin-1 or Windows-1252 mojibake is detected;
-`raw_data` retains the source export text. `per_page` defaults to 20 and is
-limited to 100.
+- `GET /api/v1/account` — return account profile, `has_password`, and per-platform library stats (`instagram_items`, `instagram_collections`, `x_items`, `x_collections`, `x_connected`, `x_username`).
+- `PATCH /api/v1/account/profile` — update display name (`{ "name": "Alex" | null }`, max 80 chars).
+- `DELETE /api/v1/account` — permanently delete the account and cascade-delete all library data (`{ "confirmation": "DELETE", "password": "..." }`), clearing the session cookie.
 
-## Organizing unassigned (`Other`) posts
+### Instagram imports (`/api/v1/imports`, auth required)
 
-Exported Instagram collections (`source: "import"`) cannot be renamed or
-deleted, and their imported memberships cannot be removed. Unassigned posts in
-`Other` can be organized into existing or newly created manual collections:
+- `POST /api/v1/imports/instagram` — accepts `multipart/form-data` containing `saved_posts` and `saved_collections` JSON files. Runs transactionally, repairs recognizable Latin-1/Windows-1252 mojibake in normalized captions while keeping original export records in `raw_data`, and reports collection-only discrepancies.
+- `GET /api/v1/imports/{id}` — retrieve the status, counts, and discrepancies of an import batch owned by the signed-in user.
 
-- `POST /api/v1/collections` — create a manual collection (`{ "name": "..." }`).
-  Emojis, reserved names (`other`, `uncategorized`, `unassigned`), and names
-  matching or too similar to an existing collection are rejected.
-- `PATCH /api/v1/collections/{id}` — rename a manual collection (same name
-  validation rules).
-- `DELETE /api/v1/collections/{id}` — delete a manual collection; posts with no
-  other collection return to `Other`.
-- `POST /api/v1/collections/{id}/items` — atomically move one or more unassigned
-  (`Other`) posts (`{ "item_ids": ["..."] }`) into the target collection.
-- `DELETE /api/v1/collections/{id}/items/{item_id}` — undo a manual move,
-  returning the post to `Other` (blocked for imported memberships).
-- `POST /api/v1/items/{item_id}/move` — reassign a manually-moved post to a
-  different collection (`{ "from_collection_id": "...", "to_collection_id": "..." }`).
+### X bookmark sync (`/api/v1/integrations/x`, auth required)
 
-Run parser and backend tests with:
+- `GET /api/v1/integrations/x/status` — return whether X OAuth is configured, connection state, X handle, last sync status, next auto-sync time, and manual cooldown availability.
+- `POST /api/v1/integrations/x/connect` — generate a PKCE state/verifier pair and return `{ "authorize_url" }`.
+- `GET /api/v1/integrations/x/callback` — exchange the OAuth code for encrypted tokens, trigger initial bookmark sync, and redirect back to `{FRONTEND_URL}/library?view=import&platform=x&x_connected=1` (or `x_error=...`).
+- `POST /api/v1/integrations/x/sync` — trigger a manual sync (`429` during the 24 h cooldown; `401` if tokens require re-authorization).
+- `DELETE /api/v1/integrations/x/disconnect` — revoke/clear stored X tokens while preserving already-imported bookmarks.
+
+### Collections & organization (`/api/v1/collections`, `/api/v1/items`, auth required)
+
+All collection endpoints accept an optional `?platform=instagram|x` query parameter (defaults to `instagram`).
+
+- `GET /api/v1/collections` — list collections with `item_count`, `imported_item_count`, `manual_item_count`, and `source` (`import`, `manual`, or `virtual`). The synthetic `Other` category (`id: "other"`) is included only when unassigned items exist.
+- `GET /api/v1/collections/{id}/items` — browse items with `page` (default `1`), `per_page` (default `20`, max `100`), `cursor` (keyset cursor from `pagination.next_cursor`), `source` (`import` or `manual`), and `q` (case-insensitive search across caption, title, owner, and hashtags).
+- `POST /api/v1/collections` — create a manual collection (`{ "name" }`). Rejects emojis, reserved names (`other`, `uncategorized`, `unassigned`), and exact/near-duplicate names.
+- `PATCH /api/v1/collections/{id}` — rename a manual collection (`403` for imported/synced collections or `other`).
+- `DELETE /api/v1/collections/{id}` — delete a manual collection; items with no remaining collection return to `Other`.
+- `POST /api/v1/collections/{id}/items` — atomically move unassigned (`Other`) items (`{ "item_ids": ["..."] }`) into a collection.
+- `DELETE /api/v1/collections/{id}/items/{item_id}` — undo a manual move, returning the item to `Other` (`403` for imported memberships).
+- `POST /api/v1/items/{item_id}/move` — move a manually assigned item between collections (`{ "from_collection_id", "to_collection_id" }`).
+
+## Tests
+
+Run unit tests (parsers, PKCE/AES crypto, email templates, mock HTTP clients, validation):
 
 ```sh
 cargo test
+```
+
+Run live PostgreSQL integration tests (each runs in an isolated temporary schema and cleans itself up):
+
+```sh
+cargo test -- --ignored
 ```

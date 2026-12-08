@@ -1,45 +1,64 @@
 # Saves Central
 
-Saves Central is a personal library for browsing saved social posts. The
-repository contains a Rust API backend and a Next.js frontend. Instagram
-collections and saved posts are currently connected; TikTok and X have
-platform-specific frontend placeholders ready for future integrations.
+Saves Central is a private personal library for collecting, organizing, and browsing saved social posts out of the feed. The repository contains a Rust/Axum API backend backed by PostgreSQL and a Next.js frontend.
+
+**Instagram** (JSON export import) and **X** (OAuth 2.0 PKCE bookmark sync with scheduled refreshes) are connected end-to-end. **TikTok** has a frontend placeholder ready for future integration.
+
+## Key features
+
+- **Account authentication & recovery (`rs-auth`):** Email/password signup and login with PostgreSQL-backed sessions, signed HTTP-only cookies, Resend email verification (with resend cooldown), forgot/reset password (revoking active sessions), profile management, and permanent account deletion.
+- **Instagram saves:** Transactional import of Instagram `saved_posts.json` and `saved_collections.json` exports, Latin-1/Windows-1252 mojibake caption repair, Reels/post embed viewer, and discrepancy reporting.
+- **X bookmarks:** OAuth 2.0 PKCE connection with AES-256-GCM encrypted tokens, automatic 14-day background sync, 24-hour manual refresh cooldown, X Premium folder support, and a dedicated post reader view.
+- **Collections & organization:** Multi-platform collections (`?platform=instagram|x`), keyset/page pagination, search, manual collections, and organizing unassigned `Other` saves while preserving imported/synced structures across re-imports.
+- **Settings workspace:** Dedicated `/settings/profile`, `/settings/instagram`, and `/settings/x` screens for account management and bulk collection organization.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
-| [`backend/`](./backend/) | Rust/Axum API, PostgreSQL persistence, and Instagram export importer |
-| [`frontend/`](./frontend/) | Next.js application and platform-specific UI integrations |
+| [`backend/`](./backend/) | Rust/Axum API, PostgreSQL migrations, `rs-auth` + Resend emails, Instagram importer, and X OAuth bookmark sync |
+| [`frontend/`](./frontend/) | Next.js App Router UI, same-origin API proxies, auth/recovery pages, library, and settings workspace |
 | [`docs/frontend-integration.md`](./docs/frontend-integration.md) | Backend API shape and frontend integration notes |
-| [`docs/postman.md`](./docs/postman.md) | Postman walkthrough for importing and browsing Instagram saves |
+| [`docs/postman.md`](./docs/postman.md) | Postman walkthrough for auth, account, Instagram imports, X sync, and collection APIs |
 
 ## Requirements
 
 - Rust toolchain with Cargo
 - PostgreSQL
 - Node.js and pnpm
+- Optional: [Resend](https://resend.com/) API key for real verification and password-reset emails (falls back to structured dev logs when unset)
+- Optional: X Developer Portal OAuth 2.0 credentials for X bookmark sync
 
 ## Run locally
 
-The backend and Next.js development server both default to port `3000`, so run
-the backend on port `8080` when developing the frontend.
+The backend and Next.js development server both default to port `3000`, so run the backend on port `8080` during local development.
 
-1. Configure the backend database connection and auth secret in `backend/.env` (see `backend/.env.example`):
+1. Configure `backend/.env` (see [`backend/.env.example`](./backend/.env.example)):
 
    ```dotenv
    DATABASE_URL=postgres://USER:PASSWORD@localhost/DATABASE
+   PORT=8080
    AUTH_SECRET=replace-with-a-random-secret-at-least-32-bytes-long
    AUTH_COOKIE_SECURE=false
+   FRONTEND_URL=http://localhost:3000
+
+   # Optional: Resend email verification & password reset
+   RESEND_API_KEY=
+   RESEND_FROM_EMAIL="Saves Central <noreply@yourdomain.com>"
+
+   # Optional: X (Twitter) OAuth 2.0 PKCE bookmark sync
+   X_CLIENT_ID=
+   X_CLIENT_SECRET=
+   X_REDIRECT_URI=http://localhost:3000/api/v1/integrations/x/callback
    ```
 
-   Keep `AUTH_COOKIE_SECURE=true` (the default) behind HTTPS in production.
+   Keep `AUTH_COOKIE_SECURE=true` (the default) behind HTTPS in production. When `RESEND_API_KEY` is set, email verification is enabled automatically (override with `AUTH_REQUIRE_EMAIL_VERIFICATION=false` to bypass locally).
 
-2. Start the backend. It applies the SQL migrations at startup:
+2. Start the backend (SQL migrations apply automatically at startup):
 
    ```sh
    cd backend
-   PORT=8080 cargo run
+   cargo run
    ```
 
 3. Configure the frontend proxy target in `frontend/.env`:
@@ -48,7 +67,7 @@ the backend on port `8080` when developing the frontend.
    BACKEND_URL=http://localhost:8080
    ```
 
-4. In another terminal, install frontend dependencies and start Next.js:
+4. Start the Next.js frontend:
 
    ```sh
    cd frontend
@@ -58,55 +77,56 @@ the backend on port `8080` when developing the frontend.
 
    Open [http://localhost:3000](http://localhost:3000).
 
-The frontend calls same-origin Next.js route handlers, which proxy requests to
-`BACKEND_URL`. This avoids browser CORS configuration and keeps the backend URL
-out of client-side API calls.
+The frontend routes all browser API calls through same-origin Next.js route handlers (`frontend/app/api/v1/**`), which proxy to `BACKEND_URL` while forwarding session cookies cleanly without exposing the backend URL or requiring browser CORS.
 
-## Authentication API (`rs-auth`)
+## API overview
 
-Authentication is powered by [`rs-auth`](https://rs-auth.com/) using PostgreSQL-backed sessions and signed HTTP-only cookies:
+### Authentication & recovery (`/api/v1/auth`)
 
-- `POST /api/v1/auth/signup` registers an account (`email`, `password`, optional `name`) and signs the user in.
-- `POST /api/v1/auth/login` authenticates with `email` and `password`.
-- `GET /api/v1/auth/session` returns the active user and session (`401` when signed out).
-- `POST /api/v1/auth/logout` revokes the active session and clears the cookie.
+- `POST /api/v1/auth/signup` — register an account (`email`, `password`, optional `name`).
+- `POST /api/v1/auth/login` — authenticate with `email` and `password` (`403` when email verification is enabled and pending).
+- `GET /api/v1/auth/session` — return the active user and session (`401` when signed out).
+- `POST /api/v1/auth/logout` — revoke the active session and clear the cookie.
+- `GET /api/v1/auth/verify/{token}` — verify a single-use email verification token and sign the user in (proxied as `POST /api/v1/auth/verify` from the frontend).
+- `POST /api/v1/auth/resend-verification` — resend a verification link (`60s` per-address cooldown, anti-enumeration `200`).
+- `POST /api/v1/auth/forgot-password` — send a password reset link (`60s` per-address cooldown, anti-enumeration `200`).
+- `POST /api/v1/auth/reset` — reset password with a single-use token and revoke all existing sessions (proxied as `POST /api/v1/auth/reset-password` from the frontend).
 
-## Instagram API
+### Protected endpoints (require signed session cookie)
 
-All endpoints below require an authenticated session cookie and are strictly scoped to the signed-in user:
+- **Account:** `GET /api/v1/account`, `PATCH /api/v1/account/profile`, `DELETE /api/v1/account`.
+- **Instagram imports:** `POST /api/v1/imports/instagram`, `GET /api/v1/imports/{id}`.
+- **X bookmark sync:** `GET /api/v1/integrations/x/status`, `POST /api/v1/integrations/x/connect`, `GET /api/v1/integrations/x/callback`, `POST /api/v1/integrations/x/sync`, `DELETE /api/v1/integrations/x/disconnect`.
+- **Collections & organization (`?platform=instagram|x`):**
+  - `GET /api/v1/collections`, `POST /api/v1/collections`
+  - `PATCH /api/v1/collections/{id}`, `DELETE /api/v1/collections/{id}`
+  - `GET /api/v1/collections/{id}/items`, `POST /api/v1/collections/{id}/items`
+  - `DELETE /api/v1/collections/{id}/items/{item_id}`, `POST /api/v1/items/{item_id}/move`
 
-- `POST /api/v1/imports/instagram` imports `saved_posts.json` and
-  `saved_collections.json` as multipart form-data fields named `saved_posts`
-  and `saved_collections`.
-- `GET /api/v1/imports/{id}` retrieves an import batch result.
-- `GET /api/v1/collections` lists collections and saved-post counts.
-- `GET /api/v1/collections/{id}/items?page=1&per_page=20` retrieves a
-  paginated collection page. `per_page` is limited to 100.
-
-See the [Postman walkthrough](./docs/postman.md) for an import example and the
-[frontend integration guide](./docs/frontend-integration.md) for response
-details and Instagram embed behavior.
+See the [backend README](./backend/README.md), [Postman walkthrough](./docs/postman.md), and [frontend integration guide](./docs/frontend-integration.md) for full details.
 
 ## Validate
 
-Run backend tests from `backend/`:
+Run backend unit tests from `backend/`:
 
 ```sh
 cargo test
 ```
 
-Run frontend lint and production build from `frontend/`:
+Run live PostgreSQL integration tests (uses isolated temporary schemas and cleans up after itself):
 
 ```sh
+cargo test -- --ignored
+```
+
+Run frontend typecheck, lint, and production build from `frontend/`:
+
+```sh
+pnpm exec tsc --noEmit
 pnpm lint
 pnpm build
 ```
 
 ## Platform architecture
 
-The frontend keeps platform response parsing, API calls, and post rendering
-separate. To add a platform, register its library component in
-`frontend/app/platforms/platform-registry.ts`, implement its API adapter under
-`frontend/app/lib/platforms/`, and add its platform-specific renderer under
-`frontend/app/components/platforms/`. See the [frontend README](./frontend/README.md)
-for details.
+Each social platform owns its API adapter, response mapping, and post renderer. To add a platform, register it in `frontend/app/platforms/platform-registry.ts`, add its API adapter under `frontend/app/lib/platforms/`, and implement its renderer under `frontend/app/components/platforms/`. See the [frontend README](./frontend/README.md) for details.
