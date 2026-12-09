@@ -5,6 +5,7 @@ mod auth;
 mod config;
 mod db;
 mod email;
+mod home;
 mod logging;
 mod platforms;
 mod repositories;
@@ -984,6 +985,7 @@ fn build_app(
         .with_state(app_state);
 
     Router::new()
+        .route("/", get(home::homepage))
         .nest("/api/v1/auth", auth_routes)
         .nest("/api/v1", protected_api)
         .layer(middleware::from_fn(logging::log_http_request))

@@ -32,6 +32,8 @@ Migrations in `migrations/` (`0001`–`0004`) are applied automatically on start
 cargo run
 ```
 
+The public landing page is served at `/`. API endpoints are grouped under `/api/v1`.
+
 ## API reference
 
 ### Authentication & recovery (`/api/v1/auth`)
