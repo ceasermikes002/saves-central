@@ -225,7 +225,7 @@ export function CollectionNavigation({
           disabled={!overflow.canScrollLeft}
           onClick={() => handleScrollBy(-1)}
           aria-label="Scroll collections left"
-          title="Scroll categories left"
+          title="Scroll collections left"
         >
           <ChevronIcon direction="left" />
         </button>
@@ -244,6 +244,11 @@ export function CollectionNavigation({
             data-slot="collection-item"
             onClick={() => onSelect(collection.id)}
             aria-current={selectedId === collection.id ? "page" : undefined}
+            title={
+              collection.id === "other"
+                ? "Saved items not in any collection"
+                : undefined
+            }
             className={`collection-link${selectedId === collection.id ? " is-active" : ""}`}
           >
             <span>{collection.name}</span>
@@ -266,8 +271,8 @@ export function CollectionNavigation({
           aria-label={rightButtonLabel}
           title={
             overflow.hiddenRightCount > 0
-              ? `${countFormatter.format(overflow.hiddenRightCount)} more ${overflow.hiddenRightCount === 1 ? "category" : "categories"} — click or scroll right`
-              : "Scroll categories right"
+              ? `${countFormatter.format(overflow.hiddenRightCount)} more ${overflow.hiddenRightCount === 1 ? "collection" : "collections"} — click or scroll right`
+              : "Scroll collections right"
           }
         >
           {overflow.hiddenRightCount > 0 && (

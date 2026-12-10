@@ -956,7 +956,7 @@ export function ImportWorkspace({
                 </div>
               </div>
 
-              <details className="import-guide">
+              <details className="import-guide" open>
                 <summary className="import-guide-summary">
                   Where to find both Instagram export files
                 </summary>

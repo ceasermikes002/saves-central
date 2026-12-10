@@ -10,6 +10,8 @@ interface SavedPostViewerProps<TItem> {
   loading: boolean;
   error: string | null;
   emptyMessage: string;
+  emptyDescription?: string;
+  emptyAction?: ReactNode;
   emptyItemsMessage: string;
   onRetry: () => void;
   onNavigate: (direction: -1 | 1) => void;
@@ -59,6 +61,8 @@ export function SavedPostViewer<TItem>({
   loading,
   error,
   emptyMessage,
+  emptyDescription,
+  emptyAction,
   emptyItemsMessage,
   onRetry,
   onNavigate,
@@ -116,7 +120,15 @@ export function SavedPostViewer<TItem>({
     );
   }
   if (!pageData) {
-    return <div className="viewer-message">{emptyMessage}</div>;
+    return (
+      <div className="viewer-message empty-state">
+        <p>{emptyMessage}</p>
+        {emptyDescription ? <span>{emptyDescription}</span> : null}
+        {emptyAction ? (
+          <div className="empty-state-action">{emptyAction}</div>
+        ) : null}
+      </div>
+    );
   }
   if (pageData.items.length === 0 || !item) {
     return (

@@ -175,7 +175,7 @@ impl From<CollectionNameError> for RepoError {
             }
             CollectionNameError::SimilarToExisting { existing_name } => Self::Conflict {
                 message: format!(
-                    "Collection name is too similar to existing category '{existing_name}'"
+                    "Collection name is too similar to existing collection '{existing_name}'"
                 ),
                 conflicting_collection: Some(existing_name),
             },
@@ -337,13 +337,13 @@ pub async fn get_collection_items(
               )
               AND (
                   $3::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $3 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $3 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $3 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $3 ESCAPE '\'
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($3) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($3) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($3) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($3) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $3 ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($3) ESCAPE '\'
                   )
               )
             "#,
@@ -368,13 +368,13 @@ pub async fn get_collection_items(
               )
               AND (
                   $3::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $3 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $3 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $3 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $3 ESCAPE '\'
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($3) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($3) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($3) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($3) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $3 ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($3) ESCAPE '\'
                   )
               )
               AND (
@@ -443,13 +443,13 @@ pub async fn get_collection_items(
               AND ($4::text IS NULL OR sic.source = $4)
               AND (
                   $5::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $5 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $5 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $5 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $5 ESCAPE '\'
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($5) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($5) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($5) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($5) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $5 ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($5) ESCAPE '\'
                   )
               )
             "#,
@@ -475,13 +475,13 @@ pub async fn get_collection_items(
               AND ($4::text IS NULL OR sic.source = $4)
               AND (
                   $5::text IS NULL
-                  OR COALESCE(si.caption, '') ILIKE $5 ESCAPE '\'
-                  OR COALESCE(si.title, '') ILIKE $5 ESCAPE '\'
-                  OR COALESCE(si.owner_name, '') ILIKE $5 ESCAPE '\'
-                  OR COALESCE(si.owner_username, '') ILIKE $5 ESCAPE '\'
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($5) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($5) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($5) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($5) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE tag ILIKE $5 ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($5) ESCAPE '\'
                   )
               )
               AND (
@@ -611,7 +611,7 @@ pub async fn rename_manual_collection(
 ) -> Result<CollectionSummary, RepoError> {
     if id == OTHER_COLLECTION_ID {
         return Err(RepoError::Forbidden(
-            "The 'Other' category cannot be renamed".to_owned(),
+            "The 'Other' collection cannot be renamed".to_owned(),
         ));
     }
     let collection_id = Uuid::parse_str(id)
@@ -704,7 +704,7 @@ pub async fn delete_manual_collection(
 ) -> Result<DeleteCollectionResult, RepoError> {
     if id == OTHER_COLLECTION_ID {
         return Err(RepoError::Forbidden(
-            "The 'Other' category cannot be deleted".to_owned(),
+            "The 'Other' collection cannot be deleted".to_owned(),
         ));
     }
     let collection_id = Uuid::parse_str(id)

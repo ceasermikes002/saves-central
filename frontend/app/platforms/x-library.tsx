@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
 import { CollectionNavigation } from "../components/collection-navigation";
@@ -201,6 +202,14 @@ export function XLibrary() {
             X{status?.xUsername ? ` · @${status.xUsername}` : ""}
           </p>
           <h1>{selectedCollection?.name ?? "Saved bookmarks"}</h1>
+          {selectedCollection?.id === "other" && (
+            <p className="library-heading-note">
+              Bookmarks not in any collection.{" "}
+              <Link href="/settings/x" className="library-heading-note-link">
+                Organize in Settings
+              </Link>
+            </p>
+          )}
         </div>
 
         <div className="library-header-right">
@@ -333,6 +342,21 @@ export function XLibrary() {
               library.loadingCollections
                 ? "Loading bookmarks…"
                 : "No X bookmarks saved yet."
+            }
+            emptyDescription={
+              library.loadingCollections
+                ? undefined
+                : "Sync your X account from Import & sync to bring your bookmarks into your library."
+            }
+            emptyAction={
+              library.loadingCollections ? undefined : (
+                <Link
+                  href="/library?view=import&platform=x"
+                  className="landing-btn-primary landing-btn-sm"
+                >
+                  Open Import &amp; sync
+                </Link>
+              )
             }
             emptyItemsMessage={
               selectedCollection?.id === "other"

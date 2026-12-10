@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { AllSavesLibrary } from "./all-saves-library";
 import { ImportWorkspace } from "./import-workspace";
 import { LeftNavigation, type WorkspaceView } from "./left-navigation";
 import { logoutSession, type AuthUser } from "../lib/auth-api";
@@ -20,13 +21,16 @@ function parseWorkspaceLocation(
   if (viewParam === "import") {
     return { view: "import", platform: resolvedPlatform };
   }
+  if (viewParam === "all") {
+    return { view: "all", platform: resolvedPlatform };
+  }
   const viewAsPlatform = platforms.find(
     (entry) => entry.id === viewParam,
   )?.id;
   if (viewAsPlatform) {
     return { view: viewAsPlatform, platform: viewAsPlatform };
   }
-  return { view: resolvedPlatform, platform: resolvedPlatform };
+  return { view: "all", platform: resolvedPlatform };
 }
 
 interface LibraryWorkspaceProps {
@@ -70,8 +74,9 @@ export function LibraryWorkspace({
       return;
     }
 
-    const nextPlatform = view === "import" ? effectivePlatform : view;
-    if (view !== "import") {
+    const nextPlatform =
+      view === "import" || view === "all" ? effectivePlatform : view;
+    if (view !== "import" && view !== "all") {
       setLastPlatform(view);
     }
 
@@ -109,7 +114,7 @@ export function LibraryWorkspace({
   };
 
   const activePlatform =
-    selectedView === "import"
+    selectedView === "import" || selectedView === "all"
       ? undefined
       : platforms.find((platform) => platform.id === selectedView);
   const ActiveLibrary = activePlatform?.Library;
@@ -130,6 +135,11 @@ export function LibraryWorkspace({
             key={effectivePlatform}
             initialPlatform={effectivePlatform}
             onOpenLibrary={handleSelectView}
+          />
+        ) : selectedView === "all" ? (
+          <AllSavesLibrary
+            onOpenImport={() => handleSelectView("import")}
+            onOpenPlatform={(platformId) => handleSelectView(platformId)}
           />
         ) : ActiveLibrary ? (
           <ActiveLibrary />

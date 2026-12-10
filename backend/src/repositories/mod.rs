@@ -1,4 +1,7 @@
 //! Data-access modules for persisted collections and saved items.
 
-/// PostgreSQL queries and transactional mutations for Instagram collections.
+/// PostgreSQL queries and transactional mutations for platform-scoped collections.
 pub mod collections;
+
+/// PostgreSQL queries for cross-platform library browsing and full-library search.
+pub mod saved_items;

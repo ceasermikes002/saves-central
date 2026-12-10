@@ -3,6 +3,7 @@
 pub(crate) mod account;
 pub(crate) mod collections;
 pub(crate) mod imports;
+pub(crate) mod items;
 pub(crate) mod x;
 
 use crate::{
@@ -98,6 +99,7 @@ pub(crate) fn build_app(
             "/collections/{id}/items/{item_id}",
             delete(collections::undo_collection_item),
         )
+        .route("/items", get(items::list_items))
         .route("/items/{item_id}/move", post(collections::reassign_item))
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(app_state);

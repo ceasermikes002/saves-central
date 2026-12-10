@@ -79,7 +79,7 @@ function formatCollectionOrigin(source: LibraryCollection["source"]): string {
     case "manual":
       return "Custom";
     case "virtual":
-      return "Unassigned";
+      return "Not in a collection";
     default:
       return "Export";
   }
@@ -294,11 +294,16 @@ export function PlatformOrganizeSettings({
     [collections, selectedCollectionId],
   );
 
+  // Require an explicit bulk destination pick instead of silently defaulting to the first
+  // collection, so a single click never moves posts to an unintended target.
   const effectiveTargetId = destinationCollections.some(
     (c) => c.id === targetCollectionId,
   )
     ? targetCollectionId
-    : (destinationCollections[0]?.id ?? "");
+    : "";
+  const effectiveTargetName =
+    destinationCollections.find((c) => c.id === effectiveTargetId)?.name ??
+    null;
 
   const countFormatter = new Intl.NumberFormat();
   const visibleItems = activePageData?.items ?? [];
@@ -365,7 +370,6 @@ export function PlatformOrganizeSettings({
       const created = await createManualCollection(platform, trimmed);
       await loadCollections({ silent: true, preferredId: created.id });
       setSelectedCollectionId(created.id);
-      setTargetCollectionId(created.id);
       setSourceFilter(null);
       setPage(1);
       setNewCollectionName("");
@@ -455,7 +459,13 @@ export function PlatformOrganizeSettings({
         destinationId,
         itemIds,
       );
-      setTargetCollectionId(destinationId);
+      setRowTargets((current) => {
+        const next = { ...current };
+        for (const movedId of itemIds) {
+          delete next[movedId];
+        }
+        return next;
+      });
       const updated = await loadCollections({
         silent: true,
         preferredId: OTHER_COLLECTION_ID,
@@ -550,6 +560,11 @@ export function PlatformOrganizeSettings({
         selectedCollectionId,
         toCollectionId,
       );
+      setRowTargets((current) => {
+        const next = { ...current };
+        delete next[itemId];
+        return next;
+      });
       const updated = await loadCollections({
         silent: true,
         preferredId: selectedCollectionId,
@@ -650,8 +665,8 @@ export function PlatformOrganizeSettings({
         <h2>No {platformLabel} saves to organize yet</h2>
         <p>
           {platform === "instagram"
-            ? "Import your Instagram JSON export first, then come back here to sort unassigned posts and manage custom collections."
-            : "Connect your X account and sync your bookmarks first, then come back here to sort unassigned bookmarks and manage custom collections."}
+            ? "Import your Instagram JSON export first, then come back here to sort posts in Other and manage custom collections."
+            : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
         </p>
         <div className="import-actions">
           <Link
@@ -793,7 +808,7 @@ export function PlatformOrganizeSettings({
                   <h2>{selectedCollection.name}</h2>
                   <p className="organize-posts-subtitle">
                     {isOther
-                      ? `Select ${itemPlural} below to sort them into your collections.`
+                      ? `Saved ${itemPlural} not in any collection. Pick a destination on any row or select several to sort them.`
                       : isManualCollection
                         ? `Custom collection · ${countFormatter.format(selectedCollection.itemCount)} ${selectedCollection.itemCount === 1 ? itemNoun : itemPlural}`
                         : `Imported collection · ${countFormatter.format(selectedCollection.itemCount)} ${selectedCollection.itemCount === 1 ? itemNoun : itemPlural}`}
@@ -1041,7 +1056,8 @@ export function PlatformOrganizeSettings({
                         collections={destinationCollections}
                         value={effectiveTargetId}
                         onChange={setTargetCollectionId}
-                        ariaLabel="Destination collection"
+                        ariaLabel="Destination collection for selected items"
+                        placeholder="Move selected to…"
                         disabled={mutating}
                       />
                       <Button
@@ -1061,9 +1077,11 @@ export function PlatformOrganizeSettings({
                       >
                         {mutating
                           ? "Moving…"
-                          : selectedItemIds.length > 0
-                            ? `Move selected (${selectedItemIds.length})`
-                            : "Move selected"}
+                          : selectedItemIds.length > 0 && effectiveTargetName
+                            ? `Move ${selectedItemIds.length} to ${effectiveTargetName}`
+                            : selectedItemIds.length > 0
+                              ? `Move selected (${selectedItemIds.length})`
+                              : "Move selected"}
                       </Button>
                       <Button
                         type="button"
@@ -1109,7 +1127,7 @@ export function PlatformOrganizeSettings({
               {debouncedQuery
                 ? `No ${itemPlural} match "${debouncedQuery}".`
                 : isOther
-                  ? `No unassigned ${itemPlural} left.`
+                  ? `No ${itemPlural} left in Other.`
                   : `No ${itemPlural} in this collection yet.`}
             </div>
           ) : (
@@ -1133,7 +1151,7 @@ export function PlatformOrganizeSettings({
                     (c) => c.id === rowTargets[item.id],
                   )
                     ? rowTargets[item.id]
-                    : (destinationCollections[0]?.id ?? "");
+                    : "";
 
                 return (
                   <li
@@ -1180,21 +1198,34 @@ export function PlatformOrganizeSettings({
 
                     <div className="organize-post-actions">
                       {isOther ? (
-                        effectiveTargetId ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={mutating}
-                            onClick={() =>
-                              void handleMoveUnassigned(
-                                [item.id],
-                                effectiveTargetId,
-                              )
-                            }
-                          >
-                            Move
-                          </Button>
+                        destinationCollections.length > 0 ? (
+                          <div className="organize-row-reassign">
+                            <CollectionSelect
+                              collections={destinationCollections}
+                              value={rowTarget}
+                              onChange={(nextId) =>
+                                setRowTargets((current) => ({
+                                  ...current,
+                                  [item.id]: nextId,
+                                }))
+                              }
+                              ariaLabel={`Choose collection for ${author}`}
+                              placeholder="Move to…"
+                              disabled={mutating}
+                              compact
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={mutating || !rowTarget}
+                              onClick={() =>
+                                void handleMoveUnassigned([item.id], rowTarget)
+                              }
+                            >
+                              Move
+                            </Button>
+                          </div>
                         ) : null
                       ) : isManualItem ? (
                         <>
@@ -1210,6 +1241,7 @@ export function PlatformOrganizeSettings({
                                   }))
                                 }
                                 ariaLabel={`Move ${author} to collection`}
+                                placeholder="Move to…"
                                 disabled={mutating}
                                 compact
                               />

@@ -21,7 +21,7 @@ Copy `.env.example` to `.env` and configure the environment variables below:
 | `X_REDIRECT_URI` | No | `{FRONTEND_URL}/api/v1/integrations/x/callback` | Registered OAuth callback URI |
 | `X_AUTO_SYNC_INTERVAL_DAYS` | No | `14` | Days between automated background X bookmark syncs |
 | `X_MANUAL_SYNC_COOLDOWN_HOURS` | No | `24` | Minimum hours between manual user-triggered X syncs |
-| `X_WORKER_POLL_SECONDS` | No | `900` | Background X sync worker scan interval in seconds |
+| `X_WORKER_POLL_SECONDS` | No | `21600` (6 hours) | Background X sync worker scan interval in seconds |
 | `MAX_IMPORT_BODY_BYTES` | No | `52428800` (50 MB) | Combined multipart upload body limit |
 | `RUST_LOG` | No | `backend=info,sqlx=warn` | Structured log filter (written to `stderr`) |
 

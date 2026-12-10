@@ -202,6 +202,7 @@ export default function LandingPage() {
         </section>
 
         <section
+          id="platforms"
           className="landing-section"
           aria-labelledby="principles-heading"
         >
@@ -305,16 +306,51 @@ export default function LandingPage() {
 
       <footer className="landing-footer">
         <div className="landing-container landing-footer-inner">
-          <span translate="no">Saves Central</span>
-          <span>A home for what you save.</span>
-          <a
-            href="https://storyset.com/online"
-            target="_blank"
-            rel="noreferrer"
-            className="text-[9px] text-foreground/15 transition-colors hover:text-foreground/40"
-          >
-            Online illustrations by Storyset
-          </a>
+          <div className="landing-footer-main">
+            <div className="landing-footer-brand">
+              <Link
+                href="/"
+                className="landing-footer-brand-link"
+                aria-label="Saves Central home"
+              >
+                <span className="brand-mark" aria-hidden="true">
+                  <Image
+                    src="/logo/saves-central-logo.png"
+                    alt=""
+                    width={64}
+                    height={64}
+                    className="brand-mark-image"
+                  />
+                </span>
+                <span translate="no">Saves Central</span>
+              </Link>
+              <p>A quiet, central home for everything you save.</p>
+            </div>
+
+            <nav className="landing-footer-nav" aria-label="Footer">
+              <div>
+                <span className="landing-footer-heading">Explore</span>
+                <Link href="/library">Library</Link>
+                <Link href="/library?view=import">Import &amp; sync</Link>
+              </div>
+              <div>
+                <span className="landing-footer-heading">Product</span>
+                <a href="#platforms">Platforms</a>
+                <a href="#main-content">Back to top</a>
+              </div>
+            </nav>
+          </div>
+
+          <div className="landing-footer-bottom">
+            <span>© Saves Central</span>
+            <a
+              href="https://storyset.com/online"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Illustrations by Storyset
+            </a>
+          </div>
         </div>
       </footer>
     </div>

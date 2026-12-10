@@ -176,7 +176,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                     "timestamp": 1700000400,
                     "label_values": [
                         {"label": "URL", "value": "https://www.instagram.com/reel/OTHER1/"},
-                        {"label": "Caption", "value": "Kyoto ramen guide"},
+                        {"label": "Caption", "value": "Kyoto Café ramen guide"},
                         {"title": "Hashtags", "dict": [{"dict": [{"label": "Name", "value": "japan"}]}]},
                         {"title": "Owner", "dict": [{"dict": [{"label": "Username", "value": "foodie"}]}]}
                     ]
@@ -366,6 +366,51 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             .expect("near-duplicate name must fail");
             assert_eq!(err.status, StatusCode::CONFLICT);
             assert_eq!(err.conflicting_collection.as_deref(), Some("Design"));
+            assert!(
+                err.message.contains("existing collection 'Design'"),
+                "conflict error must say 'collection', got: {}",
+                err.message
+            );
+
+            // 4b. Verify accent-insensitive search ("cafe" matches "Café" and vice versa).
+            let (_, Json(accent_search)) = get_collection_items(
+                State(state.clone()),
+                alice.clone(),
+                Path("other".to_owned()),
+                Query(CollectionItemsQuery {
+                    platform: None,
+                    page: Some(1),
+                    per_page: Some(20),
+                    cursor: None,
+                    source: None,
+                    q: Some("cafe".to_owned()),
+                }),
+            )
+            .await
+            .expect("accent-insensitive search for 'cafe'");
+            assert_eq!(accent_search.items.len(), 1);
+            assert_eq!(accent_search.items[0].external_id.as_deref(), Some("OTHER1"));
+
+            let (_, Json(accented_query_search)) = get_collection_items(
+                State(state.clone()),
+                alice.clone(),
+                Path("other".to_owned()),
+                Query(CollectionItemsQuery {
+                    platform: None,
+                    page: Some(1),
+                    per_page: Some(20),
+                    cursor: None,
+                    source: None,
+                    q: Some("kyotó café".to_owned()),
+                }),
+            )
+            .await
+            .expect("accent-insensitive search for 'kyotó café'");
+            assert_eq!(accented_query_search.items.len(), 1);
+            assert_eq!(
+                accented_query_search.items[0].external_id.as_deref(),
+                Some("OTHER1")
+            );
 
             // 5. Create, rename, and rename back a manual collection ("Travel").
             let (status, Json(created)) = create_collection(

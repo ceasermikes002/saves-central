@@ -8,7 +8,7 @@ import type { AuthUser } from "../lib/auth-api";
 import type { PlatformEntry, PlatformId } from "../platforms/platform-registry";
 import { PlatformIcon } from "./platforms/platform-icon";
 
-export type WorkspaceView = PlatformId | "import" | "settings";
+export type WorkspaceView = "all" | PlatformId | "import" | "settings";
 
 const subscribeToHydration = () => () => {};
 const getHydrationSnapshot = () => true;
@@ -106,6 +106,18 @@ export function LeftNavigation({
         inert={!libraryExpanded}
       >
         <nav className="platform-navigation" aria-label="Social platforms">
+          <button
+            type="button"
+            data-slot="platform-link"
+            onClick={() => onSelect("all")}
+            aria-pressed={selectedView === "all"}
+            aria-label="All saves"
+            title={sidebarCollapsed ? "All saves" : undefined}
+            className={`platform-link${selectedView === "all" ? " is-active" : ""}`}
+          >
+            <AllSavesIcon />
+            <span>All saves</span>
+          </button>
           {platforms.map((platform) => (
             <button
               key={platform.id}
@@ -220,6 +232,17 @@ function CaretIcon({ expanded }: { expanded: boolean }) {
       fill="none"
     >
       <path d="m6 8 4 4 4-4" />
+    </svg>
+  );
+}
+
+function AllSavesIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.75" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.75" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.75" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.75" />
     </svg>
   );
 }

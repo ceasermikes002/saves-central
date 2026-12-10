@@ -1,0 +1,310 @@
+import type { InstagramSavedPost } from "./platforms/instagram-api";
+import type {
+  XMediaAttachment,
+  XPublicMetrics,
+  XSavedPost,
+} from "./platforms/x-api";
+import {
+  ApiRequestError,
+  cacheRequest,
+  isRecord,
+  requestJson,
+} from "./saved-library-api";
+import type { CollectionSource, LibraryPlatform } from "./saved-library-types";
+
+export type PlatformFilter = "all" | LibraryPlatform;
+
+export interface AllSavesCollectionRef {
+  id: string;
+  name: string;
+  source: CollectionSource;
+}
+
+export interface AllSavesItem {
+  id: string;
+  platform: LibraryPlatform;
+  external_id: string | null;
+  url: string;
+  canonical_url: string;
+  caption: string | null;
+  title: string | null;
+  hashtags: string[];
+  owner_name: string | null;
+  owner_username: string | null;
+  owner_url: string | null;
+  saved_at: string | null;
+  collections: AllSavesCollectionRef[];
+  tweet_created_at: string | null;
+  author_avatar_url: string | null;
+  media: XMediaAttachment[];
+  metrics: XPublicMetrics | null;
+}
+
+export interface PlatformItemCounts {
+  total: number;
+  instagram: number;
+  x: number;
+  tiktok: number;
+}
+
+export interface AllSavesPage {
+  items: AllSavesItem[];
+  counts: PlatformItemCounts;
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+export interface ListAllSavesOptions {
+  platform?: PlatformFilter;
+  query?: string;
+  page?: number;
+  perPage?: number;
+  signal?: AbortSignal;
+}
+
+function requiredString(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new Error(`The library response is missing a valid ${field}.`);
+  }
+  return value;
+}
+
+function nullableString(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function nullableNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function parsePlatform(value: unknown): LibraryPlatform {
+  if (value === "instagram" || value === "x" || value === "tiktok") {
+    return value;
+  }
+  throw new Error("The library response contained an unsupported platform.");
+}
+
+function parseCollectionSource(value: unknown): CollectionSource {
+  if (value === "import" || value === "manual" || value === "virtual") {
+    return value;
+  }
+  return "import";
+}
+
+function parseCollectionRefs(value: unknown): AllSavesCollectionRef[] {
+  if (!Array.isArray(value)) return [];
+  const refs: AllSavesCollectionRef[] = [];
+  for (const entry of value) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.id !== "string" ||
+      typeof entry.name !== "string"
+    ) {
+      continue;
+    }
+    refs.push({
+      id: entry.id,
+      name: entry.name,
+      source: parseCollectionSource(entry.source),
+    });
+  }
+  return refs;
+}
+
+function parseMediaList(rawData: unknown): XMediaAttachment[] {
+  if (!isRecord(rawData) || !Array.isArray(rawData.media)) return [];
+  const items: XMediaAttachment[] = [];
+  for (const entry of rawData.media) {
+    if (!isRecord(entry) || typeof entry.media_key !== "string") continue;
+    items.push({
+      mediaKey: entry.media_key,
+      type: typeof entry.type === "string" ? entry.type : "photo",
+      url: nullableString(entry.url),
+      previewImageUrl: nullableString(entry.preview_image_url),
+      altText: nullableString(entry.alt_text),
+    });
+  }
+  return items;
+}
+
+function parseMetrics(rawData: unknown): XPublicMetrics | null {
+  if (!isRecord(rawData) || !isRecord(rawData.public_metrics)) return null;
+  const metrics = rawData.public_metrics;
+  return {
+    likeCount: nullableNumber(metrics.like_count),
+    retweetCount: nullableNumber(metrics.retweet_count),
+    replyCount: nullableNumber(metrics.reply_count),
+    bookmarkCount: nullableNumber(metrics.bookmark_count),
+  };
+}
+
+function parseItem(value: unknown): AllSavesItem {
+  if (!isRecord(value)) {
+    throw new Error("The library item response was invalid.");
+  }
+  const hashtags =
+    Array.isArray(value.hashtags) &&
+    value.hashtags.every((tag) => typeof tag === "string")
+      ? value.hashtags
+      : [];
+
+  const rawData = isRecord(value.raw_data) ? value.raw_data : null;
+  const authorObj = rawData && isRecord(rawData.author) ? rawData.author : null;
+  const url = requiredString(value.url, "post URL");
+
+  return {
+    id: requiredString(value.id, "item ID"),
+    platform: parsePlatform(value.platform),
+    external_id: nullableString(value.external_id),
+    url,
+    canonical_url: nullableString(value.canonical_url) ?? url,
+    caption: nullableString(value.caption),
+    title: nullableString(value.title),
+    hashtags,
+    owner_name: nullableString(value.owner_name),
+    owner_username: nullableString(value.owner_username),
+    owner_url: nullableString(value.owner_url),
+    saved_at: nullableString(value.saved_at),
+    collections: parseCollectionRefs(value.collections),
+    tweet_created_at: rawData ? nullableString(rawData.tweet_created_at) : null,
+    author_avatar_url: authorObj
+      ? nullableString(authorObj.profile_image_url)
+      : null,
+    media: parseMediaList(rawData),
+    metrics: parseMetrics(rawData),
+  };
+}
+
+function parseCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function parseAllSavesPage(value: unknown): AllSavesPage {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.items) ||
+    !isRecord(value.counts) ||
+    !isRecord(value.pagination)
+  ) {
+    throw new Error("The library items response was invalid.");
+  }
+
+  const {
+    page,
+    per_page: perPage,
+    total_items: totalItems,
+    total_pages: totalPages,
+    has_more: hasMore,
+  } = value.pagination;
+
+  if (
+    typeof page !== "number" ||
+    typeof totalPages !== "number" ||
+    !Number.isInteger(page) ||
+    !Number.isInteger(totalPages)
+  ) {
+    throw new Error("The library pagination metadata was invalid.");
+  }
+
+  const items = value.items.map(parseItem);
+  return {
+    items,
+    counts: {
+      total: parseCount(value.counts.total),
+      instagram: parseCount(value.counts.instagram),
+      x: parseCount(value.counts.x),
+      tiktok: parseCount(value.counts.tiktok),
+    },
+    page,
+    perPage:
+      typeof perPage === "number" && Number.isInteger(perPage) ? perPage : 24,
+    totalItems:
+      typeof totalItems === "number" && Number.isInteger(totalItems)
+        ? totalItems
+        : items.length,
+    totalPages,
+    hasMore: Boolean(hasMore),
+  };
+}
+
+/**
+ * Fetches a page of saved items across all platforms with optional full-library search
+ * and platform filtering. Uses the shared in-memory cache when no AbortSignal is supplied.
+ */
+export async function listAllSavedItems(
+  options: ListAllSavesOptions = {},
+): Promise<AllSavesPage> {
+  const platform = options.platform ?? "all";
+  const page = options.page ?? 1;
+  const perPage = options.perPage ?? 24;
+  const trimmedQuery = options.query?.trim() ?? "";
+
+  const params = new URLSearchParams({
+    page: String(page),
+    per_page: String(perPage),
+  });
+  if (platform !== "all") {
+    params.set("platform", platform);
+  }
+  if (trimmedQuery) {
+    params.set("q", trimmedQuery);
+  }
+
+  const path = `/api/v1/items?${params.toString()}`;
+  const load = async () => {
+    try {
+      return parseAllSavesPage(await requestJson(path, options.signal));
+    } catch (error) {
+      if (error instanceof ApiRequestError) {
+        throw new Error(`Could not load your saved library (${error.status}).`);
+      }
+      throw error;
+    }
+  };
+
+  const cacheKey = `all-saves:platform:${platform}:page:${page}:per-page:${perPage}:q:${trimmedQuery}`;
+  return options.signal ? load() : cacheRequest(cacheKey, load);
+}
+
+/** Adapts a cross-platform `AllSavesItem` into the shape expected by `<InstagramPost />`. */
+export function toInstagramPost(item: AllSavesItem): InstagramSavedPost {
+  return {
+    id: item.id,
+    url: item.url,
+    canonical_url: item.canonical_url,
+    caption: item.caption,
+    title: item.title,
+    hashtags: item.hashtags,
+    owner_name: item.owner_name,
+    owner_username: item.owner_username,
+    saved_at: item.saved_at,
+    membership_source: null,
+  };
+}
+
+/** Adapts a cross-platform `AllSavesItem` into the shape expected by `<XPost />`. */
+export function toXPost(item: AllSavesItem): XSavedPost {
+  return {
+    id: item.id,
+    external_id: item.external_id,
+    url: item.url,
+    canonical_url: item.canonical_url,
+    caption: item.caption,
+    title: item.title,
+    hashtags: item.hashtags,
+    owner_name: item.owner_name,
+    owner_username: item.owner_username,
+    owner_url: item.owner_url,
+    saved_at: item.saved_at,
+    membership_source: null,
+    tweet_created_at: item.tweet_created_at,
+    author_avatar_url: item.author_avatar_url,
+    media: item.media,
+    metrics: item.metrics,
+  };
+}

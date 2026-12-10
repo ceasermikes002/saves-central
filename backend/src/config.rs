@@ -28,8 +28,10 @@ pub const DEFAULT_X_AUTO_SYNC_INTERVAL_DAYS: i64 = 14;
 /// Default minimum cooldown between manual user-triggered X bookmark syncs (24 hours).
 pub const DEFAULT_X_MANUAL_SYNC_COOLDOWN_HOURS: i64 = 24;
 
-/// Default interval between background worker scans for due X syncs (15 minutes).
-pub const DEFAULT_X_WORKER_POLL_SECONDS: u64 = 900;
+/// Default interval between background worker scans for due X syncs (6 hours).
+/// Long enough that serverless Postgres (e.g. Neon scale-to-zero) stays suspended when idle,
+/// while still running well within the 14-day automatic sync window.
+pub const DEFAULT_X_WORKER_POLL_SECONDS: u64 = 21_600;
 
 /// X (Twitter) OAuth 2.0 PKCE and sync cadence configuration.
 #[derive(Clone)]
