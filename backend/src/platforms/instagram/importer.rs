@@ -1,6 +1,6 @@
 //! Transactional persistence for parsed Instagram exports.
 
-use super::model::{InstagramImport, SavedItem};
+use super::model::{Collection, InstagramImport, SavedItem};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -14,16 +14,16 @@ pub fn instagram_collections_lock_key(user_id: i64) -> String {
 }
 
 /// Number of `saved_items` rows upserted per PostgreSQL `UNNEST` batch.
-/// Keeps query payloads manageable even when raw JSONB export records are large.
-const ITEM_UPSERT_CHUNK_SIZE: usize = 500;
+/// Keeps per-statement payload size and WAL/TOAST pressure bounded on remote serverless Postgres.
+const ITEM_UPSERT_CHUNK_SIZE: usize = 200;
 
 /// Number of `saved_item_collections` memberships inserted per `UNNEST` batch.
 const MEMBERSHIP_UPSERT_CHUNK_SIZE: usize = 1_000;
 
 /// Upserts imported posts and collections, links memberships, and completes the batch.
 ///
-/// Uses chunked `UNNEST` batch statements so large exports (tens of thousands of posts / 200+ MB
-/// JSON files) complete in a handful of database round-trips rather than one query per row.
+/// Uses chunked `UNNEST` batch statements for items, collections, and memberships so imports
+/// complete in a constant handful of database round-trips regardless of collection count.
 /// Manual collection assignments (`source = 'manual'`) are preserved across re-imports.
 pub async fn persist(
     pool: &PgPool,
@@ -186,168 +186,313 @@ pub async fn persist(
         .await?;
     }
 
-    let mut seen_collection_ids = HashSet::with_capacity(import.collections.len());
+    // Load all existing Instagram collections in one round-trip so we can match exact and
+    // case-insensitive names in memory and batch all collection writes instead of N+1 queries.
+    let existing_collections: Vec<(Uuid, String, String)> = sqlx::query_as(
+        r#"
+        SELECT id, name, source
+        FROM collections
+        WHERE user_id = $1 AND platform = 'instagram'
+        ORDER BY (source = 'import') DESC, created_at ASC
+        "#,
+    )
+    .bind(user_id)
+    .fetch_all(&mut *transaction)
+    .await?;
+
+    let mut exact_existing: HashMap<String, Uuid> =
+        HashMap::with_capacity(existing_collections.len());
+    let mut lower_existing: HashMap<String, Uuid> =
+        HashMap::with_capacity(existing_collections.len());
+    for (id, name, _) in &existing_collections {
+        exact_existing.entry(name.clone()).or_insert(*id);
+        lower_existing.entry(name.to_lowercase()).or_insert(*id);
+    }
+
+    struct ResolvedCollection {
+        id: Uuid,
+        is_existing: bool,
+        collection: Collection,
+    }
+
+    // Resolve and deduplicate incoming collections so a single UNNEST statement never
+    // targets the same row twice even if an export contains duplicate collection entries.
+    let mut resolved_order: Vec<ResolvedCollection> =
+        Vec::with_capacity(import.collections.len());
+    let mut resolved_by_existing_id: HashMap<Uuid, usize> = HashMap::new();
+    let mut resolved_by_new_name: HashMap<String, usize> = HashMap::new();
+
     for collection in import.collections {
-        // Match exact name first, then case-insensitively so an existing manual collection
-        // (e.g. "travel") merges cleanly when Instagram exports "Travel".
-        let existing_id: Option<Uuid> = sqlx::query_scalar(
-            r#"
-            SELECT id
-            FROM collections
-            WHERE user_id = $1
-              AND platform = 'instagram'
-              AND (name = $2 OR lower(name) = lower($2))
-            ORDER BY (name = $2) DESC, (source = 'import') DESC, created_at ASC
-            LIMIT 1
-            "#,
-        )
-        .bind(user_id)
-        .bind(&collection.name)
-        .fetch_optional(&mut *transaction)
-        .await?;
+        let matched_id = exact_existing
+            .get(&collection.name)
+            .copied()
+            .or_else(|| lower_existing.get(&collection.name.to_lowercase()).copied());
 
-        let collection_id: Uuid = if let Some(existing_id) = existing_id {
-            sqlx::query_scalar(
-                r#"
-                UPDATE collections
-                SET name = $3,
-                    source = 'import',
-                    source_name = $4,
-                    type = COALESCE($5, type),
-                    privacy = COALESCE($6, privacy),
-                    updated_at_source = COALESCE($7, updated_at_source),
-                    raw_data = $8,
-                    updated_at = NOW()
-                WHERE id = $1 AND user_id = $2
-                RETURNING id
-                "#,
-            )
-            .bind(existing_id)
-            .bind(user_id)
-            .bind(collection.name)
-            .bind(collection.source_name)
-            .bind(collection.collection_type)
-            .bind(collection.privacy)
-            .bind(collection.updated_at_source)
-            .bind(collection.raw_data)
-            .fetch_one(&mut *transaction)
-            .await?
+        if let Some(existing_id) = matched_id {
+            if let Some(&idx) = resolved_by_existing_id.get(&existing_id) {
+                resolved_order[idx]
+                    .collection
+                    .item_keys
+                    .extend(collection.item_keys);
+            } else {
+                let idx = resolved_order.len();
+                resolved_by_existing_id.insert(existing_id, idx);
+                resolved_order.push(ResolvedCollection {
+                    id: existing_id,
+                    is_existing: true,
+                    collection,
+                });
+            }
+        } else if let Some(&idx) = resolved_by_new_name.get(&collection.name) {
+            resolved_order[idx]
+                .collection
+                .item_keys
+                .extend(collection.item_keys);
         } else {
-            sqlx::query_scalar(
-                r#"
-                INSERT INTO collections (
-                    id, user_id, platform, name, source, source_name, type, privacy, updated_at_source, raw_data
-                )
-                VALUES ($1, $2, 'instagram', $3, 'import', $4, $5, $6, $7, $8)
-                ON CONFLICT (user_id, platform, name) DO UPDATE SET
-                    source = 'import',
-                    source_name = EXCLUDED.source_name,
-                    type = COALESCE(EXCLUDED.type, collections.type),
-                    privacy = COALESCE(EXCLUDED.privacy, collections.privacy),
-                    updated_at_source = COALESCE(EXCLUDED.updated_at_source, collections.updated_at_source),
-                    raw_data = EXCLUDED.raw_data,
-                    updated_at = NOW()
-                RETURNING id
-                "#,
-            )
-            .bind(Uuid::new_v4())
-            .bind(user_id)
-            .bind(collection.name)
-            .bind(collection.source_name)
-            .bind(collection.collection_type)
-            .bind(collection.privacy)
-            .bind(collection.updated_at_source)
-            .bind(collection.raw_data)
-            .fetch_one(&mut *transaction)
-            .await?
-        };
-        seen_collection_ids.insert(collection_id);
-
-        // Deduplicate member item IDs before batch-inserting so ON CONFLICT DO UPDATE never
-        // touches the same (saved_item_id, collection_id) pair twice in one statement.
-        let mut seen_members = HashSet::with_capacity(collection.item_keys.len());
-        let member_ids: Vec<Uuid> = collection
-            .item_keys
-            .into_iter()
-            .filter_map(|identity_key| item_ids.get(&identity_key).copied())
-            .filter(|item_id| seen_members.insert(*item_id))
-            .collect();
-
-        for chunk in member_ids.chunks(MEMBERSHIP_UPSERT_CHUNK_SIZE) {
-            sqlx::query(
-                r#"
-                INSERT INTO saved_item_collections (saved_item_id, collection_id, source)
-                SELECT item_id, $1, 'import'
-                FROM UNNEST($2::uuid[]) AS item_id
-                ON CONFLICT (saved_item_id, collection_id) DO UPDATE
-                SET source = 'import'
-                "#,
-            )
-            .bind(collection_id)
-            .bind(chunk)
-            .execute(&mut *transaction)
-            .await?;
+            let idx = resolved_order.len();
+            resolved_by_new_name.insert(collection.name.clone(), idx);
+            resolved_order.push(ResolvedCollection {
+                id: Uuid::new_v4(),
+                is_existing: false,
+                collection,
+            });
         }
     }
 
+    let mut update_ids = Vec::new();
+    let mut update_names = Vec::new();
+    let mut update_source_names = Vec::new();
+    let mut update_types: Vec<Option<String>> = Vec::new();
+    let mut update_privacies: Vec<Option<String>> = Vec::new();
+    let mut update_updated_ats: Vec<Option<DateTime<Utc>>> = Vec::new();
+    let mut update_raw_datas: Vec<Value> = Vec::new();
+
+    let mut insert_ids = Vec::new();
+    let mut insert_names = Vec::new();
+    let mut insert_source_names = Vec::new();
+    let mut insert_types: Vec<Option<String>> = Vec::new();
+    let mut insert_privacies: Vec<Option<String>> = Vec::new();
+    let mut insert_updated_ats: Vec<Option<DateTime<Utc>>> = Vec::new();
+    let mut insert_raw_datas: Vec<Value> = Vec::new();
+
+    for entry in &resolved_order {
+        if entry.is_existing {
+            update_ids.push(entry.id);
+            update_names.push(entry.collection.name.clone());
+            update_source_names.push(entry.collection.source_name.clone());
+            update_types.push(entry.collection.collection_type.clone());
+            update_privacies.push(entry.collection.privacy.clone());
+            update_updated_ats.push(entry.collection.updated_at_source);
+            update_raw_datas.push(entry.collection.raw_data.clone());
+        } else {
+            insert_ids.push(entry.id);
+            insert_names.push(entry.collection.name.clone());
+            insert_source_names.push(entry.collection.source_name.clone());
+            insert_types.push(entry.collection.collection_type.clone());
+            insert_privacies.push(entry.collection.privacy.clone());
+            insert_updated_ats.push(entry.collection.updated_at_source);
+            insert_raw_datas.push(entry.collection.raw_data.clone());
+        }
+    }
+
+    if !update_ids.is_empty() {
+        sqlx::query(
+            r#"
+            UPDATE collections AS c
+            SET name = u.name,
+                source = 'import',
+                source_name = u.source_name,
+                type = COALESCE(u.collection_type, c.type),
+                privacy = COALESCE(u.privacy, c.privacy),
+                updated_at_source = COALESCE(u.updated_at_source, c.updated_at_source),
+                raw_data = u.raw_data,
+                updated_at = NOW()
+            FROM UNNEST(
+                $2::uuid[],
+                $3::text[],
+                $4::text[],
+                $5::text[],
+                $6::text[],
+                $7::timestamptz[],
+                $8::jsonb[]
+            ) AS u(
+                id, name, source_name, collection_type, privacy, updated_at_source, raw_data
+            )
+            WHERE c.id = u.id AND c.user_id = $1
+            "#,
+        )
+        .bind(user_id)
+        .bind(&update_ids)
+        .bind(&update_names)
+        .bind(&update_source_names)
+        .bind(&update_types)
+        .bind(&update_privacies)
+        .bind(&update_updated_ats)
+        .bind(&update_raw_datas)
+        .execute(&mut *transaction)
+        .await?;
+    }
+
+    let mut inserted_id_by_name: HashMap<String, Uuid> = HashMap::with_capacity(insert_ids.len());
+    if !insert_ids.is_empty() {
+        let inserted: Vec<(String, Uuid)> = sqlx::query_as(
+            r#"
+            INSERT INTO collections (
+                id, user_id, platform, name, source, source_name, type, privacy, updated_at_source, raw_data
+            )
+            SELECT
+                u.id,
+                $1,
+                'instagram',
+                u.name,
+                'import',
+                u.source_name,
+                u.collection_type,
+                u.privacy,
+                u.updated_at_source,
+                u.raw_data
+            FROM UNNEST(
+                $2::uuid[],
+                $3::text[],
+                $4::text[],
+                $5::text[],
+                $6::text[],
+                $7::timestamptz[],
+                $8::jsonb[]
+            ) AS u(
+                id, name, source_name, collection_type, privacy, updated_at_source, raw_data
+            )
+            ON CONFLICT (user_id, platform, name) DO UPDATE SET
+                source = 'import',
+                source_name = EXCLUDED.source_name,
+                type = COALESCE(EXCLUDED.type, collections.type),
+                privacy = COALESCE(EXCLUDED.privacy, collections.privacy),
+                updated_at_source = COALESCE(EXCLUDED.updated_at_source, collections.updated_at_source),
+                raw_data = EXCLUDED.raw_data,
+                updated_at = NOW()
+            RETURNING name, id
+            "#,
+        )
+        .bind(user_id)
+        .bind(&insert_ids)
+        .bind(&insert_names)
+        .bind(&insert_source_names)
+        .bind(&insert_types)
+        .bind(&insert_privacies)
+        .bind(&insert_updated_ats)
+        .bind(&insert_raw_datas)
+        .fetch_all(&mut *transaction)
+        .await?;
+
+        for (name, id) in inserted {
+            inserted_id_by_name.insert(name, id);
+        }
+    }
+
+    // Batch-insert all (saved_item_id, collection_id) pairs across every collection at once.
+    let mut seen_collection_ids = HashSet::with_capacity(resolved_order.len());
+    let mut seen_memberships: HashSet<(Uuid, Uuid)> = HashSet::new();
+    let mut membership_item_ids: Vec<Uuid> = Vec::new();
+    let mut membership_collection_ids: Vec<Uuid> = Vec::new();
+
+    for entry in resolved_order {
+        let collection_id = if entry.is_existing {
+            entry.id
+        } else {
+            inserted_id_by_name
+                .get(&entry.collection.name)
+                .copied()
+                .unwrap_or(entry.id)
+        };
+        seen_collection_ids.insert(collection_id);
+
+        for identity_key in entry.collection.item_keys {
+            if let Some(&item_id) = item_ids.get(&identity_key)
+                && seen_memberships.insert((item_id, collection_id))
+            {
+                membership_item_ids.push(item_id);
+                membership_collection_ids.push(collection_id);
+            }
+        }
+    }
+
+    for start in (0..membership_item_ids.len()).step_by(MEMBERSHIP_UPSERT_CHUNK_SIZE) {
+        let end = (start + MEMBERSHIP_UPSERT_CHUNK_SIZE).min(membership_item_ids.len());
+        sqlx::query(
+            r#"
+            INSERT INTO saved_item_collections (saved_item_id, collection_id, source)
+            SELECT u.item_id, u.collection_id, 'import'
+            FROM UNNEST($1::uuid[], $2::uuid[]) AS u(item_id, collection_id)
+            ON CONFLICT (saved_item_id, collection_id) DO UPDATE
+            SET source = 'import'
+            "#,
+        )
+        .bind(&membership_item_ids[start..end])
+        .bind(&membership_collection_ids[start..end])
+        .execute(&mut *transaction)
+        .await?;
+    }
+
     // Reconcile previously imported collections that were deleted or renamed on Instagram.
-    let seen_ids: Vec<Uuid> = seen_collection_ids.into_iter().collect();
-    sqlx::query(
-        r#"
-        DELETE FROM saved_item_collections sic
-        USING collections c
-        WHERE sic.collection_id = c.id
-          AND c.user_id = $1
-          AND c.platform = 'instagram'
-          AND c.source = 'import'
-          AND NOT (c.id = ANY($2))
-          AND sic.source = 'import'
-        "#,
-    )
-    .bind(user_id)
-    .bind(&seen_ids)
-    .execute(&mut *transaction)
-    .await?;
+    // Skip all three reconciliation queries when no previously imported collections became stale.
+    let stale_import_ids: Vec<Uuid> = existing_collections
+        .into_iter()
+        .filter(|(id, _, source)| source == "import" && !seen_collection_ids.contains(id))
+        .map(|(id, _, _)| id)
+        .collect();
 
-    let pruned_collections = sqlx::query(
-        r#"
-        DELETE FROM collections c
-        WHERE c.user_id = $1
-          AND c.platform = 'instagram'
-          AND c.source = 'import'
-          AND NOT (c.id = ANY($2))
-          AND NOT EXISTS (
-              SELECT 1
-              FROM saved_item_collections sic
-              WHERE sic.collection_id = c.id
-                AND sic.source = 'manual'
-          )
-        "#,
-    )
-    .bind(user_id)
-    .bind(&seen_ids)
-    .execute(&mut *transaction)
-    .await?
-    .rows_affected();
+    let (pruned_collections, demoted_collections) = if stale_import_ids.is_empty() {
+        (0, 0)
+    } else {
+        sqlx::query(
+            r#"
+            DELETE FROM saved_item_collections
+            WHERE collection_id = ANY($1)
+              AND source = 'import'
+            "#,
+        )
+        .bind(&stale_import_ids)
+        .execute(&mut *transaction)
+        .await?;
 
-    // If a removed/renamed Instagram collection still holds manually-moved items, demote it
-    // to 'manual' so those items stay organized and the collection becomes manageable in-app.
-    let demoted_collections = sqlx::query(
-        r#"
-        UPDATE collections c
-        SET source = 'manual',
-            updated_at = NOW()
-        WHERE c.user_id = $1
-          AND c.platform = 'instagram'
-          AND c.source = 'import'
-          AND NOT (c.id = ANY($2))
-        "#,
-    )
-    .bind(user_id)
-    .bind(&seen_ids)
-    .execute(&mut *transaction)
-    .await?
-    .rows_affected();
+        let pruned = sqlx::query(
+            r#"
+            DELETE FROM collections c
+            WHERE c.user_id = $1
+              AND c.id = ANY($2)
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM saved_item_collections sic
+                  WHERE sic.collection_id = c.id
+                    AND sic.source = 'manual'
+              )
+            "#,
+        )
+        .bind(user_id)
+        .bind(&stale_import_ids)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+
+        // If a removed/renamed Instagram collection still holds manually-moved items, demote it
+        // to 'manual' so those items stay organized and the collection becomes manageable in-app.
+        let demoted = sqlx::query(
+            r#"
+            UPDATE collections c
+            SET source = 'manual',
+                updated_at = NOW()
+            WHERE c.user_id = $1
+              AND c.id = ANY($2)
+            "#,
+        )
+        .bind(user_id)
+        .bind(&stale_import_ids)
+        .execute(&mut *transaction)
+        .await?
+        .rows_affected();
+
+        (pruned, demoted)
+    };
 
     let discrepancy_count = discrepancies.as_array().map_or(0, Vec::len);
     sqlx::query(

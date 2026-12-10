@@ -1,0 +1,12 @@
+# Keep local build artifacts, secrets, and deploy metadata out of the Docker build context.
+target/
+.git/
+.env
+.env.*
+!.env.example
+fly.toml
+Dockerfile
+.dockerignore
+README.md
+.DS_Store
+*.log

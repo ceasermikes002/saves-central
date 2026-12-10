@@ -16,7 +16,7 @@ Saves Central is a private personal library for collecting, organizing, and brow
 
 | Path | Purpose |
 | --- | --- |
-| [`backend/`](./backend/) | Rust/Axum API, PostgreSQL migrations, `rs-auth` + Resend emails, Instagram importer, and X OAuth bookmark sync |
+| [`backend/`](./backend/) | Rust/Axum API (`routes/`, `error.rs`, `platforms/`, `repositories/`), PostgreSQL migrations, `rs-auth` + Resend emails, Docker/Fly config, and X OAuth bookmark sync |
 | [`frontend/`](./frontend/) | Next.js App Router UI, same-origin API proxies, auth/recovery pages, library, and settings workspace |
 | [`docs/frontend-integration.md`](./docs/frontend-integration.md) | Backend API shape and frontend integration notes |
 | [`docs/postman.md`](./docs/postman.md) | Postman walkthrough for auth, account, Instagram imports, X sync, and collection APIs |
@@ -37,6 +37,8 @@ The backend and Next.js development server both default to port `3000`, so run t
 
    ```dotenv
    DATABASE_URL=postgres://USER:PASSWORD@localhost/DATABASE
+   # Optional direct (non-pooler) URL for startup migrations on Neon; auto-derived from `-pooler` URLs when omitted
+   # DATABASE_URL_UNPOOLED=
    PORT=8080
    AUTH_SECRET=replace-with-a-random-secret-at-least-32-bytes-long
    AUTH_COOKIE_SECURE=false
@@ -80,6 +82,10 @@ The backend and Next.js development server both default to port `3000`, so run t
 The frontend routes all browser API calls through same-origin Next.js route handlers (`frontend/app/api/v1/**`), which proxy to `BACKEND_URL` while forwarding session cookies cleanly without exposing the backend URL or requiring browser CORS.
 
 ## API overview
+
+### Health
+
+- `GET /health` — lightweight liveness probe returning `{ "status": "ok" }` without waking serverless PostgreSQL databases.
 
 ### Authentication & recovery (`/api/v1/auth`)
 

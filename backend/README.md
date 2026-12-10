@@ -8,11 +8,12 @@ Copy `.env.example` to `.env` and configure the environment variables below:
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `DATABASE_URL` | Yes | — | PostgreSQL connection URL |
+| `DATABASE_URL` | Yes | — | PostgreSQL connection URL (Neon `-pooler` endpoints are detected automatically) |
+| `DATABASE_URL_UNPOOLED` | No | Derived from `DATABASE_URL` on Neon `-pooler` hosts | Direct (non-pooled) PostgreSQL URL used for startup migrations |
 | `AUTH_SECRET` | Yes | — | Random secret (>= 32 bytes) for cookie signing and X OAuth token encryption (AES-256-GCM) |
 | `PORT` | No | `3000` | HTTP listen port (use `8080` alongside Next.js dev on `3000`) |
 | `AUTH_COOKIE_SECURE` | No | `true` | Set to `false` only for local HTTP development |
-| `FRONTEND_URL` | No | `http://localhost:3000` | Frontend origin used for email links and post-OAuth redirects |
+| `FRONTEND_URL` | In prod (`AUTH_COOKIE_SECURE=true`) | `http://localhost:3000` (local dev only) | Public frontend HTTPS origin used for verification/reset email links and post-OAuth redirects |
 | `RESEND_API_KEY` | No | — | Resend API key for verification & password-reset emails (falls back to dev log sender when unset) |
 | `RESEND_FROM_EMAIL` | No | `Saves Central <onboarding@resend.dev>` | Verified sender address used with Resend |
 | `AUTH_REQUIRE_EMAIL_VERIFICATION` | No | `true` if `RESEND_API_KEY` is set, else `false` | Require email verification before login and disable auto-sign-in on signup |
@@ -32,9 +33,27 @@ Migrations in `migrations/` (`0001`–`0004`) are applied automatically on start
 cargo run
 ```
 
-The public landing page is served at `/`. API endpoints are grouped under `/api/v1`.
+## Code structure
+
+| Path | Responsibility |
+| --- | --- |
+| `src/main.rs` | Bootstrap: config loading, Postgres pool & migrations, X background sync worker, and server startup |
+| `src/error.rs` | Shared `ApiError` type, conversions from domain/repository errors, and JSON HTTP responses |
+| `src/routes/` | Axum router assembly (`mod.rs`), `/health`, and handlers split by area (`account.rs`, `collections.rs`, `imports.rs`, `x.rs`) |
+| `src/auth.rs`, `src/account.rs`, `src/email.rs` | `rs-auth` setup, Resend/log email delivery, account profile & deletion logic |
+| `src/config.rs`, `src/db.rs`, `src/logging.rs` | Environment validation, pooled/direct PostgreSQL helpers, and structured logging |
+| `src/platforms/`, `src/repositories/`, `src/domain/` | Platform parsers/importers (`instagram`, `x`, `tiktok` placeholder) and SQL repositories |
+| `src/postgres_integration_tests/` | Isolated-schema live PostgreSQL integration tests (`collections`, `auth_email`, `account`) |
+
+## Deployment
+
+`Dockerfile` (multi-stage `cargo-chef` build) and `fly.toml` configure Fly.io deployment on port `8080` with `GET /health` liveness checks and auto-stop/auto-start machines. Startup migrations automatically bypass Neon `-pooler` endpoints via `DATABASE_URL_UNPOOLED` (or auto-derived direct hostnames).
 
 ## API reference
+
+### Health
+
+- `GET /health` — lightweight liveness probe returning `{ "status": "ok" }` without querying PostgreSQL (so serverless databases can scale to zero).
 
 ### Authentication & recovery (`/api/v1/auth`)
 
@@ -62,7 +81,7 @@ The public landing page is served at `/`. API endpoints are grouped under `/api/
 
 - `GET /api/v1/integrations/x/status` — return whether X OAuth is configured, connection state, X handle, last sync status, next auto-sync time, and manual cooldown availability.
 - `POST /api/v1/integrations/x/connect` — generate a PKCE state/verifier pair and return `{ "authorize_url" }`.
-- `GET /api/v1/integrations/x/callback` — exchange the OAuth code for encrypted tokens, trigger initial bookmark sync, and redirect back to `{FRONTEND_URL}/library?view=import&platform=x&x_connected=1` (or `x_error=...`).
+- `GET /api/v1/integrations/x/callback` — exchange the OAuth code for encrypted tokens, trigger initial bookmark sync, and redirect back to `{FRONTEND_URL}/library?view=x&x_connected=1` (or `{FRONTEND_URL}/library?view=import&platform=x&x_error=...` on error).
 - `POST /api/v1/integrations/x/sync` — trigger a manual sync (`429` during the 24 h cooldown; `401` if tokens require re-authorization).
 - `DELETE /api/v1/integrations/x/disconnect` — revoke/clear stored X tokens while preserving already-imported bookmarks.
 

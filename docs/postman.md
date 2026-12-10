@@ -18,7 +18,9 @@ recommended alongside Next.js on `3000`). The examples below assume
 local HTTP testing.
 
 Confirm startup logs include `Connected to PostgreSQL database` and
-`Saves Central backend listening` before sending requests.
+`Saves Central backend listening` before sending requests. You can also send
+**GET** `http://localhost:8080/health` (no cookie required) to verify the server
+is up without querying PostgreSQL.
 
 ## 2. Authenticate & recover accounts
 

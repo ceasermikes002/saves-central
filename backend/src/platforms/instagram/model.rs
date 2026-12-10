@@ -242,6 +242,24 @@ fn saved_item(record: &Value, extra_records: Vec<Value>) -> Result<SavedItem, St
     })
 }
 
+/// Strips the duplicated `"Media"` post array from a collection's raw export record so
+/// `collections.raw_data` stores only collection-level metadata instead of multi-megabyte post copies.
+fn strip_collection_media(record: &Value) -> Value {
+    let Some(obj) = record.as_object() else {
+        return record.clone();
+    };
+    let mut trimmed = obj.clone();
+    if let Some(labels) = trimmed.get("label_values").and_then(Value::as_array) {
+        let filtered: Vec<Value> = labels
+            .iter()
+            .filter(|entry| entry.get("title").and_then(Value::as_str) != Some("Media"))
+            .cloned()
+            .collect();
+        trimmed.insert("label_values".to_owned(), Value::Array(filtered));
+    }
+    Value::Object(trimmed)
+}
+
 /// Parses the master saved-post and collection JSON values into import models.
 pub fn parse(posts: Value, collections: Value) -> Result<InstagramImport, String> {
     let posts = posts
@@ -307,7 +325,7 @@ pub fn parse(posts: Value, collections: Value) -> Result<InstagramImport, String
             collection_type: value_string(labels, "Type"),
             privacy: value_string(labels, "Privacy"),
             updated_at_source: labeled_timestamp(labels, "Update time"),
-            raw_data: record.clone(),
+            raw_data: strip_collection_media(record),
             item_keys,
         });
     }
@@ -414,6 +432,20 @@ mod tests {
         assert_eq!(
             parsed.items[0].raw_data["collection_records"][0]["dict"][1]["value"],
             "From collection"
+        );
+        // Collection raw_data should retain collection metadata without duplicating the Media post array.
+        let collection_labels = parsed.collections[0].raw_data["label_values"]
+            .as_array()
+            .unwrap();
+        assert!(
+            collection_labels
+                .iter()
+                .all(|entry| entry.get("title").and_then(Value::as_str) != Some("Media"))
+        );
+        assert!(
+            collection_labels
+                .iter()
+                .any(|entry| entry.get("label").and_then(Value::as_str) == Some("Name"))
         );
     }
 

@@ -1,6 +1,7 @@
 //! Runtime configuration loaded from environment variables.
 
 use std::fmt;
+use url::Url;
 
 /// Default maximum combined multipart body size accepted for platform export uploads (50 MB).
 /// Covers tens of thousands of JSON-only saved posts and can be overridden with `MAX_IMPORT_BODY_BYTES`.
@@ -63,6 +64,7 @@ impl fmt::Debug for ResendConfig {
 #[derive(Clone)]
 pub struct AppConfig {
     pub database_url: String,
+    pub database_url_unpooled: Option<String>,
     pub port: u16,
     pub max_import_body_bytes: usize,
     pub auth_secret: String,
@@ -97,6 +99,7 @@ impl AppConfig {
     /// Loads and validates runtime configuration from process environment variables.
     pub fn from_env() -> Result<Self, ConfigError> {
         let database_url = required_non_empty("DATABASE_URL")?;
+        let database_url_unpooled = optional_non_empty("DATABASE_URL_UNPOOLED");
 
         let port = match std::env::var("PORT") {
             Ok(raw) => raw.parse::<u16>().map_err(|error| ConfigError::InvalidEnv {
@@ -130,10 +133,8 @@ impl AppConfig {
             Err(_) => true,
         };
 
-        let frontend_url = optional_non_empty("FRONTEND_URL")
-            .unwrap_or_else(|| DEFAULT_FRONTEND_URL.to_owned())
-            .trim_end_matches('/')
-            .to_owned();
+        let frontend_url =
+            resolve_frontend_url(optional_non_empty("FRONTEND_URL"), auth_cookie_secure)?;
 
         let resend = load_resend_config();
 
@@ -152,6 +153,7 @@ impl AppConfig {
 
         Ok(Self {
             database_url,
+            database_url_unpooled,
             port,
             max_import_body_bytes,
             auth_secret,
@@ -286,10 +288,97 @@ fn optional_positive_u64(key: &'static str) -> Result<Option<u64>, ConfigError> 
     }
 }
 
+fn resolve_frontend_url(
+    raw: Option<String>,
+    require_https_origin: bool,
+) -> Result<String, ConfigError> {
+    let value = match raw {
+        Some(configured) => configured,
+        None if require_https_origin => return Err(ConfigError::MissingEnv("FRONTEND_URL")),
+        None => DEFAULT_FRONTEND_URL.to_owned(),
+    };
+
+    let parsed = Url::parse(&value).map_err(|error| ConfigError::InvalidEnv {
+        key: "FRONTEND_URL",
+        detail: format!("invalid URL: {error}"),
+    })?;
+
+    match parsed.scheme() {
+        "https" => {}
+        "http" if !require_https_origin => {}
+        "http" => {
+            return Err(ConfigError::InvalidEnv {
+                key: "FRONTEND_URL",
+                detail: "must use https:// when AUTH_COOKIE_SECURE=true".to_owned(),
+            });
+        }
+        scheme => {
+            return Err(ConfigError::InvalidEnv {
+                key: "FRONTEND_URL",
+                detail: format!("unsupported scheme '{scheme}'; expected http or https"),
+            });
+        }
+    }
+
+    let Some(host) = parsed.host_str() else {
+        return Err(ConfigError::InvalidEnv {
+            key: "FRONTEND_URL",
+            detail: "must include a hostname".to_owned(),
+        });
+    };
+
+    if require_https_origin && is_loopback_host(host) {
+        return Err(ConfigError::InvalidEnv {
+            key: "FRONTEND_URL",
+            detail: "must not point to localhost when AUTH_COOKIE_SECURE=true".to_owned(),
+        });
+    }
+
+    Ok(value.trim_end_matches('/').to_owned())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let normalized = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    normalized == "localhost"
+        || normalized.ends_with(".localhost")
+        || normalized == "127.0.0.1"
+        || normalized == "::1"
+}
+
 fn parse_bool(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" => Some(true),
         "false" | "0" | "no" => Some(false),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_frontend_url_only_for_local_http_dev() {
+        let local = resolve_frontend_url(None, false).expect("local default allowed");
+        assert_eq!(local, DEFAULT_FRONTEND_URL);
+
+        let prod_err = resolve_frontend_url(None, true).expect_err("prod must require FRONTEND_URL");
+        assert!(matches!(prod_err, ConfigError::MissingEnv("FRONTEND_URL")));
+    }
+
+    #[test]
+    fn rejects_localhost_and_plain_http_in_production_mode() {
+        assert!(resolve_frontend_url(Some("http://localhost:3000".to_owned()), true).is_err());
+        assert!(resolve_frontend_url(Some("https://localhost:3000".to_owned()), true).is_err());
+        assert!(resolve_frontend_url(Some("http://saves.example.com".to_owned()), true).is_err());
+        assert!(resolve_frontend_url(Some("https://127.0.0.1:3000".to_owned()), true).is_err());
+    }
+
+    #[test]
+    fn normalizes_trailing_slash_for_valid_https_frontend_url() {
+        let resolved =
+            resolve_frontend_url(Some("https://saves-central.vercel.app/".to_owned()), true)
+                .expect("valid https frontend URL");
+        assert_eq!(resolved, "https://saves-central.vercel.app");
     }
 }

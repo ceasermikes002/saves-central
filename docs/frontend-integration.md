@@ -1,8 +1,11 @@
 # Frontend integration guide
 
-This guide covers connecting the Next.js frontend to the backend's Instagram
-collections API, rendering saved Reels with Instagram's embed script, and
-displaying the associated post metadata.
+This guide covers connecting the Next.js frontend to the backend's
+multi-platform collections API (`?platform=instagram|x`, defaulting to
+`instagram`), rendering saved Reels with Instagram's embed script, and
+displaying the associated post metadata. All library endpoints require an
+authenticated `rs_auth_session` cookie (forwarded automatically by the
+frontend's same-origin proxy handlers under `frontend/app/api/v1/**`).
 
 ## Local development
 
@@ -29,10 +32,10 @@ origins that need access.
 ### List collections
 
 ```http
-GET /api/v1/collections
+GET /api/v1/collections?platform=instagram
 ```
 
-The response is an array of collection summaries:
+Pass `?platform=instagram` (default) or `?platform=x`. The response is an array of collection summaries:
 
 ```json
 [
