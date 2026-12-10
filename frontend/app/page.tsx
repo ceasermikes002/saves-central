@@ -112,7 +112,7 @@ export default function LandingPage() {
               href="/library?view=import"
               data-slot="button"
               data-variant="ghost"
-              className="landing-nav-link"
+              className="landing-nav-link landing-nav-import"
             >
               Import
             </Link>

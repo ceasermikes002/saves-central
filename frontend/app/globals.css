@@ -2291,12 +2291,14 @@ main:focus-visible {
 
 .landing-brand {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 10px;
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.025em;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .landing-brand .brand-mark {
@@ -2309,6 +2311,7 @@ main:focus-visible {
 
 .landing-nav-actions {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
@@ -2316,6 +2319,7 @@ main:focus-visible {
 .landing-nav-link {
   display: inline-flex;
   height: 34px;
+  flex-shrink: 0;
   align-items: center;
   padding: 0 12px;
   border: 0;
@@ -2325,6 +2329,7 @@ main:focus-visible {
   font-size: 13px;
   font-weight: 500;
   text-decoration: none;
+  white-space: nowrap;
   transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
 }
 
@@ -2341,6 +2346,7 @@ main:focus-visible {
 .landing-btn-secondary {
   display: inline-flex;
   height: 40px;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   padding: 0 18px;
@@ -2349,6 +2355,7 @@ main:focus-visible {
   font-weight: 600;
   letter-spacing: -0.01em;
   text-decoration: none;
+  white-space: nowrap;
   transition:
     background-color 150ms ease,
     color 150ms ease,
@@ -2890,12 +2897,53 @@ main:focus-visible {
 }
 
 @media (max-width: 640px) {
+  .landing-nav {
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .landing-nav-inner {
+    min-height: 56px;
+    gap: 10px;
+  }
+
+  .landing-brand {
+    gap: 8px;
+    font-size: 13.5px;
+  }
+
+  .landing-brand .brand-mark {
+    width: 26px;
+    height: 26px;
+    flex-basis: 26px;
+    border-radius: 7px;
+  }
+
   .landing-brand .brand-name {
     display: inline;
   }
 
+  .landing-nav-actions {
+    gap: 6px;
+  }
+
+  .landing-nav-import {
+    display: none;
+  }
+
+  .landing-nav-link {
+    height: 32px;
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+
+  .landing-btn-sm {
+    height: 32px;
+    padding: 0 11px;
+    font-size: 12.5px;
+  }
+
   .landing-container {
-    padding: 0 18px;
+    padding: 0 16px;
   }
 
   .landing-hero-image {
@@ -2930,6 +2978,28 @@ main:focus-visible {
 
   .landing-footer-bottom {
     min-height: 56px;
+  }
+}
+
+@media (max-width: 390px) {
+  .landing-container {
+    padding: 0 14px;
+  }
+
+  .landing-nav-actions .sound-toggle {
+    display: none;
+  }
+
+  .landing-nav-actions {
+    gap: 4px;
+  }
+
+  .landing-nav-link {
+    padding: 0 7px;
+  }
+
+  .landing-btn-sm {
+    padding: 0 10px;
   }
 }
 
