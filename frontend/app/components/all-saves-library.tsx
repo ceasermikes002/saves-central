@@ -770,6 +770,43 @@ export function AllSavesLibrary({
                 <StepChevronIcon direction="next" />
               </button>
             </div>
+
+            <div className="all-saves-modal-mobile-nav">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={previewIndex <= 0}
+                onClick={() =>
+                  setPreviewIndex((idx) =>
+                    idx !== null && idx > 0 ? idx - 1 : idx,
+                  )
+                }
+                className="all-saves-modal-mobile-btn"
+              >
+                Previous
+              </Button>
+              <span className="all-saves-modal-mobile-count">
+                {countFormatter.format(previewIndex + 1)} /{" "}
+                {countFormatter.format(activeItems.length)}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={previewIndex >= activeItems.length - 1}
+                onClick={() =>
+                  setPreviewIndex((idx) =>
+                    idx !== null && idx < activeItems.length - 1
+                      ? idx + 1
+                      : idx,
+                  )
+                }
+                className="all-saves-modal-mobile-btn"
+              >
+                Next
+              </Button>
+            </div>
           </div>
         </div>
       ) : null}
