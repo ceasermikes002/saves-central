@@ -12,6 +12,7 @@ import {
   updateAccountProfile,
   type AccountOverview,
 } from "../lib/account-api";
+import { PasswordInput } from "./password-input";
 import { useSettingsUser } from "./settings-shell";
 
 const MAX_DISPLAY_NAME_LENGTH = 80;
@@ -360,9 +361,8 @@ export function ProfileSettingsView() {
                   >
                     Current password
                   </label>
-                  <input
+                  <PasswordInput
                     id="delete-account-password"
-                    type="password"
                     autoComplete="current-password"
                     value={deletePassword}
                     onChange={(event) => {
@@ -371,6 +371,7 @@ export function ProfileSettingsView() {
                     }}
                     placeholder="Enter your password"
                     disabled={deleting}
+                    toggleTargetLabel="current password"
                     className="settings-input"
                   />
                 </div>

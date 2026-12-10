@@ -11,6 +11,7 @@ import {
 } from "../lib/auth-api";
 import { resolveSafeNextPath } from "../lib/auth-redirect";
 import { AuthLayout } from "./auth-layout";
+import { PasswordInput } from "./password-input";
 
 interface AuthFormProps {
   mode: "login" | "signup";
@@ -287,11 +288,10 @@ export function AuthForm({ mode }: AuthFormProps) {
                 </Link>
               ) : null}
             </div>
-            <input
+            <PasswordInput
               ref={passwordInputRef}
               id="auth-password"
               name="password"
-              type="password"
               autoComplete={isSignup ? "new-password" : "current-password"}
               required
               minLength={isSignup ? 8 : undefined}

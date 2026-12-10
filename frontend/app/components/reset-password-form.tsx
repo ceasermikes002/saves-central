@@ -9,6 +9,7 @@ import {
   resolveSafeNextPath,
 } from "../lib/auth-api";
 import { AuthLayout } from "./auth-layout";
+import { PasswordInput } from "./password-input";
 
 export function ResetPasswordForm() {
   const router = useRouter();
@@ -155,11 +156,10 @@ export function ResetPasswordForm() {
               <label htmlFor="reset-password" className="auth-label">
                 New password
               </label>
-              <input
+              <PasswordInput
                 ref={passwordInputRef}
                 id="reset-password"
                 name="password"
-                type="password"
                 autoComplete="new-password"
                 required
                 minLength={8}
@@ -167,6 +167,7 @@ export function ResetPasswordForm() {
                 onChange={(event) => setPassword(event.target.value)}
                 placeholder="At least 8 characters"
                 disabled={submitting}
+                toggleTargetLabel="new password"
                 className="auth-input"
               />
             </div>
@@ -175,11 +176,10 @@ export function ResetPasswordForm() {
               <label htmlFor="reset-password-confirm" className="auth-label">
                 Confirm new password
               </label>
-              <input
+              <PasswordInput
                 ref={confirmInputRef}
                 id="reset-password-confirm"
                 name="confirmPassword"
-                type="password"
                 autoComplete="new-password"
                 required
                 minLength={8}
@@ -187,6 +187,7 @@ export function ResetPasswordForm() {
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 placeholder="Re-enter your new password"
                 disabled={submitting}
+                toggleTargetLabel="confirm password"
                 className="auth-input"
               />
             </div>

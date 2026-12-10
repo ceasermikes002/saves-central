@@ -3103,6 +3103,74 @@ main:focus-visible {
   opacity: 0.65;
 }
 
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+}
+
+.password-input-wrap:has(.settings-input) {
+  width: min(320px, 100%);
+}
+
+.password-input-field::-ms-reveal,
+.password-input-field::-ms-clear {
+  display: none;
+}
+
+.password-input-wrap .auth-input {
+  padding-right: 42px;
+}
+
+.password-input-wrap .settings-input {
+  width: 100%;
+  padding-right: 36px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  transform: translateY(-50%);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.password-toggle-btn:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--foreground);
+}
+
+.password-toggle-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.password-toggle-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.password-input-wrap:has(.settings-input) .password-toggle-btn {
+  right: 4px;
+  width: 26px;
+  height: 26px;
+}
+
+.password-input-wrap:has(.settings-input) .password-toggle-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
 .auth-error {
   padding: 10px 12px;
   border: 1px solid rgba(180, 35, 24, 0.28);
