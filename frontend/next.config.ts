@@ -25,6 +25,16 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  async redirects() {
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "saves-central.vercel.app" }],
+        destination: "https://saves-central.xyz/:path*",
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       { source: "/llms.txt", headers: LLMS_TEXT_HEADERS },

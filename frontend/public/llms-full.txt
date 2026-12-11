@@ -1,6 +1,6 @@
 # Saves Central — Complete Product & Answer-Engine Reference
 
-> Saves Central (https://saves-central.vercel.app/) is a private, clutter-free web library for importing Instagram saved posts and Reels, syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE, searching across platforms with accent-insensitive matching, and organizing custom collections out of algorithmic feeds.
+> Saves Central (https://saves-central.xyz/) is a private, clutter-free web library for importing Instagram saved posts and Reels, syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE, searching across platforms with accent-insensitive matching, and organizing custom collections out of algorithmic feeds.
 
 Last updated: 2026-12-11
 
@@ -84,10 +84,10 @@ A: Deleting a custom collection returns its posts to `Other` without deleting an
 
 ## Public URLs
 
-- Home: https://saves-central.vercel.app/
-- Guides Index: https://saves-central.vercel.app/guides
-- Export Instagram Saved Posts Guide: https://saves-central.vercel.app/guides/export-instagram-saved-posts
-- Sync X Bookmarks Guide: https://saves-central.vercel.app/guides/sync-x-bookmarks
-- Organize Social Media Saves Guide: https://saves-central.vercel.app/guides/organize-social-media-saves
-- Sitemap: https://saves-central.vercel.app/sitemap.xml
-- Short LLM Index: https://saves-central.vercel.app/llms.txt
+- Home: https://saves-central.xyz/
+- Guides Index: https://saves-central.xyz/guides
+- Export Instagram Saved Posts Guide: https://saves-central.xyz/guides/export-instagram-saved-posts
+- Sync X Bookmarks Guide: https://saves-central.xyz/guides/sync-x-bookmarks
+- Organize Social Media Saves Guide: https://saves-central.xyz/guides/organize-social-media-saves
+- Sitemap: https://saves-central.xyz/sitemap.xml
+- Short LLM Index: https://saves-central.xyz/llms.txt
