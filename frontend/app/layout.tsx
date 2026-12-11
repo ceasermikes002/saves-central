@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Outfit } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
 import { SoundEffects } from "@/components/ui/sound";
 import {
   SITE_DESCRIPTION,
@@ -80,6 +81,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Skip to main content
         </a>
         <SoundEffects>{children}</SoundEffects>
+        <Analytics />
       </body>
     </html>
   );
