@@ -1,0 +1,21 @@
+# Saves Central
+
+> Saves Central is a private personal library for collecting, organizing, and searching saved social posts across Instagram and X (Twitter) out of the feed—without browser extensions or fragile scrapers.
+
+Saves Central is available at https://saves-central.vercel.app/.
+
+## Core Pages
+
+- [Home](https://saves-central.vercel.app/): Overview of Saves Central, supported platforms, workflow, and frequently asked questions.
+- [Guides Index](https://saves-central.vercel.app/guides): Step-by-step documentation for exporting Instagram saves, syncing X bookmarks, and organizing cross-platform collections.
+- [Full Reference for AI & Answer Engines](https://saves-central.vercel.app/llms-full.txt): Complete factual product, architecture, and workflow documentation in plain Markdown.
+
+## Guides
+
+- [How to Export and Browse Instagram Saved Posts & Reels (JSON Guide)](https://saves-central.vercel.app/guides/export-instagram-saved-posts): Download `saved_posts.json` and `saved_collections.json` from Instagram Accounts Center and import them cleanly without duplicates.
+- [How to Sync, Search & Organize X (Twitter) Bookmarks with OAuth](https://saves-central.vercel.app/guides/sync-x-bookmarks): Authorize X via official OAuth 2.0 PKCE for automatic 14-day bookmark syncs, X Premium folders, and custom collections.
+- [How to Organize Instagram Saves & X Bookmarks in One Searchable Library](https://saves-central.vercel.app/guides/organize-social-media-saves): Use All Saves accent-insensitive search, custom collections, and the `Other` triage workflow across platforms.
+
+## Optional
+
+- [Sitemap](https://saves-central.vercel.app/sitemap.xml): XML sitemap of all indexable public pages.

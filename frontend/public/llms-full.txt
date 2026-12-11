@@ -1,0 +1,93 @@
+# Saves Central — Complete Product & Answer-Engine Reference
+
+> Saves Central (https://saves-central.vercel.app/) is a private, clutter-free web library for importing Instagram saved posts and Reels, syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE, searching across platforms with accent-insensitive matching, and organizing custom collections out of algorithmic feeds.
+
+Last updated: 2026-12-11
+
+---
+
+## What Saves Central Solves
+
+Social platforms make it easy to bookmark posts and Reels, but difficult to search, export, back up, or browse saved items calmly without getting pulled back into algorithmic feeds. Saves Central gives users a single private archive for their saves across platforms—without browser extensions, DOM scrapers, or password sharing.
+
+## Supported Platforms
+
+### Instagram (Available)
+- **Method:** Official Instagram JSON export downloaded from Instagram Accounts Center (`Settings → Accounts Center → Your information and permissions → Export your information → Saved → JSON`).
+- **Required files:** `saved_posts.json` and `saved_collections.json` from `your_instagram_activity/saved/`.
+- **Data fidelity:**
+  - Deduplicates items across repeated snapshot imports using canonical post identities.
+  - Repairs recognizable Latin-1 / Windows-1252 mojibake in captions (preserving emojis and accented characters) while keeping raw export JSON intact.
+  - Reports discrepancies if a link appears in `saved_collections.json` without a matching entry in `saved_posts.json`.
+  - Preserves exported Instagram collections as protected source collections while routing uncollected saves into `Other`.
+  - Dedicated desktop viewer with Instagram post/Reel embeds, captions, hashtags, creator info, and direct permalinks.
+
+### X / Twitter (Available)
+- **Method:** Official X OAuth 2.0 PKCE read-only authorization (`bookmark.read`, `tweet.read`, `users.read`, `offline.access`).
+- **Sync limits & cadence:**
+  - Imports up to X's Bookmarks API v2 limit of the 800 most recent bookmarks on initial connection.
+  - Automatically refreshes bookmarks in the background every 14 days.
+  - Supports on-demand manual "Sync now" once every 24 hours.
+  - Captures long-form Note Tweets, media previews, authors, handles, and deduplicated hashtags.
+- **X Free vs. X Premium:**
+  - X Premium bookmark folders import automatically as collections.
+  - Free X accounts (which do not have native X folders) work seamlessly—bookmarks land in `Other`, where users can organize them into custom collections.
+- **Security:** OAuth access and refresh tokens are encrypted at rest with AES-256-GCM. Disconnecting X clears stored tokens while retaining already-imported bookmarks.
+
+### TikTok (Planned)
+- Planned JSON export importer and dedicated post viewer.
+
+---
+
+## Core Capabilities
+
+### All Saves & Accent-Insensitive Search
+- Unified cross-platform feed combining Instagram saves and X bookmarks in one view.
+- Filter by platform (`All`, `Instagram`, `X`) or search across captions, post titles, creator names, handles, hashtags, and collection names.
+- Case-insensitive and accent-insensitive matching (`cafe` matches `Café`, `resume` matches `résumé`, `kyoto` matches `Kyotó`).
+- Keyboard shortcuts: `/` focuses search; Left and Right arrow keys step through posts.
+
+### Custom Collections & `Other` Triage
+- **What `Other` means:** Saved Instagram posts and X bookmarks that do not belong to any collection yet.
+- **Organizer workbench (`/settings/instagram`, `/settings/x`):**
+  - Create, rename, and delete custom collections (with emoji, reserved-name, and near-duplicate validation).
+  - Exported/synced platform collections remain protected from accidental rename or deletion.
+  - Move individual rows with explicit per-row collection pickers or select multiple items for bulk moves.
+  - One-click Undo returns manually moved items to `Other`.
+  - Deleting a custom collection never deletes saved posts—any post with no other collection returns safely to `Other`.
+  - Custom collections and manual assignments survive future Instagram re-imports and 14-day X syncs.
+
+### Privacy, Authentication & Account Control
+- Email/password accounts backed by PostgreSQL (`rs-auth`) with signed HTTP-only `SameSite=Lax` session cookies.
+- Email verification (with single-use links and 60-second resend cooldown) and password recovery (forgot/reset password revoking all existing sessions).
+- Strict per-user database isolation on every library, collection, import, and sync endpoint.
+- No third-party tracking scripts or ad feeds.
+- Users can update their display name or permanently delete their account and all stored saves from `/settings/profile`.
+
+---
+
+## Frequently Asked Questions
+
+**Q: Does Saves Central require a browser extension or my Instagram password?**
+A: No. Instagram saves are imported using Instagram's official JSON export files (`saved_posts.json` and `saved_collections.json`), and X connects via official OAuth 2.0 PKCE.
+
+**Q: Can I use Saves Central with a free X account?**
+A: Yes. X Premium bookmark folders import automatically, and free-account bookmarks land in `Other` where you can organize them into custom collections.
+
+**Q: How does Saves Central handle duplicate saves when I re-import Instagram exports?**
+A: Re-importing deduplicates existing posts automatically, preserves your custom collections and manual moves, and adds any newly saved posts.
+
+**Q: What happens to my saved posts if I delete a custom collection or disconnect X?**
+A: Deleting a custom collection returns its posts to `Other` without deleting any saved items. Disconnecting X clears your OAuth tokens while keeping previously synced bookmarks in your library.
+
+---
+
+## Public URLs
+
+- Home: https://saves-central.vercel.app/
+- Guides Index: https://saves-central.vercel.app/guides
+- Export Instagram Saved Posts Guide: https://saves-central.vercel.app/guides/export-instagram-saved-posts
+- Sync X Bookmarks Guide: https://saves-central.vercel.app/guides/sync-x-bookmarks
+- Organize Social Media Saves Guide: https://saves-central.vercel.app/guides/organize-social-media-saves
+- Sitemap: https://saves-central.vercel.app/sitemap.xml
+- Short LLM Index: https://saves-central.vercel.app/llms.txt

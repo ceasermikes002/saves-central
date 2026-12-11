@@ -1,9 +1,16 @@
 import { Suspense } from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { LibraryWorkspace } from "../components/library-workspace";
 import { buildLoginRedirectPath } from "../lib/auth-redirect";
+import { createNoIndexMetadata } from "../lib/seo";
 import { getServerSession } from "../lib/server/session";
+
+export const metadata: Metadata = createNoIndexMetadata(
+  "Library",
+  "Browse, search, and organize your private saved posts and bookmarks.",
+);
 
 type LibrarySearchParams = Record<string, string | string[] | undefined>;
 

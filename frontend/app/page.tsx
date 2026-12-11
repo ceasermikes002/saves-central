@@ -1,11 +1,30 @@
 import { Suspense } from "react";
+import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
 import { LandingSignOutButton } from "./components/landing-sign-out-button";
 import { PlatformIcon } from "./components/platforms/platform-icon";
+import {
+  LANDING_FAQS,
+  PUBLIC_GUIDES,
+  SITE_DESCRIPTION,
+  SITE_TITLE_DEFAULT,
+  buildLandingJsonLd,
+  serializeJsonLd,
+} from "./lib/seo";
 import { getServerSession } from "./lib/server/session";
 import type { PlatformId } from "./platforms/platform-registry";
+
+export const metadata: Metadata = {
+  title: {
+    absolute: SITE_TITLE_DEFAULT,
+  },
+  description: SITE_DESCRIPTION,
+  alternates: {
+    canonical: "/",
+  },
+};
 
 const WORKFLOW_STEPS = [
   {
@@ -74,8 +93,14 @@ async function LandingAuthNavItem() {
 }
 
 export default function LandingPage() {
+  const structuredData = serializeJsonLd(buildLandingJsonLd());
+
   return (
     <div className="landing-page">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: structuredData }}
+      />
       <header className="landing-nav">
         <div className="landing-container landing-nav-inner">
           <Link
@@ -108,6 +133,14 @@ export default function LandingPage() {
             <Suspense fallback={null}>
               <LandingAuthNavItem />
             </Suspense>
+            <Link
+              href="/guides"
+              data-slot="button"
+              data-variant="ghost"
+              className="landing-nav-link landing-nav-import"
+            >
+              Guides
+            </Link>
             <Link
               href="/library?view=import"
               data-slot="button"
@@ -275,6 +308,42 @@ export default function LandingPage() {
           </div>
         </section>
 
+        <section
+          id="faq"
+          className="landing-section"
+          aria-labelledby="faq-heading"
+        >
+          <div className="landing-container landing-faq-layout">
+            <div className="landing-faq-intro">
+              <h2 id="faq-heading" className="landing-section-title">
+                Frequently asked questions
+              </h2>
+              <p className="landing-section-copy">
+                Direct answers on Instagram JSON exports, X OAuth bookmark sync,
+                cross-platform search, and account privacy.
+              </p>
+              <Link href="/guides" className="landing-faq-guides-link">
+                Read setup guides
+              </Link>
+            </div>
+
+            <div className="landing-faq-list">
+              {LANDING_FAQS.map((faq, index) => (
+                <details
+                  key={faq.question}
+                  className="landing-faq-item"
+                  open={index === 0}
+                >
+                  <summary className="landing-faq-question">
+                    {faq.question}
+                  </summary>
+                  <p className="landing-faq-answer">{faq.answer}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
+
         <section className="landing-closing">
           <div className="landing-container landing-closing-inner">
             <div className="landing-closing-copy">
@@ -332,11 +401,17 @@ export default function LandingPage() {
                 <span className="landing-footer-heading">Explore</span>
                 <Link href="/library">Library</Link>
                 <Link href="/library?view=import">Import &amp; sync</Link>
+                <a href="#platforms">Platforms</a>
+                <a href="#faq">FAQ</a>
               </div>
               <div>
-                <span className="landing-footer-heading">Product</span>
-                <a href="#platforms">Platforms</a>
-                <a href="#main-content">Back to top</a>
+                <span className="landing-footer-heading">Guides</span>
+                <Link href="/guides">All guides</Link>
+                {PUBLIC_GUIDES.map((guide) => (
+                  <Link key={guide.slug} href={`/guides/${guide.slug}`}>
+                    {guide.shortTitle}
+                  </Link>
+                ))}
               </div>
             </nav>
           </div>
