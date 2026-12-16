@@ -13,7 +13,7 @@ use crate::{
             create_collection, delete_collection, get_collection_items, get_collections,
             move_collection_items, reassign_item, rename_collection, undo_collection_item,
         },
-        imports::{create_batch, get_batch},
+        imports::{create_batch, get_batch, get_import_status},
     },
 };
 use axum::{
@@ -159,6 +159,19 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             let alice = signup_test_user(&auth_state, "alice@example.com", "Alice").await;
             let bob = signup_test_user(&auth_state, "bob@example.com", "Bob").await;
 
+            // 0b. Before any import, manual import status reports has_import = false.
+            let (_, Json(initial_status)) = get_import_status(
+                State(state.clone()),
+                alice.clone(),
+                Query(PlatformQuery::default()),
+            )
+            .await
+            .expect("initial import status");
+            assert_eq!(initial_status.platform, "instagram");
+            assert!(!initial_status.has_import);
+            assert!(initial_status.last_imported_at.is_none());
+            assert_eq!(initial_status.total_saved_items, 0);
+
             // 1. Initial Instagram import for Alice: 1 exported collection ("Design") + 3 unassigned ("Other") posts.
             let batch_id = create_batch(&pool, alice.user.id)
                 .await
@@ -216,6 +229,53 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             platforms::instagram::importer::persist(&pool, alice.user.id, batch_id, parsed)
                 .await
                 .expect("persist initial export");
+
+            // 1b. Manual import status reflects Alice's completed import and remains empty for Bob.
+            let (_, Json(after_import_status)) = get_import_status(
+                State(state.clone()),
+                alice.clone(),
+                Query(PlatformQuery {
+                    platform: Some("instagram".to_owned()),
+                }),
+            )
+            .await
+            .expect("alice import status after import");
+            assert!(after_import_status.has_import);
+            assert_eq!(after_import_status.last_batch_id, Some(batch_id));
+            assert!(after_import_status.last_imported_at.is_some());
+            assert_eq!(after_import_status.imported_items, Some(4));
+            assert_eq!(after_import_status.imported_collections, Some(1));
+            assert_eq!(after_import_status.total_saved_items, 4);
+
+            // A failed subsequent batch must not hide the last completed import timestamp.
+            let failed_batch_id = create_batch(&pool, alice.user.id)
+                .await
+                .expect("create failed batch");
+            sqlx::query(
+                "UPDATE import_batches SET status = 'failed', error_message = 'bad json', completed_at = NOW() WHERE id = $1",
+            )
+            .bind(failed_batch_id)
+            .execute(&pool)
+            .await
+            .expect("mark batch failed");
+            let (_, Json(status_after_failed)) = get_import_status(
+                State(state.clone()),
+                alice.clone(),
+                Query(PlatformQuery::default()),
+            )
+            .await
+            .expect("alice import status after failed batch");
+            assert_eq!(status_after_failed.last_batch_id, Some(batch_id));
+
+            let (_, Json(bob_status)) = get_import_status(
+                State(state.clone()),
+                bob.clone(),
+                Query(PlatformQuery::default()),
+            )
+            .await
+            .expect("bob import status");
+            assert!(!bob_status.has_import);
+            assert_eq!(bob_status.total_saved_items, 0);
 
             // 2. Verify Alice's collections list includes Design (import) and Other (virtual, count 3).
             let (_, Json(list)) = get_collections(

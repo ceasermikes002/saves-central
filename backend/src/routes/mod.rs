@@ -76,6 +76,7 @@ pub(crate) fn build_app(
             get(account::get_account).delete(account::delete_account),
         )
         .route("/account/profile", patch(account::update_account_profile))
+        .route("/imports/status", get(imports::get_import_status))
         .route("/imports/instagram", post(imports::import_instagram))
         .route("/imports/{id}", get(imports::get_batch))
         .route("/integrations/x/status", get(x::get_x_status))

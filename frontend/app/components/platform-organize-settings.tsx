@@ -12,6 +12,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
 import { CollectionSelect } from "./collection-select";
+import { ManualImportFreshness } from "./manual-import-freshness";
 import {
   OTHER_COLLECTION_ID,
   createManualCollection,
@@ -682,6 +683,9 @@ export function PlatformOrganizeSettings({
 
   return (
     <div className="organize-workbench">
+      {platform === "instagram" && (
+        <ManualImportFreshness platform="instagram" variant="strip" />
+      )}
       {(actionError || notice) && (
         <div
           className={`collection-feedback${actionError ? " is-error" : ""}`}

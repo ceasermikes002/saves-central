@@ -101,7 +101,7 @@ The frontend routes all browser API calls through same-origin Next.js route hand
 ### Protected endpoints (require signed session cookie)
 
 - **Account:** `GET /api/v1/account`, `PATCH /api/v1/account/profile`, `DELETE /api/v1/account`.
-- **Instagram imports:** `POST /api/v1/imports/instagram`, `GET /api/v1/imports/{id}`.
+- **Instagram imports:** `POST /api/v1/imports/instagram`, `GET /api/v1/imports/status`, `GET /api/v1/imports/{id}`.
 - **X bookmark sync:** `GET /api/v1/integrations/x/status`, `POST /api/v1/integrations/x/connect`, `GET /api/v1/integrations/x/callback`, `POST /api/v1/integrations/x/sync`, `DELETE /api/v1/integrations/x/disconnect`.
 - **Collections & organization (`?platform=instagram|x`):**
   - `GET /api/v1/collections`, `POST /api/v1/collections`

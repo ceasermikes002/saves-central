@@ -12,6 +12,7 @@ import {
   type PlatformFilter,
 } from "../lib/all-saves-api";
 import type { LibraryPlatform } from "../lib/saved-library-types";
+import { ManualImportFreshness } from "./manual-import-freshness";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { XPost } from "./platforms/x-post";
@@ -20,7 +21,7 @@ const ALL_SAVES_PAGE_SIZE = 24;
 const SEARCH_DEBOUNCE_MS = 220;
 
 interface AllSavesLibraryProps {
-  onOpenImport: () => void;
+  onOpenImport: (platform?: LibraryPlatform) => void;
   onOpenPlatform: (platform: LibraryPlatform) => void;
 }
 
@@ -325,7 +326,18 @@ export function AllSavesLibrary({
     <div className="library">
       <header className="library-header all-saves-header">
         <div className="library-heading">
-          <p className="section-label">Your library</p>
+          <div className="library-section-meta">
+            <p className="section-label">Your library</p>
+            {(platform === "all" || platform === "instagram") && (
+              <ManualImportFreshness
+                platform="instagram"
+                variant="inline"
+                platformPrefix="Instagram"
+                onlyWhenAging={platform === "all"}
+                onReimport={() => onOpenImport("instagram")}
+              />
+            )}
+          </div>
           <h1>All saves</h1>
         </div>
 
@@ -488,7 +500,7 @@ export function AllSavesLibrary({
                 <Button
                   type="button"
                   size="sm"
-                  onClick={onOpenImport}
+                  onClick={() => onOpenImport()}
                   className="import-primary-button"
                 >
                   Import &amp; sync

@@ -1,10 +1,14 @@
 //! Instagram export multipart upload and import batch status handlers.
 
-use crate::{error::ApiError, platforms, routes::AppState};
+use crate::{
+    error::ApiError,
+    platforms,
+    routes::{AppState, PlatformQuery, no_store_headers},
+};
 use axum::{
     Json,
-    extract::{Multipart, Path, State},
-    http::StatusCode,
+    extract::{Multipart, Path, Query, State},
+    http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
 use rs_auth::axum::extract::CurrentUser;
@@ -28,6 +32,94 @@ pub(crate) struct BatchResponse {
     pub(crate) error_message: Option<String>,
     pub(crate) started_at: DateTime<Utc>,
     pub(crate) completed_at: Option<DateTime<Utc>>,
+}
+
+/// Summary of the most recent completed manual upload for a platform.
+///
+/// Used by the frontend to show how long ago the user last imported manually
+/// uploaded exports (such as Instagram JSON exports) without pushing notifications.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ManualImportStatusResponse {
+    pub(crate) platform: String,
+    pub(crate) has_import: bool,
+    pub(crate) last_batch_id: Option<Uuid>,
+    pub(crate) last_imported_at: Option<DateTime<Utc>>,
+    pub(crate) imported_items: Option<i32>,
+    pub(crate) imported_collections: Option<i32>,
+    pub(crate) total_saved_items: i64,
+}
+
+/// Validates the `?platform=` parameter for manual-import freshness queries.
+/// Defaults to `"instagram"` when omitted or blank; rejects non-manual platforms such as `"x"`.
+fn parse_manual_import_platform(raw: Option<&str>) -> Result<&'static str, ApiError> {
+    match raw.map(str::trim) {
+        None | Some("") | Some("instagram") => Ok("instagram"),
+        Some("tiktok") => Ok("tiktok"),
+        Some(other) => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("Unsupported manual import platform '{other}'; expected 'instagram' or 'tiktok'"),
+        )),
+    }
+}
+
+/// Reads the user's latest completed manual upload (`trigger_source = 'upload'`) and current
+/// saved-item count for `platform` in a single round-trip.
+///
+/// Failed or in-progress batches are intentionally ignored so a failed retry never hides when
+/// the user's library was last successfully refreshed.
+async fn fetch_manual_import_status(
+    pool: &PgPool,
+    user_id: i64,
+    platform: &str,
+) -> Result<ManualImportStatusResponse, sqlx::Error> {
+    let row = sqlx::query_as::<
+        _,
+        (
+            Option<Uuid>,
+            Option<DateTime<Utc>>,
+            Option<i32>,
+            Option<i32>,
+            i64,
+        ),
+    >(
+        r#"
+        SELECT
+            b.id,
+            COALESCE(b.completed_at, b.started_at) AS last_imported_at,
+            b.imported_items,
+            b.imported_collections,
+            (
+                SELECT COUNT(*)
+                FROM saved_items si
+                WHERE si.user_id = $1 AND si.platform = $2
+            ) AS total_saved_items
+        FROM (SELECT 1) AS anchor
+        LEFT JOIN LATERAL (
+            SELECT id, completed_at, started_at, imported_items, imported_collections
+            FROM import_batches
+            WHERE user_id = $1
+              AND platform = $2
+              AND status = 'completed'
+              AND trigger_source = 'upload'
+            ORDER BY completed_at DESC NULLS LAST, started_at DESC
+            LIMIT 1
+        ) b ON TRUE
+        "#,
+    )
+    .bind(user_id)
+    .bind(platform)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(ManualImportStatusResponse {
+        platform: platform.to_owned(),
+        has_import: row.0.is_some(),
+        last_batch_id: row.0,
+        last_imported_at: row.1,
+        imported_items: row.2,
+        imported_collections: row.3,
+        total_saved_items: row.4,
+    })
 }
 
 /// Creates a processing batch owned by `user_id` before an Instagram import is parsed.
@@ -275,4 +367,53 @@ pub(crate) async fn get_batch(
     Path(id): Path<Uuid>,
 ) -> Result<Json<BatchResponse>, ApiError> {
     Ok(Json(fetch_batch(&state.pool, user.id, id).await?))
+}
+
+/// Returns the latest completed manual import metadata for a platform (defaults to `"instagram"`).
+pub(crate) async fn get_import_status(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
+) -> Result<(HeaderMap, Json<ManualImportStatusResponse>), ApiError> {
+    let platform = parse_manual_import_platform(query.platform.as_deref())?;
+    let status = fetch_manual_import_status(&state.pool, user.id, platform)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                user_id = user.id,
+                platform,
+                error = %error,
+                "Failed to read manual import status"
+            );
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not retrieve import status",
+            )
+        })?;
+    Ok((no_store_headers(), Json(status)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_supported_manual_import_platforms() {
+        assert_eq!(parse_manual_import_platform(None).ok(), Some("instagram"));
+        assert_eq!(parse_manual_import_platform(Some("")).ok(), Some("instagram"));
+        assert_eq!(
+            parse_manual_import_platform(Some("  instagram  ")).ok(),
+            Some("instagram")
+        );
+        assert_eq!(
+            parse_manual_import_platform(Some("tiktok")).ok(),
+            Some("tiktok")
+        );
+    }
+
+    #[test]
+    fn rejects_non_manual_or_unknown_import_platforms() {
+        assert!(parse_manual_import_platform(Some("x")).is_err());
+        assert!(parse_manual_import_platform(Some("youtube")).is_err());
+    }
 }

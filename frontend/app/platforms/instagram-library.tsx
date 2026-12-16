@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { CollectionNavigation } from "../components/collection-navigation";
+import { ManualImportFreshness } from "../components/manual-import-freshness";
 import { InstagramPost } from "../components/platforms/instagram-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
 import { useSavedLibrary } from "../hooks/use-saved-library";
@@ -17,7 +18,10 @@ export function InstagramLibrary() {
     <div className="library">
       <header className="library-header">
         <div className="library-heading">
-          <p className="section-label">Instagram</p>
+          <div className="library-section-meta">
+            <p className="section-label">Instagram</p>
+            <ManualImportFreshness platform="instagram" variant="inline" />
+          </div>
           <h1>{selectedCollection?.name ?? "Saved posts"}</h1>
           {isOther && (
             <p className="library-heading-note">

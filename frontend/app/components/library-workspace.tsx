@@ -68,16 +68,25 @@ export function LibraryWorkspace({
   const selectedView = currentSelection.view;
   const effectivePlatform = currentSelection.platform;
 
-  const handleSelectView = (view: WorkspaceView) => {
+  const handleSelectView = (
+    view: WorkspaceView,
+    targetPlatform?: PlatformId,
+  ) => {
     if (view === "settings") {
       router.push("/settings/profile");
       return;
     }
 
     const nextPlatform =
-      view === "import" || view === "all" ? effectivePlatform : view;
+      view === "import"
+        ? (targetPlatform ?? effectivePlatform)
+        : view === "all"
+          ? effectivePlatform
+          : view;
     if (view !== "import" && view !== "all") {
       setLastPlatform(view);
+    } else if (view === "import" && targetPlatform) {
+      setLastPlatform(targetPlatform);
     }
 
     const currentQuery = searchParams.toString();
@@ -138,7 +147,9 @@ export function LibraryWorkspace({
           />
         ) : selectedView === "all" ? (
           <AllSavesLibrary
-            onOpenImport={() => handleSelectView("import")}
+            onOpenImport={(platformId) =>
+              handleSelectView("import", platformId)
+            }
             onOpenPlatform={(platformId) => handleSelectView(platformId)}
           />
         ) : ActiveLibrary ? (

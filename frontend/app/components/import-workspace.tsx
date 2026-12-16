@@ -24,6 +24,7 @@ import {
   type InstagramImportBatch,
 } from "../lib/platforms/instagram-api";
 import { platforms, type PlatformId } from "../platforms/platform-registry";
+import { ManualImportFreshness } from "./manual-import-freshness";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { XImportPanel } from "./x-import-panel";
 
@@ -162,6 +163,7 @@ export function ImportWorkspace({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<InstagramImportBatch | null>(null);
+  const [statusRefreshKey, setStatusRefreshKey] = useState(0);
   const [isDragActive, setIsDragActive] = useState(false);
 
   const dragDepthRef = useRef(0);
@@ -480,6 +482,7 @@ export function ImportWorkspace({
       });
       abortControllerRef.current = null;
       setResult(batch);
+      setStatusRefreshKey((count) => count + 1);
       setStage("complete");
     } catch (caught) {
       abortControllerRef.current = null;
@@ -705,6 +708,12 @@ export function ImportWorkspace({
             </section>
           ) : (
             <section className="import-section" aria-labelledby="import-files-heading">
+              <ManualImportFreshness
+                platform="instagram"
+                variant="card"
+                refreshKey={statusRefreshKey}
+              />
+
               <div className="import-section-header">
                 <h2 id="import-files-heading" className="import-section-title">
                   Required export files
