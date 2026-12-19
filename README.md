@@ -31,18 +31,18 @@ Saves Central is a private personal library for collecting, organizing, and brow
 
 ## Run locally
 
-The backend and Next.js development server both default to port `3000`, so run the backend on port `8080` during local development.
+Both services load layered `.env` files automatically in development mode (`.env.development.local` > `.env.local` > `.env.development` > `.env`), so running in dev uses local URLs and ports (`http://localhost:3000` for the frontend, `http://localhost:8080` for the backend) even if `.env` contains deployed URLs:
 
-1. Configure `backend/.env` (see [`backend/.env.example`](./backend/.env.example)):
+- **`backend/.env.development`** (loaded by `cargo run` / `APP_ENV=development`, ignored in release builds and `APP_ENV=production`) sets `PORT=8080`, `AUTH_COOKIE_SECURE=false`, `FRONTEND_URL=http://localhost:3000`, and `X_REDIRECT_URI=http://localhost:3000/api/v1/integrations/x/callback`.
+- **`frontend/.env.development`** (loaded by `pnpm dev`, ignored by `pnpm build` / `pnpm start` / production) sets `BACKEND_URL=http://localhost:8080` and `NEXT_PUBLIC_SITE_URL=http://localhost:3000`.
+
+1. Configure your secrets in `backend/.env` (see [`backend/.env.example`](./backend/.env.example); put machine-specific dev overrides like a local `DATABASE_URL` in `backend/.env.development.local`):
 
    ```dotenv
    DATABASE_URL=postgres://USER:PASSWORD@localhost/DATABASE
    # Optional direct (non-pooler) URL for startup migrations on Neon; auto-derived from `-pooler` URLs when omitted
    # DATABASE_URL_UNPOOLED=
-   PORT=8080
    AUTH_SECRET=replace-with-a-random-secret-at-least-32-bytes-long
-   AUTH_COOKIE_SECURE=false
-   FRONTEND_URL=http://localhost:3000
 
    # Optional: Resend email verification & password reset
    RESEND_API_KEY=
@@ -51,25 +51,18 @@ The backend and Next.js development server both default to port `3000`, so run t
    # Optional: X (Twitter) OAuth 2.0 PKCE bookmark sync
    X_CLIENT_ID=
    X_CLIENT_SECRET=
-   X_REDIRECT_URI=http://localhost:3000/api/v1/integrations/x/callback
    ```
 
-   Keep `AUTH_COOKIE_SECURE=true` (the default) behind HTTPS in production. When `RESEND_API_KEY` is set, email verification is enabled automatically (override with `AUTH_REQUIRE_EMAIL_VERIFICATION=false` to bypass locally).
+   `AUTH_COOKIE_SECURE` defaults to `false` in development (`cargo run`) and `true` in production (`cargo build --release` / `APP_ENV=production`). When `RESEND_API_KEY` is set, email verification is enabled automatically (override with `AUTH_REQUIRE_EMAIL_VERIFICATION=false` in `backend/.env.development.local` to bypass locally).
 
-2. Start the backend (SQL migrations apply automatically at startup):
+2. Start the backend on port `8080` (SQL migrations apply automatically at startup):
 
    ```sh
    cd backend
    cargo run
    ```
 
-3. Configure the frontend proxy target in `frontend/.env`:
-
-   ```dotenv
-   BACKEND_URL=http://localhost:8080
-   ```
-
-4. Start the Next.js frontend:
+3. Start the Next.js frontend on port `3000` (automatically proxies to `http://localhost:8080` via `frontend/.env.development`):
 
    ```sh
    cd frontend

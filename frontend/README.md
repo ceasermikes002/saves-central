@@ -35,13 +35,9 @@ The application shell (`app/components/library-workspace.tsx`, `app/components/l
 
 ## Local development
 
-1. Set the backend URL in `frontend/.env`:
+`frontend/.env.development` automatically configures local development (`pnpm dev`) to proxy to `http://localhost:8080` and use `http://localhost:3000` as `NEXT_PUBLIC_SITE_URL`, overriding any deployed values in `frontend/.env`. Production builds (`pnpm build` / `pnpm start` / Vercel) ignore `.env.development`. Put personal dev overrides in `frontend/.env.development.local` (gitignored).
 
-   ```dotenv
-   BACKEND_URL=http://localhost:8080
-   ```
-
-2. Install dependencies and start the dev server:
+1. Install dependencies and start the dev server:
 
    ```sh
    pnpm install

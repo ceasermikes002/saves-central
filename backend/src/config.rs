@@ -3,6 +3,11 @@
 use std::fmt;
 use url::Url;
 
+/// Default HTTP listen port for the backend API.
+/// Matches `Dockerfile`, `fly.toml`, and the Next.js proxy default (`8080`) so local development
+/// does not collide with Next.js on port `3000`.
+pub const DEFAULT_PORT: u16 = 8080;
+
 /// Default maximum combined multipart body size accepted for platform export uploads (50 MB).
 /// Covers tens of thousands of JSON-only saved posts and can be overridden with `MAX_IMPORT_BODY_BYTES`.
 pub const DEFAULT_MAX_IMPORT_BODY_BYTES: usize = 50 * 1024 * 1024;
@@ -62,9 +67,88 @@ impl fmt::Debug for ResendConfig {
     }
 }
 
+/// Runtime environment mode controlling `.env` file layering and security defaults.
+///
+/// Resolved from `APP_ENV` (`development` / `production`), defaulting to `Development` in debug
+/// builds (`cargo run`, `cargo test`) and `Production` in release builds (`cargo build --release`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppEnv {
+    Development,
+    Production,
+}
+
+impl AppEnv {
+    /// Resolves the runtime environment from `APP_ENV`, falling back to the Cargo build profile.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        resolve_app_env(optional_non_empty("APP_ENV"), cfg!(debug_assertions))
+    }
+
+    /// Returns the `.env` filenames loaded for this environment from highest to lowest precedence,
+    /// mirroring Next.js environment file layering.
+    pub fn env_files(self) -> &'static [&'static str] {
+        match self {
+            Self::Development => &[
+                ".env.development.local",
+                ".env.local",
+                ".env.development",
+                ".env",
+            ],
+            Self::Production => &[
+                ".env.production.local",
+                ".env.local",
+                ".env.production",
+                ".env",
+            ],
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Development => "development",
+            Self::Production => "production",
+        }
+    }
+}
+
+impl fmt::Display for AppEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Loads layered `.env` files from the current working directory for the active runtime
+/// environment without overwriting variables already set in the process environment.
+///
+/// Precedence (highest to lowest):
+/// 1. Process environment variables (shell, Docker, Fly secrets)
+/// 2. `.env.<env>.local`
+/// 3. `.env.local`
+/// 4. `.env.<env>`
+/// 5. `.env`
+///
+/// Returns the list of filenames that existed and were loaded.
+pub fn load_env_files() -> Vec<&'static str> {
+    let app_env = AppEnv::from_env().unwrap_or_else(|_| {
+        if cfg!(debug_assertions) {
+            AppEnv::Development
+        } else {
+            AppEnv::Production
+        }
+    });
+
+    let mut loaded = Vec::new();
+    for &filename in app_env.env_files() {
+        if dotenvy::from_path(filename).is_ok() {
+            loaded.push(filename);
+        }
+    }
+    loaded
+}
+
 /// Validated backend runtime settings.
 #[derive(Clone)]
 pub struct AppConfig {
+    pub app_env: AppEnv,
     pub database_url: String,
     pub database_url_unpooled: Option<String>,
     pub port: u16,
@@ -100,16 +184,11 @@ impl std::error::Error for ConfigError {}
 impl AppConfig {
     /// Loads and validates runtime configuration from process environment variables.
     pub fn from_env() -> Result<Self, ConfigError> {
+        let app_env = AppEnv::from_env()?;
         let database_url = required_non_empty("DATABASE_URL")?;
         let database_url_unpooled = optional_non_empty("DATABASE_URL_UNPOOLED");
 
-        let port = match std::env::var("PORT") {
-            Ok(raw) => raw.parse::<u16>().map_err(|error| ConfigError::InvalidEnv {
-                key: "PORT",
-                detail: error.to_string(),
-            })?,
-            Err(_) => 3000,
-        };
+        let port = resolve_port(optional_non_empty("PORT"))?;
 
         let max_import_body_bytes = std::env::var("MAX_IMPORT_BODY_BYTES")
             .ok()
@@ -125,15 +204,10 @@ impl AppConfig {
             });
         }
 
-        // Default to secure cookies in production; local HTTP development explicitly sets
-        // AUTH_COOKIE_SECURE=false in backend/.env.
-        let auth_cookie_secure = match std::env::var("AUTH_COOKIE_SECURE") {
-            Ok(raw) => parse_bool(&raw).ok_or_else(|| ConfigError::InvalidEnv {
-                key: "AUTH_COOKIE_SECURE",
-                detail: "expected 'true' or 'false'".to_owned(),
-            })?,
-            Err(_) => true,
-        };
+        // Default to secure cookies in production and plain HTTP cookies in local development,
+        // while always allowing an explicit AUTH_COOKIE_SECURE override.
+        let auth_cookie_secure =
+            resolve_auth_cookie_secure(optional_non_empty("AUTH_COOKIE_SECURE"), app_env)?;
 
         let frontend_url =
             resolve_frontend_url(optional_non_empty("FRONTEND_URL"), auth_cookie_secure)?;
@@ -154,6 +228,7 @@ impl AppConfig {
         let x_oauth = load_x_oauth_config(&frontend_url)?;
 
         Ok(Self {
+            app_env,
             database_url,
             database_url_unpooled,
             port,
@@ -347,6 +422,41 @@ fn is_loopback_host(host: &str) -> bool {
         || normalized == "::1"
 }
 
+fn resolve_app_env(raw: Option<String>, debug_build: bool) -> Result<AppEnv, ConfigError> {
+    match raw {
+        Some(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "development" | "dev" | "local" => Ok(AppEnv::Development),
+            "production" | "prod" => Ok(AppEnv::Production),
+            _ => Err(ConfigError::InvalidEnv {
+                key: "APP_ENV",
+                detail: "expected 'development' or 'production'".to_owned(),
+            }),
+        },
+        None if debug_build => Ok(AppEnv::Development),
+        None => Ok(AppEnv::Production),
+    }
+}
+
+fn resolve_port(raw: Option<String>) -> Result<u16, ConfigError> {
+    match raw {
+        Some(value) => value.parse::<u16>().map_err(|error| ConfigError::InvalidEnv {
+            key: "PORT",
+            detail: error.to_string(),
+        }),
+        None => Ok(DEFAULT_PORT),
+    }
+}
+
+fn resolve_auth_cookie_secure(raw: Option<String>, app_env: AppEnv) -> Result<bool, ConfigError> {
+    match raw {
+        Some(value) => parse_bool(&value).ok_or_else(|| ConfigError::InvalidEnv {
+            key: "AUTH_COOKIE_SECURE",
+            detail: "expected 'true' or 'false'".to_owned(),
+        }),
+        None => Ok(app_env == AppEnv::Production),
+    }
+}
+
 fn parse_bool(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" => Some(true),
@@ -358,6 +468,67 @@ fn parse_bool(raw: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_app_env_from_override_or_build_profile() {
+        assert_eq!(resolve_app_env(None, true).unwrap(), AppEnv::Development);
+        assert_eq!(resolve_app_env(None, false).unwrap(), AppEnv::Production);
+        assert_eq!(
+            resolve_app_env(Some("development".to_owned()), false).unwrap(),
+            AppEnv::Development
+        );
+        assert_eq!(
+            resolve_app_env(Some("dev".to_owned()), false).unwrap(),
+            AppEnv::Development
+        );
+        assert_eq!(
+            resolve_app_env(Some("production".to_owned()), true).unwrap(),
+            AppEnv::Production
+        );
+        assert_eq!(
+            resolve_app_env(Some("prod".to_owned()), true).unwrap(),
+            AppEnv::Production
+        );
+        assert!(resolve_app_env(Some("staging".to_owned()), true).is_err());
+    }
+
+    #[test]
+    fn layers_env_files_by_environment_mode() {
+        assert_eq!(
+            AppEnv::Development.env_files(),
+            &[
+                ".env.development.local",
+                ".env.local",
+                ".env.development",
+                ".env",
+            ]
+        );
+        assert_eq!(
+            AppEnv::Production.env_files(),
+            &[
+                ".env.production.local",
+                ".env.local",
+                ".env.production",
+                ".env",
+            ]
+        );
+    }
+
+    #[test]
+    fn defaults_port_to_8080_and_parses_override() {
+        assert_eq!(resolve_port(None).unwrap(), 8080);
+        assert_eq!(resolve_port(Some("9090".to_owned())).unwrap(), 9090);
+        assert!(resolve_port(Some("not-a-port".to_owned())).is_err());
+    }
+
+    #[test]
+    fn defaults_auth_cookie_secure_by_app_env() {
+        assert!(!resolve_auth_cookie_secure(None, AppEnv::Development).unwrap());
+        assert!(resolve_auth_cookie_secure(None, AppEnv::Production).unwrap());
+        assert!(resolve_auth_cookie_secure(Some("true".to_owned()), AppEnv::Development).unwrap());
+        assert!(!resolve_auth_cookie_secure(Some("false".to_owned()), AppEnv::Production).unwrap());
+        assert!(resolve_auth_cookie_secure(Some("maybe".to_owned()), AppEnv::Production).is_err());
+    }
 
     #[test]
     fn defaults_frontend_url_only_for_local_http_dev() {

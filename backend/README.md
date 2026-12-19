@@ -4,15 +4,19 @@ Rust/Axum REST API backed by PostgreSQL (`sqlx`) and [`rs-auth`](https://rs-auth
 
 ## Configuration
 
-Copy `.env.example` to `.env` and configure the environment variables below:
+Copy `.env.example` to `.env` for shared credentials, and use `.env.development.local` (gitignored) for personal local overrides. At startup, the backend loads `.env` files in precedence order without overwriting process environment variables:
+
+- **Development** (`cargo run` debug builds or `APP_ENV=development`): `.env.development.local` > `.env.local` > `.env.development` > `.env`. The tracked `.env.development` sets local dev defaults (`PORT=8080`, `AUTH_COOKIE_SECURE=false`, `FRONTEND_URL=http://localhost:3000`, `X_REDIRECT_URI=http://localhost:3000/api/v1/integrations/x/callback`).
+- **Production** (`cargo build --release` or `APP_ENV=production`): `.env.production.local` > `.env.local` > `.env.production` > `.env` (`.env.development*` is ignored).
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
+| `APP_ENV` | No | `development` (debug) / `production` (release) | Controls `.env` file layering and cookie/origin defaults |
 | `DATABASE_URL` | Yes | — | PostgreSQL connection URL (Neon `-pooler` endpoints are detected automatically) |
 | `DATABASE_URL_UNPOOLED` | No | Derived from `DATABASE_URL` on Neon `-pooler` hosts | Direct (non-pooled) PostgreSQL URL used for startup migrations |
 | `AUTH_SECRET` | Yes | — | Random secret (>= 32 bytes) for cookie signing and X OAuth token encryption (AES-256-GCM) |
-| `PORT` | No | `3000` | HTTP listen port (use `8080` alongside Next.js dev on `3000`) |
-| `AUTH_COOKIE_SECURE` | No | `true` | Set to `false` only for local HTTP development |
+| `PORT` | No | `8080` | HTTP listen port |
+| `AUTH_COOKIE_SECURE` | No | `false` (dev) / `true` (prod) | Require HTTPS cookies; keep `true` behind HTTPS in production |
 | `FRONTEND_URL` | In prod (`AUTH_COOKIE_SECURE=true`) | `http://localhost:3000` (local dev only) | Public frontend HTTPS origin used for verification/reset email links and post-OAuth redirects |
 | `RESEND_API_KEY` | No | — | Resend API key for verification & password-reset emails (falls back to dev log sender when unset) |
 | `RESEND_FROM_EMAIL` | No | `Saves Central <onboarding@resend.dev>` | Verified sender address used with Resend |

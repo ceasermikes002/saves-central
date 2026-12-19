@@ -14,7 +14,7 @@ use uuid::Uuid;
 #[tokio::test]
 #[ignore = "requires live DATABASE_URL; creates and drops an isolated schema"]
 async fn verifies_account_profile_and_deletion_flow() {
-    dotenvy::dotenv().ok();
+    config::load_env_files();
     let database_url =
         std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
     let schema = format!("verify_acct_{}", Uuid::new_v4().simple());
@@ -173,7 +173,7 @@ async fn verifies_account_profile_and_deletion_flow() {
 #[tokio::test]
 #[ignore = "requires live DATABASE_URL; applies migrations to the configured database"]
 async fn verifies_real_database_migration() {
-    dotenvy::dotenv().ok();
+    config::load_env_files();
     let database_url =
         std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
     let database_url_unpooled = std::env::var("DATABASE_URL_UNPOOLED").ok();

@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
 
 export const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL ?? "https://saves-central.xyz"
+  process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+  (process.env.NODE_ENV === "development"
+    ? "http://localhost:3000"
+    : "https://saves-central.xyz")
 ).replace(/\/+$/, "");
 
 export const SITE_NAME = "Saves Central";

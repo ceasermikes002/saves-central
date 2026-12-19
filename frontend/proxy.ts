@@ -5,7 +5,9 @@ import {
   SESSION_COOKIE_NAME,
 } from "./app/lib/auth-redirect";
 
-const BACKEND_URL = process.env.BACKEND_URL ?? "http://localhost:8080";
+const BACKEND_URL = (
+  process.env.BACKEND_URL?.trim() || "http://localhost:8080"
+).replace(/\/+$/, "");
 const PROTECTED_PREFIXES = ["/library"];
 const AUTH_ROUTES = new Set(["/login", "/signup"]);
 

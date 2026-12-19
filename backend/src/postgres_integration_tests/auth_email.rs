@@ -16,7 +16,7 @@ use uuid::Uuid;
 #[tokio::test]
 #[ignore = "requires live DATABASE_URL; runs in an isolated temporary schema"]
 async fn verifies_email_verification_and_resend_flow_on_live_postgres() {
-    dotenvy::dotenv().ok();
+    config::load_env_files();
     let database_url =
         std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
     let schema = format!("verify_email_tmp_{}", Uuid::new_v4().simple());

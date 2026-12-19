@@ -29,7 +29,7 @@ use uuid::Uuid;
 #[tokio::test]
 #[ignore = "requires live DATABASE_URL; runs in an isolated temporary schema"]
 async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres() {
-    dotenvy::dotenv().ok();
+    config::load_env_files();
     logging::init();
     let database_url =
         std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");

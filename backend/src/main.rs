@@ -21,7 +21,7 @@ use std::net::SocketAddr;
 #[tokio::main]
 /// Loads configuration, connects to PostgreSQL, starts background sync workers, and serves the API.
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    dotenvy::dotenv().ok();
+    let loaded_env_files = config::load_env_files();
     logging::init();
 
     let config = AppConfig::from_env()?;
@@ -62,6 +62,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(address).await?;
     tracing::info!(
         %address,
+        app_env = %config.app_env,
+        env_files = ?loaded_env_files,
         frontend_url = %config.frontend_url,
         max_import_body_mb = config.max_import_body_bytes / (1024 * 1024),
         cookie_secure = config.auth_cookie_secure,
