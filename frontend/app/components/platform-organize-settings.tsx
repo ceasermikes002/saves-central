@@ -24,6 +24,7 @@ import {
 } from "../lib/collections-api";
 import { instagramLibraryApi } from "../lib/platforms/instagram-api";
 import { xLibraryApi } from "../lib/platforms/x-api";
+import { youtubeLibraryApi } from "../lib/platforms/youtube-api";
 import type {
   LibraryCollection,
   LibraryItemBase,
@@ -35,7 +36,7 @@ import type {
 const ORGANIZE_PAGE_SIZE = 20;
 const MAX_COLLECTION_NAME_LENGTH = 80;
 
-type OrganizePlatform = "instagram" | "x";
+type OrganizePlatform = "instagram" | "x" | "youtube";
 
 interface OrganizablePost extends LibraryItemBase {
   id: string;
@@ -57,7 +58,14 @@ interface FeedbackNotice {
 function getPlatformApi(
   platform: OrganizePlatform,
 ): PlatformLibraryApi<OrganizablePost> {
-  return platform === "instagram" ? instagramLibraryApi : xLibraryApi;
+  switch (platform) {
+    case "instagram":
+      return instagramLibraryApi;
+    case "youtube":
+      return youtubeLibraryApi;
+    case "x":
+      return xLibraryApi;
+  }
 }
 
 function toErrorMessage(caught: unknown, fallback: string): string {
@@ -101,9 +109,24 @@ export function PlatformOrganizeSettings({
   platform,
 }: PlatformOrganizeSettingsProps) {
   const api = useMemo(() => getPlatformApi(platform), [platform]);
-  const platformLabel = platform === "instagram" ? "Instagram" : "X";
-  const itemNoun = platform === "instagram" ? "post" : "bookmark";
-  const itemPlural = platform === "instagram" ? "posts" : "bookmarks";
+  const platformLabel =
+    platform === "instagram"
+      ? "Instagram"
+      : platform === "youtube"
+        ? "YouTube"
+        : "X";
+  const itemNoun =
+    platform === "instagram"
+      ? "post"
+      : platform === "youtube"
+        ? "video"
+        : "bookmark";
+  const itemPlural =
+    platform === "instagram"
+      ? "posts"
+      : platform === "youtube"
+        ? "videos"
+        : "bookmarks";
 
   const [collections, setCollections] = useState<LibraryCollection[]>([]);
   const [selectedCollectionId, setSelectedCollectionId] = useState<
@@ -667,14 +690,20 @@ export function PlatformOrganizeSettings({
         <p>
           {platform === "instagram"
             ? "Import your Instagram JSON export first, then come back here to sort posts in Other and manage custom collections."
-            : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
+            : platform === "youtube"
+              ? "Import your YouTube Google Takeout playlist CSVs first, then come back here to organize videos and manage custom collections."
+              : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
         </p>
         <div className="import-actions">
           <Link
             href={`/library?view=import&platform=${platform}`}
             className="landing-btn-primary landing-btn-sm"
           >
-            {platform === "instagram" ? "Import Instagram saves" : "Connect X"}
+            {platform === "instagram"
+              ? "Import Instagram saves"
+              : platform === "youtube"
+                ? "Import YouTube playlists"
+                : "Connect X"}
           </Link>
         </div>
       </div>
@@ -683,8 +712,8 @@ export function PlatformOrganizeSettings({
 
   return (
     <div className="organize-workbench">
-      {platform === "instagram" && (
-        <ManualImportFreshness platform="instagram" variant="strip" />
+      {(platform === "instagram" || platform === "youtube") && (
+        <ManualImportFreshness platform={platform} variant="strip" />
       )}
       {(actionError || notice) && (
         <div

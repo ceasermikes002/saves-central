@@ -54,10 +54,13 @@ pub(crate) struct ManualImportStatusResponse {
 fn parse_manual_import_platform(raw: Option<&str>) -> Result<&'static str, ApiError> {
     match raw.map(str::trim) {
         None | Some("") | Some("instagram") => Ok("instagram"),
+        Some("youtube") => Ok("youtube"),
         Some("tiktok") => Ok("tiktok"),
         Some(other) => Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            format!("Unsupported manual import platform '{other}'; expected 'instagram' or 'tiktok'"),
+            format!(
+                "Unsupported manual import platform '{other}'; expected 'instagram', 'youtube', or 'tiktok'"
+            ),
         )),
     }
 }
@@ -122,17 +125,27 @@ async fn fetch_manual_import_status(
     })
 }
 
-/// Creates a processing batch owned by `user_id` before an Instagram import is parsed.
-pub(crate) async fn create_batch(pool: &PgPool, user_id: i64) -> Result<Uuid, sqlx::Error> {
+/// Creates a processing batch owned by `user_id` for a manual platform export.
+pub(crate) async fn create_batch_for_platform(
+    pool: &PgPool,
+    user_id: i64,
+    platform: &str,
+) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO import_batches (id, user_id, platform, status) VALUES ($1, $2, 'instagram', 'processing')",
+        "INSERT INTO import_batches (id, user_id, platform, status) VALUES ($1, $2, $3, 'processing')",
     )
     .bind(id)
     .bind(user_id)
+    .bind(platform)
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// Creates a processing batch owned by `user_id` before an Instagram import is parsed.
+pub(crate) async fn create_batch(pool: &PgPool, user_id: i64) -> Result<Uuid, sqlx::Error> {
+    create_batch_for_platform(pool, user_id, "instagram").await
 }
 
 /// Marks an import batch owned by `user_id` as failed and stores its error message.
@@ -360,6 +373,186 @@ pub(crate) async fn import_instagram(
     Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
 }
 
+/// Accepts one or more Google Takeout YouTube playlist CSV files (`playlists.csv` and/or
+/// `*-videos.csv`), enriches missing video titles/channels via YouTube oEmbed, and persists them.
+pub(crate) async fn import_youtube(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    mut multipart: Multipart,
+) -> Result<Json<BatchResponse>, ApiError> {
+    let user_id = user.id;
+    let batch_id = create_batch_for_platform(&state.pool, user_id, "youtube")
+        .await
+        .map_err(|error| {
+            tracing::error!(user_id, error = %error, "Failed to create YouTube import batch");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not create import batch",
+            )
+        })?;
+    tracing::info!(user_id, %batch_id, "Started YouTube import batch");
+
+    const MAX_YOUTUBE_FILES: usize = 200;
+    let mut uploaded_files: Vec<platforms::youtube::model::UploadedCsvFile> = Vec::new();
+
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => {
+                let message = format!("Invalid multipart upload: {error}");
+                fail_batch(&state.pool, user_id, batch_id, &message)
+                    .await
+                    .map_err(|failure| {
+                        ApiError::for_batch(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            batch_id,
+                            format!("{message}; could not record failure: {failure}"),
+                        )
+                    })?;
+                return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+            }
+        };
+
+        let field_name = field.name().unwrap_or_default().to_owned();
+        if field_name != "files" && field_name != "playlists" && field_name != "file" {
+            continue;
+        }
+        if uploaded_files.len() >= MAX_YOUTUBE_FILES {
+            let message = format!("Too many CSV files uploaded (maximum {MAX_YOUTUBE_FILES}).");
+            fail_batch(&state.pool, user_id, batch_id, &message)
+                .await
+                .map_err(|failure| {
+                    ApiError::for_batch(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        batch_id,
+                        format!("{message}; could not record failure: {failure}"),
+                    )
+                })?;
+            return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+        }
+
+        let filename = field
+            .file_name()
+            .map(str::to_owned)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| format!("playlist-{}.csv", uploaded_files.len() + 1));
+
+        let bytes = match field.bytes().await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = format!("Could not read {filename}: {error}");
+                fail_batch(&state.pool, user_id, batch_id, &message)
+                    .await
+                    .map_err(|failure| {
+                        ApiError::for_batch(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            batch_id,
+                            format!("{message}; could not record failure: {failure}"),
+                        )
+                    })?;
+                return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+            }
+        };
+
+        uploaded_files.push(platforms::youtube::model::UploadedCsvFile {
+            filename,
+            bytes: bytes.to_vec(),
+        });
+    }
+
+    let parse_result = tokio::task::spawn_blocking(move || {
+        platforms::youtube::model::parse(uploaded_files)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(user_id, %batch_id, error = %error, "YouTube import parse task panicked");
+        ApiError::for_batch(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            batch_id,
+            "Failed to parse YouTube export",
+        )
+    })?;
+
+    let mut import = match parse_result {
+        Ok(import) => {
+            tracing::info!(
+                user_id,
+                %batch_id,
+                items = import.items.len(),
+                collections = import.collections.len(),
+                discrepancies = import.discrepancies.len(),
+                "Parsed YouTube Takeout CSV files"
+            );
+            import
+        }
+        Err(message) => {
+            fail_batch(&state.pool, user_id, batch_id, &message)
+                .await
+                .map_err(|error| {
+                    ApiError::for_batch(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        batch_id,
+                        format!("Could not record import failure: {error}"),
+                    )
+                })?;
+            return Err(ApiError::for_batch(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                batch_id,
+                message,
+            ));
+        }
+    };
+
+    // Best-effort keyless YouTube oEmbed lookup for newly imported videos so video titles
+    // and channel names are immediately searchable across All Saves and AI search.
+    let identity_keys: Vec<String> = import
+        .items
+        .iter()
+        .map(|item| item.identity_key.clone())
+        .collect();
+    let already_titled = platforms::youtube::oembed::load_already_titled_video_ids(
+        &state.pool,
+        user_id,
+        &identity_keys,
+    )
+    .await
+    .unwrap_or_default();
+    let enriched =
+        platforms::youtube::oembed::enrich_missing_metadata(&mut import.items, &already_titled)
+            .await;
+    tracing::info!(
+        user_id,
+        %batch_id,
+        enriched,
+        already_titled = already_titled.len(),
+        "Completed YouTube oEmbed metadata enrichment"
+    );
+
+    if let Err(error) =
+        platforms::youtube::importer::persist(&state.pool, user_id, batch_id, import).await
+    {
+        tracing::error!(user_id, %batch_id, error = %error, "Failed to persist YouTube import");
+        let message = format!("Could not persist YouTube import: {error}");
+        fail_batch(&state.pool, user_id, batch_id, &message)
+            .await
+            .map_err(|failure| {
+                ApiError::for_batch(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    batch_id,
+                    format!("{message}; could not record failure: {failure}"),
+                )
+            })?;
+        return Err(ApiError::for_batch(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            batch_id,
+            message,
+        ));
+    }
+
+    Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
+}
+
 /// Retrieves the status and outcome of an import batch owned by the signed-in user.
 pub(crate) async fn get_batch(
     State(state): State<Arc<AppState>>,
@@ -406,6 +599,10 @@ mod tests {
             Some("instagram")
         );
         assert_eq!(
+            parse_manual_import_platform(Some("youtube")).ok(),
+            Some("youtube")
+        );
+        assert_eq!(
             parse_manual_import_platform(Some("tiktok")).ok(),
             Some("tiktok")
         );
@@ -414,6 +611,6 @@ mod tests {
     #[test]
     fn rejects_non_manual_or_unknown_import_platforms() {
         assert!(parse_manual_import_platform(Some("x")).is_err());
-        assert!(parse_manual_import_platform(Some("youtube")).is_err());
+        assert!(parse_manual_import_platform(Some("reddit")).is_err());
     }
 }

@@ -55,6 +55,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 auth_cookie_secure: false,
                 x_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                ai_search_client: None,
             };
             let state = Arc::new(app_state.clone());
 
@@ -887,6 +888,230 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             .expect("final list");
             let final_other = final_list.iter().find(|c| c.id == "other").unwrap();
             assert_eq!(final_other.item_count, 1);
+        }
+    })
+    .await;
+
+    pool.close().await;
+    drop_isolated_schema(&database_url, &schema).await;
+
+    if let Err(join_err) = outcome {
+        std::panic::resume_unwind(join_err.into_panic());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires live DATABASE_URL; runs in an isolated temporary schema"]
+async fn verifies_ai_search_candidate_and_hydration_queries_on_live_postgres() {
+    config::load_env_files();
+    let database_url =
+        std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
+    let schema = format!("verify_ai_search_{}", Uuid::new_v4().simple());
+    let pool = create_isolated_schema_pool(&database_url, &schema).await;
+
+    let outcome = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            db::migrate(&pool).await.expect("apply migrations");
+            let auth_state = auth::build_auth_state_from_parts(
+                pool.clone(),
+                TEST_AUTH_SECRET.to_owned(),
+                false,
+                false,
+                email::AppEmailSender::Log {
+                    frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                },
+            );
+            let alice = signup_test_user(&auth_state, "alice-ai@example.com", "Alice").await;
+
+            let item_id = Uuid::new_v4();
+            sqlx::query(
+                r#"
+                INSERT INTO saved_items (
+                    id, user_id, platform, identity_key, url, canonical_url,
+                    caption, hashtags, owner_name, owner_username, raw_data
+                )
+                VALUES (
+                    $1, $2, 'x', 'ai-test-1', 'https://x.com/u/status/1', 'https://x.com/u/status/1',
+                    'Check out Base UI for accessible headless React components',
+                    ARRAY['react', 'ui'], 'Alex', 'alexdev',
+                    '{"media":[{"media_key":"m1","type":"photo","alt_text":"UI kit preview"}]}'::jsonb
+                )
+                "#,
+            )
+            .bind(item_id)
+            .bind(alice.user.id)
+            .execute(&pool)
+            .await
+            .expect("insert sample saved item");
+
+            let (candidates, total) = crate::repositories::saved_items::list_ai_search_candidates(
+                &pool,
+                alice.user.id,
+                None,
+                &["ui".to_owned(), "framework".to_owned()],
+                50,
+            )
+            .await
+            .unwrap_or_else(|_| panic!("list_ai_search_candidates failed on live Postgres"));
+
+            assert_eq!(total, 1);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].id, item_id);
+            assert_eq!(candidates[0].media_alt_texts, vec!["UI kit preview"]);
+
+            let hydrated = crate::repositories::saved_items::fetch_saved_items_by_ids(
+                &pool,
+                alice.user.id,
+                &[item_id],
+            )
+            .await
+            .unwrap_or_else(|_| panic!("fetch_saved_items_by_ids failed on live Postgres"));
+            assert_eq!(hydrated.len(), 1);
+            assert_eq!(hydrated[0].id, item_id);
+
+            // Insert a second item and run with limit=1 to exercise the large-library CTE branch too.
+            let item_id_2 = Uuid::new_v4();
+            sqlx::query(
+                r#"
+                INSERT INTO saved_items (
+                    id, user_id, platform, identity_key, url, canonical_url,
+                    caption, hashtags, owner_name, owner_username, raw_data
+                )
+                VALUES (
+                    $1, $2, 'instagram', 'ai-test-2', 'https://instagram.com/p/2', 'https://instagram.com/p/2',
+                    'Homemade sourdough recipe with 75% hydration',
+                    ARRAY['baking'], 'Chef', 'chef_ig', '{}'::jsonb
+                )
+                "#,
+            )
+            .bind(item_id_2)
+            .bind(alice.user.id)
+            .execute(&pool)
+            .await
+            .expect("insert second sample saved item");
+
+            let (capped_candidates, capped_total) =
+                crate::repositories::saved_items::list_ai_search_candidates(
+                    &pool,
+                    alice.user.id,
+                    None,
+                    &["sourdough".to_owned()],
+                    1,
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("large-library list_ai_search_candidates failed on live Postgres")
+                });
+            assert_eq!(capped_total, 2);
+            assert_eq!(capped_candidates.len(), 1);
+        }
+    })
+    .await;
+
+    pool.close().await;
+    drop_isolated_schema(&database_url, &schema).await;
+
+    if let Err(join_err) = outcome {
+        std::panic::resume_unwind(join_err.into_panic());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires live DATABASE_URL; runs in an isolated temporary schema"]
+async fn verifies_youtube_takeout_import_and_collection_queries_on_live_postgres() {
+    config::load_env_files();
+    let database_url =
+        std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
+    let schema = format!("verify_yt_import_{}", Uuid::new_v4().simple());
+    let pool = create_isolated_schema_pool(&database_url, &schema).await;
+
+    let outcome = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            db::migrate(&pool).await.expect("apply migrations");
+            let auth_state = auth::build_auth_state_from_parts(
+                pool.clone(),
+                TEST_AUTH_SECRET.to_owned(),
+                false,
+                false,
+                email::AppEmailSender::Log {
+                    frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                },
+            );
+            let alice = signup_test_user(&auth_state, "alice-yt@example.com", "Alice").await;
+
+            let playlists_csv = concat!(
+                "Playlist ID,Add new videos to top,Playlist Title (Original),Playlist Title (Original) Language,Playlist Create Timestamp,Playlist Update Timestamp,Playlist Video Order,Playlist Visibility\n",
+                "PL1,False,DEVSTUFF,,2026-03-14T14:41:27+00:00,2026-03-14T14:41:27+00:00,Manual,Private\n",
+                "PL2,True,Watch later,en_US,2022-11-16T15:08:49+00:00,2026-11-13T04:36:19+00:00,Manual,Private\n\n"
+            );
+            let devstuff_csv = "Video ID,Playlist Video Creation Timestamp\nXn-gtHDsaPY,2026-03-14T14:41:27+00:00\n\n";
+            let watch_later_csv = concat!(
+                "Video ID,Playlist Video Creation Timestamp\n",
+                "psLc-46GqY0,2026-11-13T04:36:19+00:00\n",
+                "Xn-gtHDsaPY,2026-10-05T19:49:23+00:00\n\n"
+            );
+
+            let mut parsed = platforms::youtube::model::parse(vec![
+                platforms::youtube::model::UploadedCsvFile {
+                    filename: "playlists.csv".to_owned(),
+                    bytes: playlists_csv.as_bytes().to_vec(),
+                },
+                platforms::youtube::model::UploadedCsvFile {
+                    filename: "DEVSTUFF-videos.csv".to_owned(),
+                    bytes: devstuff_csv.as_bytes().to_vec(),
+                },
+                platforms::youtube::model::UploadedCsvFile {
+                    filename: "Watch later-videos.csv".to_owned(),
+                    bytes: watch_later_csv.as_bytes().to_vec(),
+                },
+            ])
+            .expect("parse YouTube Takeout CSVs");
+            parsed.items[0].title = Some("Rust & Postgres Deep Dive".to_owned());
+            parsed.items[0].owner_name = Some("Dev Channel".to_owned());
+
+            let batch_id = crate::routes::imports::create_batch_for_platform(
+                &pool,
+                alice.user.id,
+                "youtube",
+            )
+            .await
+            .expect("create YouTube batch");
+
+            platforms::youtube::importer::persist(&pool, alice.user.id, batch_id, parsed)
+                .await
+                .expect("persist YouTube import");
+
+            let yt_collections = crate::repositories::collections::list_collections(
+                &pool,
+                alice.user.id,
+                "youtube",
+            )
+            .await
+            .unwrap_or_else(|_| panic!("list YouTube collections failed"));
+            assert_eq!(yt_collections.len(), 2);
+
+            let all_items = crate::repositories::saved_items::list_saved_items(
+                &pool,
+                alice.user.id,
+                crate::repositories::saved_items::ListSavedItemsParams {
+                    platform: Some("youtube".to_owned()),
+                    collection_id: None,
+                    query: Some("Postgres".to_owned()),
+                    page: Some(1),
+                    per_page: Some(24),
+                    cursor: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|_| panic!("list YouTube saved items failed"));
+            assert_eq!(all_items.counts.youtube, 1);
+            assert_eq!(all_items.items.len(), 1);
+            assert_eq!(
+                all_items.items[0].title.as_deref(),
+                Some("Rust & Postgres Deep Dive")
+            );
         }
     })
     .await;

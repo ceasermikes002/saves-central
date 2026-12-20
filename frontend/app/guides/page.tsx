@@ -9,9 +9,9 @@ import {
 } from "../lib/seo";
 
 export const metadata: Metadata = {
-  title: "Guides — Export Instagram Saves, Sync X Bookmarks & Organize",
+  title: "Guides — Export Instagram Saves, YouTube Playlists & Sync X Bookmarks",
   description:
-    "Step-by-step guides for exporting Instagram saved_posts.json and saved_collections.json, syncing X (Twitter) bookmarks via OAuth 2.0 PKCE, and searching your saves across platforms.",
+    "Step-by-step guides for exporting Instagram saved_posts.json and saved_collections.json, importing YouTube Google Takeout playlist CSVs, syncing X (Twitter) bookmarks via OAuth 2.0 PKCE, and searching your saves across platforms.",
   alternates: {
     canonical: "/guides",
   },
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     url: `${SITE_URL}/guides`,
     title: `Guides — ${SITE_NAME}`,
     description:
-      "Step-by-step guides for exporting Instagram saves, syncing X bookmarks, and organizing your private library.",
+      "Step-by-step guides for exporting Instagram saves and YouTube playlists, syncing X bookmarks, and organizing your private library.",
   },
 };
 
@@ -115,7 +115,8 @@ export default function GuidesIndexPage() {
             </h1>
             <p className="guides-lead">
               Step-by-step instructions for exporting your Instagram saves in
-              JSON, connecting X bookmarks with official OAuth 2.0, and
+              JSON, importing YouTube Watch Later and playlists from Google
+              Takeout, connecting X bookmarks with official OAuth 2.0, and
               organizing everything in one searchable library.
             </p>
           </header>

@@ -26,6 +26,8 @@ Copy `.env.example` to `.env` for shared credentials, and use `.env.development.
 | `X_AUTO_SYNC_INTERVAL_DAYS` | No | `14` | Days between automated background X bookmark syncs |
 | `X_MANUAL_SYNC_COOLDOWN_HOURS` | No | `24` | Minimum hours between manual user-triggered X syncs |
 | `X_WORKER_POLL_SECONDS` | No | `21600` (6 hours) | Background X sync worker scan interval in seconds |
+| `GEMINI_API_KEY` | No | — | Gemini API key for context-aware AI search (`POST /api/v1/items/ai-search`) |
+| `GEMINI_MODEL` | No | `gemini-helium` | Gemini model used for AI search via the Interactions API (falls back to `gemini-3.5-flash-lite` on timeout/503) |
 | `MAX_IMPORT_BODY_BYTES` | No | `52428800` (50 MB) | Combined multipart upload body limit |
 | `RUST_LOG` | No | `backend=info,sqlx=warn` | Structured log filter (written to `stderr`) |
 
@@ -76,9 +78,11 @@ cargo run
 - `PATCH /api/v1/account/profile` — update display name (`{ "name": "Alex" | null }`, max 80 chars).
 - `DELETE /api/v1/account` — permanently delete the account and cascade-delete all library data (`{ "confirmation": "DELETE", "password": "..." }`), clearing the session cookie.
 
-### Instagram imports (`/api/v1/imports`, auth required)
+### Instagram & YouTube imports (`/api/v1/imports`, auth required)
 
 - `POST /api/v1/imports/instagram` — accepts `multipart/form-data` containing `saved_posts` and `saved_collections` JSON files. Runs transactionally, repairs recognizable Latin-1/Windows-1252 mojibake in normalized captions while keeping original export records in `raw_data`, and reports collection-only discrepancies.
+- `POST /api/v1/imports/youtube` — accepts `multipart/form-data` containing one or more Google Takeout CSV files (`files` field: optional `playlists.csv` plus `*-videos.csv` files such as `Watch later-videos.csv`). Deduplicates videos across playlists, enriches missing titles/channels via YouTube oEmbed, and persists playlists transactionally while preserving manual collections.
+- `GET /api/v1/imports/status?platform=instagram|youtube|tiktok` — returns the most recent completed manual upload timestamp and counts for freshness cues.
 - `GET /api/v1/imports/{id}` — retrieve the status, counts, and discrepancies of an import batch owned by the signed-in user.
 
 ### X bookmark sync (`/api/v1/integrations/x`, auth required)
@@ -101,6 +105,8 @@ All collection endpoints accept an optional `?platform=instagram|x` query parame
 - `POST /api/v1/collections/{id}/items` — atomically move unassigned (`Other`) items (`{ "item_ids": ["..."] }`) into a collection.
 - `DELETE /api/v1/collections/{id}/items/{item_id}` — undo a manual move, returning the item to `Other` (`403` for imported memberships).
 - `POST /api/v1/items/{item_id}/move` — move a manually assigned item between collections (`{ "from_collection_id", "to_collection_id" }`).
+- `GET /api/v1/items` — list and search saved items across all platforms (`?platform`, `?q`, `?page`, `?per_page`, `?cursor`), including live per-platform counts and `ai_search_enabled`.
+- `POST /api/v1/items/ai-search` — natural-language, context-aware AI search over the signed-in user's saves (`{ "query", "platform?" }`) powered by Gemini (`GEMINI_API_KEY`), returning a grounded `answer` and ranked `matches` with per-save `reason` strings.
 
 ## Tests
 

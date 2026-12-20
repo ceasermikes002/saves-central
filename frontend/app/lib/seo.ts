@@ -9,9 +9,9 @@ export const SITE_URL = (
 
 export const SITE_NAME = "Saves Central";
 export const SITE_TITLE_DEFAULT =
-  "Saves Central — Save, Sync & Search Instagram Saves and X Bookmarks";
+  "Saves Central — Save, Sync & Search Instagram Saves, X Bookmarks & YouTube Playlists";
 export const SITE_DESCRIPTION =
-  "A fast, private library for your Instagram saved posts, Reels, and X (Twitter) bookmarks. Sync X via OAuth 2.0, import Instagram JSON exports, search across platforms with accent-insensitive matching, and organize custom collections out of the feed.";
+  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, and YouTube playlists. Import Instagram JSON and YouTube Google Takeout CSV exports, sync X via OAuth 2.0, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
 
 export const SITE_KEYWORDS = [
   "Saves Central",
@@ -21,12 +21,14 @@ export const SITE_KEYWORDS = [
   "X bookmarks manager",
   "Twitter bookmarks sync",
   "search X bookmarks",
+  "export YouTube Watch Later playlists",
+  "YouTube Google Takeout playlists CSV",
   "social media bookmark manager",
   "organize Instagram collections",
   "private social saves library",
 ] as const;
 
-export const SITE_UPDATED_AT = "2026-12-11";
+export const SITE_UPDATED_AT = "2026-12-20";
 
 export interface FaqEntry {
   question: string;
@@ -50,7 +52,7 @@ export interface GuideEntry {
   shortTitle: string;
   description: string;
   summary: string;
-  category: "Instagram" | "X (Twitter)" | "Workflow";
+  category: "Instagram" | "X (Twitter)" | "YouTube" | "Workflow";
   readingTime: string;
   publishedAt: string;
   updatedAt: string;
@@ -76,6 +78,11 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
     question: "How does X (Twitter) bookmark sync work?",
     answer:
       "Connect your X account using official OAuth 2.0 PKCE authorization. Saves Central imports up to X's 800 most recent bookmarks, stores tokens encrypted with AES-256-GCM, refreshes automatically every 14 days, and supports manual refreshes every 24 hours.",
+  },
+  {
+    question: "How does Saves Central import YouTube Watch Later and playlists?",
+    answer:
+      "Download your YouTube playlists from Google Takeout (Takeout/YouTube and YouTube Music/playlists/) and upload playlists.csv alongside any *-videos.csv files like Watch later-videos.csv. Saves Central deduplicates videos across playlists, fetches video titles and channel names automatically via YouTube oEmbed, and embeds a privacy-enhanced player.",
   },
   {
     question: "What is the Other collection in Saves Central?",
@@ -248,6 +255,81 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
     ctaHref: "/library?view=import&platform=x",
   },
   {
+    slug: "export-youtube-playlists",
+    title:
+      "How to Export & Organize YouTube Watch Later & Playlists (Google Takeout CSV Guide)",
+    shortTitle: "Export YouTube playlists",
+    description:
+      "Step-by-step instructions to export Watch later-videos.csv, custom playlist CSVs, and playlists.csv from Google Takeout and watch, search, and organize them privately in Saves Central.",
+    summary:
+      "Download your YouTube playlists from Google Takeout as CSV files, upload them into Saves Central, and get automatic video titles, channel names, thumbnails, privacy-enhanced playback, and cross-platform search.",
+    category: "YouTube",
+    readingTime: "3 min read",
+    publishedAt: "2026-12-20",
+    updatedAt: SITE_UPDATED_AT,
+    keywords: [
+      "export YouTube Watch Later",
+      "YouTube Google Takeout playlists CSV",
+      "Watch later-videos.csv viewer",
+      "search YouTube Watch Later playlist",
+      "organize YouTube playlists",
+    ],
+    steps: [
+      {
+        title: "Open Google Takeout and select only YouTube",
+        body: "Visit takeout.google.com, click Deselect all, scroll to the bottom, and check YouTube and YouTube Music.",
+      },
+      {
+        title: "Limit the export to playlists for a fast download",
+        body: "Click All YouTube data included, choose Deselect all, check only playlists, click OK, and create your export. Selecting only playlists keeps the archive tiny and ready in minutes.",
+      },
+      {
+        title: "Find your CSV files inside the unzipped Takeout folder",
+        body: "Unzip the download and open Takeout/YouTube and YouTube Music/playlists/. You will see playlists.csv (playlist metadata) plus one *-videos.csv file per playlist (such as Watch later-videos.csv).",
+      },
+      {
+        title: "Upload your CSV files into Saves Central",
+        body: "Open Import & sync in Saves Central, pick YouTube, and drop playlists.csv together with any *-videos.csv files you want. Saves Central deduplicates shared videos, enriches titles and channel names automatically, and keeps every playlist searchable alongside Instagram and X.",
+      },
+    ],
+    sections: [
+      {
+        heading:
+          "How Saves Central turns raw Takeout Video IDs into a searchable video library",
+        paragraphs: [
+          "Google Takeout playlist CSVs intentionally store only two columns: Video ID and Playlist Video Creation Timestamp—no video titles, channel names, or thumbnails. Browsing a raw CSV in a spreadsheet makes it nearly impossible to remember what any saved video is about.",
+          "When you upload your Takeout CSVs to Saves Central, the backend automatically enriches newly imported videos with titles, channel names, and thumbnails via YouTube's public oEmbed endpoint without requiring your Google password or OAuth permissions. Private or deleted videos still import cleanly with their canonical watch URL so nothing gets lost.",
+        ],
+        bullets: [
+          "Uploads playlists.csv plus any combination of *-videos.csv files (even Watch later-videos.csv on its own)",
+          "Deduplicates videos that appear in multiple playlists while preserving the newest save timestamp",
+          "Re-importing later merges new playlists and skips already-titled videos for fast updates",
+          "Privacy-enhanced YouTube player (youtube-nocookie.com) inside the YouTube library and All Saves preview modal",
+        ],
+      },
+      {
+        heading: "Search and organize Watch Later out of the algorithm",
+        paragraphs: [
+          "YouTube's Watch Later list quickly turns into an endless backlog surrounded by recommendation feeds. Inside Saves Central, every imported playlist becomes a browsable collection—and every video title, channel name, and playlist name is immediately searchable in All Saves using both instant keyword search and context-aware AI search.",
+        ],
+      },
+    ],
+    faqs: [
+      {
+        question: "Do I have to upload playlists.csv or can I upload just Watch later-videos.csv?",
+        answer:
+          "You can upload either. Uploading playlists.csv alongside your *-videos.csv files attaches exact playlist titles, visibility, and update timestamps, while uploading Watch later-videos.csv by itself derives the playlist name automatically from the filename.",
+      },
+      {
+        question: "What happens if a video in my Watch Later export was deleted or made private?",
+        answer:
+          "Saves Central still imports the video record with its canonical YouTube URL and timestamp instead of failing the upload, gracefully skipping metadata enrichment when YouTube oEmbed reports a video is unavailable.",
+      },
+    ],
+    ctaLabel: "Import YouTube playlists",
+    ctaHref: "/library?view=import&platform=youtube",
+  },
+  {
     slug: "organize-social-media-saves",
     title: "How to Organize Instagram Saves & X Bookmarks in One Searchable Library",
     shortTitle: "Organize social saves",
@@ -363,8 +445,9 @@ export function buildLandingJsonLd(): Record<string, unknown> {
           "Import Instagram saved_posts.json and saved_collections.json exports without browser extensions",
           "Automatic mojibake caption repair for Instagram JSON exports",
           "Sync X (Twitter) bookmarks via official OAuth 2.0 PKCE with 14-day auto-refresh",
+          "Import YouTube Google Takeout playlist CSVs (Watch later & custom playlists) with automatic title/channel enrichment and privacy-enhanced embeds",
           "X Premium bookmark folder sync and custom collections for free X accounts",
-          "Unified cross-platform accent-insensitive search across captions, authors, hashtags, and collections",
+          "Unified cross-platform accent-insensitive keyword search and context-aware AI search across captions, titles, authors, hashtags, and collections",
           "Private per-user library with signed HTTP-only session cookies and full account deletion",
         ],
       },

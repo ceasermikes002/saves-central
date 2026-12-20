@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
 import {
+  aiSearchSavedItems,
   listAllSavedItems,
   toInstagramPost,
   toXPost,
+  toYouTubeVideo,
+  type AiSearchResult,
   type AllSavesItem,
   type AllSavesPage,
   type PlatformFilter,
@@ -16,9 +19,17 @@ import { ManualImportFreshness } from "./manual-import-freshness";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { XPost } from "./platforms/x-post";
+import { YouTubePost } from "./platforms/youtube-post";
 
 const ALL_SAVES_PAGE_SIZE = 24;
 const SEARCH_DEBOUNCE_MS = 220;
+
+type SearchMode = "keyword" | "ai";
+
+interface AiSearchSnapshot {
+  result: AiSearchResult;
+  searchedPlatform: PlatformFilter;
+}
 
 interface AllSavesLibraryProps {
   onOpenImport: (platform?: LibraryPlatform) => void;
@@ -31,6 +42,8 @@ function platformLabel(platform: LibraryPlatform): string {
       return "Instagram";
     case "x":
       return "X";
+    case "youtube":
+      return "YouTube";
     case "tiktok":
       return "TikTok";
   }
@@ -82,6 +95,23 @@ function SearchIcon() {
   );
 }
 
+function SparkIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+      <path d="M10 2.5 11.75 8.25 17.5 10l-5.75 1.75L10 17.5l-1.75-5.75L2.5 10l5.75-1.75L10 2.5Z" />
+    </svg>
+  );
+}
+
+function ArrowReturnIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none">
+      <path d="M3.5 8h9" />
+      <path d="m8.75 4.25 3.75 3.75-3.75 3.75" />
+    </svg>
+  );
+}
+
 function ExternalLinkIcon() {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" fill="none">
@@ -119,6 +149,7 @@ export function AllSavesLibrary({
   onOpenPlatform,
 }: AllSavesLibraryProps) {
   const [platform, setPlatform] = useState<PlatformFilter>("all");
+  const [searchMode, setSearchMode] = useState<SearchMode>("keyword");
   const [searchInput, setSearchInput] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -134,11 +165,78 @@ export function AllSavesLibrary({
     message: string;
   } | null>(null);
 
+  const [aiSnapshot, setAiSnapshot] = useState<AiSearchSnapshot | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiPendingQuery, setAiPendingQuery] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const aiAbortRef = useRef<AbortController | null>(null);
   const countFormatter = useMemo(() => new Intl.NumberFormat(), []);
 
+  const abortActiveAiSearch = useCallback(() => {
+    if (aiAbortRef.current) {
+      aiAbortRef.current.abort();
+      aiAbortRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => abortActiveAiSearch, [abortActiveAiSearch]);
+
+  const runAiSearch = useCallback(
+    (rawQuery: string, targetPlatform: PlatformFilter) => {
+      const trimmed = rawQuery.trim();
+      if (!trimmed) {
+        abortActiveAiSearch();
+        setAiLoading(false);
+        setAiPendingQuery(null);
+        setAiSnapshot(null);
+        setAiError(null);
+        setPreviewIndex(null);
+        return;
+      }
+
+      abortActiveAiSearch();
+      const controller = new AbortController();
+      aiAbortRef.current = controller;
+
+      setAiLoading(true);
+      setAiPendingQuery(trimmed);
+      setAiError(null);
+      setPreviewIndex(null);
+
+      aiSearchSavedItems({
+        query: trimmed,
+        platform: targetPlatform,
+        signal: controller.signal,
+      })
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          aiAbortRef.current = null;
+          setAiSnapshot({ result: data, searchedPlatform: targetPlatform });
+          setAiLoading(false);
+          setAiPendingQuery(null);
+          setAiError(null);
+          stageRef.current?.scrollTo({ top: 0 });
+        })
+        .catch((caught: unknown) => {
+          if (controller.signal.aborted) return;
+          aiAbortRef.current = null;
+          setAiLoading(false);
+          setAiPendingQuery(null);
+          setAiError(
+            caught instanceof Error
+              ? caught.message
+              : "Could not complete AI search.",
+          );
+        });
+    },
+    [abortActiveAiSearch],
+  );
+
   useEffect(() => {
+    if (searchMode !== "keyword") return;
     const trimmed = searchInput.trim();
     if (trimmed === debouncedQuery) return;
     const timer = window.setTimeout(() => {
@@ -147,7 +245,7 @@ export function AllSavesLibrary({
       setPreviewIndex(null);
     }, SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [searchInput, debouncedQuery]);
+  }, [searchInput, debouncedQuery, searchMode]);
 
   const requestKey = `${platform}|${debouncedQuery}|${page}|${reloadNonce}`;
   const isFetching =
@@ -155,6 +253,10 @@ export function AllSavesLibrary({
   const pageData = result?.data ?? null;
   const error =
     errorState?.key === requestKey ? errorState.message : null;
+  const isAiMode = searchMode === "ai";
+  const isShowingAiResults = isAiMode && aiSnapshot !== null;
+  const isShowingAiPanel =
+    isAiMode && (aiLoading || aiSnapshot !== null || aiError !== null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -219,7 +321,32 @@ export function AllSavesLibrary({
     return () => window.removeEventListener("keydown", handleGlobalKey);
   }, [previewIndex]);
 
-  const activeItems = pageData?.items ?? [];
+  const aiVisibleMatches = useMemo(() => {
+    if (!aiSnapshot) return [];
+    if (aiSnapshot.searchedPlatform === "all" && platform !== "all") {
+      return aiSnapshot.result.matches.filter(
+        (match) => match.item.platform === platform,
+      );
+    }
+    return aiSnapshot.result.matches;
+  }, [aiSnapshot, platform]);
+
+  const aiReasonById = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!isShowingAiResults) return map;
+    for (const match of aiVisibleMatches) {
+      map.set(match.item.id, match.reason);
+    }
+    return map;
+  }, [isShowingAiResults, aiVisibleMatches]);
+
+  const activeItems = useMemo(
+    () =>
+      isShowingAiResults
+        ? aiVisibleMatches.map((match) => match.item)
+        : (pageData?.items ?? []),
+    [isShowingAiResults, aiVisibleMatches, pageData?.items],
+  );
   const previewItem =
     previewIndex !== null && previewIndex < activeItems.length
       ? activeItems[previewIndex]
@@ -260,11 +387,80 @@ export function AllSavesLibrary({
     setPage(1);
     setPreviewIndex(null);
     stageRef.current?.scrollTo({ top: 0 });
+
+    // If an AI search was scoped to a specific platform, re-run against the new platform;
+    // searches run on "all" filter client-side without another Gemini request.
+    if (isAiMode && aiSnapshot && aiSnapshot.searchedPlatform !== "all") {
+      runAiSearch(aiSnapshot.result.query, next);
+    } else if (isAiMode && aiLoading && aiPendingQuery) {
+      runAiSearch(aiPendingQuery, next);
+    }
+  };
+
+  const handleToggleSearchMode = (nextMode: SearchMode) => {
+    if (nextMode === searchMode) {
+      searchInputRef.current?.focus();
+      return;
+    }
+
+    setPreviewIndex(null);
+    if (nextMode === "ai") {
+      setSearchMode("ai");
+      setDebouncedQuery("");
+      setPage(1);
+      const trimmed = searchInput.trim();
+      if (trimmed) {
+        runAiSearch(trimmed, platform);
+      } else {
+        setAiSnapshot(null);
+        setAiError(null);
+        window.requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+      return;
+    }
+
+    abortActiveAiSearch();
+    setSearchMode("keyword");
+    setAiLoading(false);
+    setAiPendingQuery(null);
+    setAiSnapshot(null);
+    setAiError(null);
+    setDebouncedQuery(searchInput.trim());
+    setPage(1);
+    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+  };
+
+  const handleAskAiWithQuery = (queryToAsk: string) => {
+    const trimmed = queryToAsk.trim();
+    if (!trimmed) return;
+    setSearchInput(trimmed);
+    setSearchMode("ai");
+    setDebouncedQuery("");
+    setPage(1);
+    runAiSearch(trimmed, platform);
+  };
+
+  const handleClearSearch = () => {
+    abortActiveAiSearch();
+    setSearchInput("");
+    setDebouncedQuery("");
+    setAiLoading(false);
+    setAiPendingQuery(null);
+    setAiSnapshot(null);
+    setAiError(null);
+    setPage(1);
+    setPreviewIndex(null);
+    searchInputRef.current?.focus();
   };
 
   const handleClearFilters = () => {
+    abortActiveAiSearch();
     setSearchInput("");
     setDebouncedQuery("");
+    setAiLoading(false);
+    setAiPendingQuery(null);
+    setAiSnapshot(null);
+    setAiError(null);
     setPlatform("all");
     setPage(1);
     setPreviewIndex(null);
@@ -279,12 +475,16 @@ export function AllSavesLibrary({
     stageRef.current?.scrollTo({ top: 0 });
   };
 
-  const counts = pageData?.counts ?? {
-    total: 0,
-    instagram: 0,
-    x: 0,
-    tiktok: 0,
-  };
+  const counts =
+    isShowingAiResults && aiSnapshot.searchedPlatform === "all"
+      ? aiSnapshot.result.counts
+      : (pageData?.counts ?? {
+          total: 0,
+          instagram: 0,
+          x: 0,
+          youtube: 0,
+          tiktok: 0,
+        });
 
   const platformFilters: {
     id: PlatformFilter;
@@ -300,6 +500,12 @@ export function AllSavesLibrary({
       icon: "instagram",
     },
     { id: "x", label: "X", count: counts.x, icon: "x" },
+    {
+      id: "youtube",
+      label: "YouTube",
+      count: counts.youtube,
+      icon: "youtube",
+    },
     ...(counts.tiktok > 0
       ? [
           {
@@ -335,6 +541,15 @@ export function AllSavesLibrary({
                 platformPrefix="Instagram"
                 onlyWhenAging={platform === "all"}
                 onReimport={() => onOpenImport("instagram")}
+              />
+            )}
+            {(platform === "all" || platform === "youtube") && (
+              <ManualImportFreshness
+                platform="youtube"
+                variant="inline"
+                platformPrefix="YouTube"
+                onlyWhenAging={platform === "all"}
+                onReimport={() => onOpenImport("youtube")}
               />
             )}
           </div>
@@ -378,67 +593,212 @@ export function AllSavesLibrary({
             })}
           </div>
 
-          <form
-            className="all-saves-search"
-            role="search"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const trimmed = searchInput.trim();
-              setDebouncedQuery(trimmed);
-              setPage(1);
-              setPreviewIndex(null);
-            }}
-          >
-            <span className="all-saves-search-icon" aria-hidden="true">
-              <SearchIcon />
-            </span>
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  if (searchInput) {
-                    setSearchInput("");
-                    setDebouncedQuery("");
-                    setPage(1);
-                  } else {
-                    event.currentTarget.blur();
-                  }
-                }
-              }}
-              placeholder="Search captions, creators, #tags, collections…"
-              aria-label="Search across all saves"
-              className="all-saves-search-input"
-            />
-            {searchInput ? (
+          <div className="all-saves-search-group">
+            <div
+              className="all-saves-search-mode"
+              role="group"
+              aria-label="Search mode"
+            >
               <button
                 type="button"
-                data-slot="button"
-                onClick={() => {
-                  setSearchInput("");
-                  setDebouncedQuery("");
+                data-slot="collection-item"
+                aria-pressed={!isAiMode}
+                onClick={() => handleToggleSearchMode("keyword")}
+                className={`all-saves-mode-pill${!isAiMode ? " is-active" : ""}`}
+              >
+                <SearchIcon />
+                <span>Search</span>
+              </button>
+              <button
+                type="button"
+                data-slot="collection-item"
+                aria-pressed={isAiMode}
+                title={
+                  pageData?.aiSearchEnabled === false
+                    ? "AI search (add GEMINI_API_KEY in backend/.env)"
+                    : "Context-aware AI search across your saves"
+                }
+                onClick={() => handleToggleSearchMode("ai")}
+                className={`all-saves-mode-pill${isAiMode ? " is-active" : ""}`}
+              >
+                <SparkIcon />
+                <span>AI</span>
+              </button>
+            </div>
+
+            <form
+              className={`all-saves-search${isAiMode ? " is-ai-mode" : ""}`}
+              role="search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const trimmed = searchInput.trim();
+                if (isAiMode) {
+                  runAiSearch(trimmed, platform);
+                } else {
+                  setDebouncedQuery(trimmed);
                   setPage(1);
                   setPreviewIndex(null);
-                  searchInputRef.current?.focus();
+                }
+              }}
+            >
+              <span className="all-saves-search-icon" aria-hidden="true">
+                {isAiMode ? <SparkIcon /> : <SearchIcon />}
+              </span>
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={searchInput}
+                onChange={(event) => setSearchInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    if (searchInput || isShowingAiPanel) {
+                      handleClearSearch();
+                    } else if (isAiMode) {
+                      handleToggleSearchMode("keyword");
+                    } else {
+                      event.currentTarget.blur();
+                    }
+                  }
                 }}
-                aria-label="Clear search"
-                className="all-saves-search-clear"
-              >
-                <CloseIcon />
-              </button>
-            ) : (
-              <kbd className="all-saves-search-kbd" aria-hidden="true">
-                /
-              </kbd>
-            )}
-          </form>
+                placeholder={
+                  isAiMode
+                    ? "Ask your saves — e.g. any good UI framework?"
+                    : "Search captions, creators, #tags, collections…"
+                }
+                aria-label={
+                  isAiMode
+                    ? "Ask AI across all saves"
+                    : "Search across all saves"
+                }
+                className="all-saves-search-input"
+              />
+              <div className="all-saves-search-actions">
+                {searchInput ? (
+                  <button
+                    type="button"
+                    data-slot="button"
+                    onClick={handleClearSearch}
+                    aria-label="Clear search"
+                    className="all-saves-search-clear"
+                  >
+                    <CloseIcon />
+                  </button>
+                ) : !isAiMode ? (
+                  <kbd className="all-saves-search-kbd" aria-hidden="true">
+                    /
+                  </kbd>
+                ) : null}
+
+                {isAiMode ? (
+                  <button
+                    type="submit"
+                    data-slot="button"
+                    disabled={aiLoading || !searchInput.trim()}
+                    aria-label="Run AI search"
+                    title="Ask AI (Enter)"
+                    className="all-saves-ai-submit"
+                  >
+                    <ArrowReturnIcon />
+                  </button>
+                ) : null}
+              </div>
+            </form>
+          </div>
         </div>
       </header>
 
       <div ref={stageRef} className="viewer-stage all-saves-stage">
-        {!pageData && isFetching ? (
+        {isShowingAiPanel ? (
+          <section
+            className={`all-saves-ai-panel${aiError ? " is-error" : ""}`}
+            aria-live="polite"
+          >
+            <div className="all-saves-ai-panel-head">
+              <div className="all-saves-ai-panel-meta">
+                <span className="all-saves-ai-badge">
+                  <SparkIcon />
+                  <span>AI search</span>
+                </span>
+                {aiLoading ? (
+                  <span className="all-saves-ai-scope">
+                    Searching{" "}
+                    {platform === "all"
+                      ? "across your saves"
+                      : `your ${platformLabel(platform)} saves`}
+                    …
+                  </span>
+                ) : aiSnapshot ? (
+                  <span className="all-saves-ai-scope">
+                    {countFormatter.format(aiVisibleMatches.length)}{" "}
+                    {aiVisibleMatches.length === 1 ? "match" : "matches"}
+                    {" · "}
+                    searched{" "}
+                    {countFormatter.format(aiSnapshot.result.searchedCount)}
+                    {aiSnapshot.result.totalCount >
+                    aiSnapshot.result.searchedCount
+                      ? ` of ${countFormatter.format(aiSnapshot.result.totalCount)}`
+                      : ""}{" "}
+                    {aiSnapshot.result.totalCount === 1 ? "save" : "saves"}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="all-saves-ai-panel-actions">
+                {aiSnapshot && aiSnapshot.searchedPlatform !== "all" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlatform("all");
+                      runAiSearch(aiSnapshot.result.query, "all");
+                    }}
+                    className="all-saves-ai-link"
+                  >
+                    Search all platforms
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => handleToggleSearchMode("keyword")}
+                  className="all-saves-ai-link"
+                >
+                  Exit AI
+                </button>
+              </div>
+            </div>
+
+            {aiLoading ? (
+              <div className="all-saves-ai-loading">
+                <Loader
+                  variant="dots"
+                  size={20}
+                  speed={1}
+                  label="Running AI search…"
+                />
+                <span>
+                  Reading context for “{aiPendingQuery ?? searchInput.trim()}”…
+                </span>
+              </div>
+            ) : aiError ? (
+              <div className="all-saves-ai-error">
+                <p>{aiError}</p>
+                {searchInput.trim() ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => runAiSearch(searchInput, platform)}
+                  >
+                    Try again
+                  </Button>
+                ) : null}
+              </div>
+            ) : aiSnapshot ? (
+              <p className="all-saves-ai-answer">{aiSnapshot.result.answer}</p>
+            ) : null}
+          </section>
+        ) : null}
+
+        {!pageData && isFetching && !isShowingAiResults ? (
           <div className="all-saves-empty" role="status" aria-live="polite">
             <Loader
               variant="dots"
@@ -448,7 +808,7 @@ export function AllSavesLibrary({
             />
             <p>Loading your library…</p>
           </div>
-        ) : error ? (
+        ) : error && !isShowingAiResults ? (
           <div className="viewer-message viewer-error" role="alert">
             <p>{error}</p>
             <Button
@@ -461,7 +821,40 @@ export function AllSavesLibrary({
             </Button>
           </div>
         ) : activeItems.length === 0 ? (
-          hasActiveFilter ? (
+          isShowingAiResults ? (
+            <div className="all-saves-empty">
+              <h2>No matching saves found</h2>
+              <p>
+                {platform !== "all" &&
+                aiSnapshot.searchedPlatform === "all" &&
+                aiSnapshot.result.counts.total > 0
+                  ? `No matches in ${platformLabel(platform)}, but AI found ${countFormatter.format(aiSnapshot.result.counts.total)} across all platforms.`
+                  : `Try rephrasing your question or switch back to keyword search.`}
+              </p>
+              <div className="all-saves-empty-actions">
+                {platform !== "all" &&
+                aiSnapshot.searchedPlatform === "all" &&
+                aiSnapshot.result.counts.total > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleSelectPlatform("all")}
+                  >
+                    Show all {countFormatter.format(aiSnapshot.result.counts.total)}{" "}
+                    matches
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleToggleSearchMode("keyword")}
+                >
+                  Back to all saves
+                </Button>
+              </div>
+            </div>
+          ) : hasActiveFilter ? (
             <div className="all-saves-empty">
               <h2>No matching saves</h2>
               <p>
@@ -470,6 +863,16 @@ export function AllSavesLibrary({
                   : `No saved posts found in ${platformLabel(platform as LibraryPlatform)}.`}
               </p>
               <div className="all-saves-empty-actions">
+                {debouncedQuery ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleAskAiWithQuery(debouncedQuery)}
+                    className="import-primary-button"
+                  >
+                    Ask AI instead
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   variant="outline"
@@ -510,8 +913,8 @@ export function AllSavesLibrary({
           )
         ) : (
           <div
-            className={`all-saves-grid${isFetching ? " is-refreshing" : ""}`}
-            aria-busy={isFetching}
+            className={`all-saves-grid${(isFetching && !isShowingAiResults) || aiLoading ? " is-refreshing" : ""}`}
+            aria-busy={(isFetching && !isShowingAiResults) || aiLoading}
           >
             {activeItems.map((item, index) => {
               const thumbnail = getPreviewThumbnail(item);
@@ -521,6 +924,7 @@ export function AllSavesLibrary({
                 (item.owner_username ? `@${item.owner_username}` : null) ||
                 `${platformLabel(item.platform)} post`;
               const excerpt = item.caption || item.title;
+              const aiReason = aiReasonById.get(item.id) ?? null;
               const visibleCollections = item.collections.slice(0, 2);
               const extraCollections =
                 item.collections.length - visibleCollections.length;
@@ -603,6 +1007,13 @@ export function AllSavesLibrary({
                         No caption stored — open to view post.
                       </p>
                     )}
+
+                    {aiReason ? (
+                      <p className="all-saves-card-ai-reason">
+                        <span className="all-saves-card-ai-dot" aria-hidden="true" />
+                        <span>{aiReason}</span>
+                      </p>
+                    ) : null}
                   </button>
 
                   <div className="all-saves-card-footer">
@@ -648,14 +1059,18 @@ export function AllSavesLibrary({
 
       <footer className="library-footer all-saves-footer">
         <span className="library-footer-position">
-          {pageData && pageData.totalItems > 0
-            ? `Showing ${countFormatter.format(rangeStart)}–${countFormatter.format(rangeEnd)} of ${countFormatter.format(pageData.totalItems)} ${pageData.totalItems === 1 ? "save" : "saves"}${debouncedQuery ? ` matching “${debouncedQuery}”` : ""}`
-            : isFetching
-              ? "Searching your library…"
-              : "No saves to display"}
+          {aiLoading
+            ? "Searching your library with AI…"
+            : isShowingAiResults
+              ? `Showing ${countFormatter.format(aiVisibleMatches.length)} AI-${aiVisibleMatches.length === 1 ? "matched save" : "matched saves"} for “${aiSnapshot.result.query}”`
+              : pageData && pageData.totalItems > 0
+                ? `Showing ${countFormatter.format(rangeStart)}–${countFormatter.format(rangeEnd)} of ${countFormatter.format(pageData.totalItems)} ${pageData.totalItems === 1 ? "save" : "saves"}${debouncedQuery ? ` matching “${debouncedQuery}”` : ""}`
+                : isFetching
+                  ? "Searching your library…"
+                  : "No saves to display"}
         </span>
 
-        {pageData && pageData.totalPages > 1 ? (
+        {!isShowingAiResults && pageData && pageData.totalPages > 1 ? (
           <div className="all-saves-pagination">
             <Button
               type="button"
@@ -682,7 +1097,15 @@ export function AllSavesLibrary({
           </div>
         ) : (
           <span className="all-saves-footer-hint">
-            Press <kbd>/</kbd> to search
+            {isAiMode ? (
+              <>
+                Press <kbd>Enter</kbd> to ask AI
+              </>
+            ) : (
+              <>
+                Press <kbd>/</kbd> to search
+              </>
+            )}
           </span>
         )}
       </footer>
@@ -758,6 +1181,11 @@ export function AllSavesLibrary({
 
               {previewItem.platform === "x" ? (
                 <XPost key={previewItem.id} post={toXPost(previewItem)} />
+              ) : previewItem.platform === "youtube" ? (
+                <YouTubePost
+                  key={previewItem.id}
+                  post={toYouTubeVideo(previewItem)}
+                />
               ) : (
                 <InstagramPost
                   key={previewItem.id}

@@ -1,20 +1,25 @@
-//! Library-wide saved-item listing and cross-platform search handler.
+//! Library-wide saved-item listing, cross-platform keyword search, and context-aware AI search.
 
 use crate::{
+    ai_search::{
+        MAX_AI_SEARCH_CANDIDATES, MAX_AI_SEARCH_QUERY_CHARS, extract_query_keywords,
+    },
     error::ApiError,
     repositories::saved_items::{
-        self as saved_items_repo, LibraryItemsResponse, ListSavedItemsParams,
+        self as saved_items_repo, LibraryItemResponse, LibraryItemsResponse, ListSavedItemsParams,
+        PlatformItemCounts, parse_optional_platform,
     },
     routes::{AppState, no_store_headers},
 };
 use axum::{
     Json,
     extract::{Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
 };
 use rs_auth::axum::extract::CurrentUser;
-use serde::Deserialize;
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, sync::Arc};
+use uuid::Uuid;
 
 /// Query parameters for browsing and searching across all saved items.
 #[derive(Deserialize, Default)]
@@ -27,13 +32,41 @@ pub(crate) struct ListItemsQuery {
     pub(crate) cursor: Option<String>,
 }
 
+/// Request payload for `POST /api/v1/items/ai-search`.
+#[derive(Deserialize)]
+pub(crate) struct AiSearchRequest {
+    pub(crate) query: String,
+    pub(crate) platform: Option<String>,
+}
+
+/// Single AI-matched saved item paired with Gemini's concise explanation.
+#[derive(Serialize)]
+pub(crate) struct AiSearchMatchResponse {
+    pub(crate) item: LibraryItemResponse,
+    pub(crate) reason: String,
+}
+
+/// Response payload for `POST /api/v1/items/ai-search`.
+#[derive(Serialize)]
+pub(crate) struct AiSearchResponse {
+    pub(crate) query: String,
+    pub(crate) answer: String,
+    pub(crate) matches: Vec<AiSearchMatchResponse>,
+    pub(crate) counts: PlatformItemCounts,
+    pub(crate) searched_count: usize,
+    pub(crate) total_count: i64,
+    pub(crate) model: String,
+    pub(crate) input_tokens: u64,
+    pub(crate) cached_tokens: u64,
+}
+
 /// Lists and searches saved items across all platforms for the signed-in user.
 pub(crate) async fn list_items(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Query(query): Query<ListItemsQuery>,
 ) -> Result<(HeaderMap, Json<LibraryItemsResponse>), ApiError> {
-    let response = saved_items_repo::list_saved_items(
+    let mut response = saved_items_repo::list_saved_items(
         &state.pool,
         user.id,
         ListSavedItemsParams {
@@ -46,5 +79,116 @@ pub(crate) async fn list_items(
         },
     )
     .await?;
+    response.ai_search_enabled = state.ai_search_client.is_some();
     Ok((no_store_headers(), Json(response)))
+}
+
+/// Executes a natural-language, context-aware AI search over the signed-in user's saved library.
+pub(crate) async fn ai_search_items(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    Json(payload): Json<AiSearchRequest>,
+) -> Result<(HeaderMap, Json<AiSearchResponse>), ApiError> {
+    let Some(ai_client) = state.ai_search_client.as_ref() else {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "AI search is not configured yet. Add GEMINI_API_KEY to backend/.env and restart the backend.",
+        ));
+    };
+
+    let query = payload.query.trim();
+    if query.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Enter a question or topic to search with AI.",
+        ));
+    }
+    if query.chars().count() > MAX_AI_SEARCH_QUERY_CHARS {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("AI search query must be {MAX_AI_SEARCH_QUERY_CHARS} characters or fewer."),
+        ));
+    }
+
+    let platform_filter = parse_optional_platform(payload.platform.as_deref())?;
+    let keywords = extract_query_keywords(query);
+
+    let (candidates, total_count) = saved_items_repo::list_ai_search_candidates(
+        &state.pool,
+        user.id,
+        platform_filter,
+        &keywords,
+        MAX_AI_SEARCH_CANDIDATES,
+    )
+    .await?;
+
+    let searched_count = candidates.len();
+    let outcome = ai_client
+        .search(query, platform_filter, &candidates)
+        .await?;
+
+    let cache_hit_pct = if outcome.usage.input_tokens > 0 {
+        (outcome.usage.cached_tokens as f64 / outcome.usage.input_tokens as f64) * 100.0
+    } else {
+        0.0
+    };
+    tracing::info!(
+        model = %outcome.model,
+        searched_count,
+        total_count,
+        match_count = outcome.matches.len(),
+        input_tokens = outcome.usage.input_tokens,
+        cached_tokens = outcome.usage.cached_tokens,
+        output_tokens = outcome.usage.output_tokens,
+        cache_hit_pct = format_args!("{cache_hit_pct:.1}%"),
+        "Completed Gemini AI search"
+    );
+
+    let matched_ids: Vec<Uuid> = outcome.matches.iter().map(|entry| entry.item_id).collect();
+    let hydrated =
+        saved_items_repo::fetch_saved_items_by_ids(&state.pool, user.id, &matched_ids).await?;
+    let mut by_id: HashMap<Uuid, LibraryItemResponse> = hydrated
+        .into_iter()
+        .map(|item| (item.id, item))
+        .collect();
+
+    let mut counts = PlatformItemCounts {
+        total: 0,
+        instagram: 0,
+        x: 0,
+        youtube: 0,
+        tiktok: 0,
+    };
+    let mut matches = Vec::with_capacity(outcome.matches.len());
+    for ranked in outcome.matches {
+        if let Some(item) = by_id.remove(&ranked.item_id) {
+            counts.total += 1;
+            match item.platform.as_str() {
+                "instagram" => counts.instagram += 1,
+                "x" => counts.x += 1,
+                "youtube" => counts.youtube += 1,
+                "tiktok" => counts.tiktok += 1,
+                _ => {}
+            }
+            matches.push(AiSearchMatchResponse {
+                item,
+                reason: ranked.reason,
+            });
+        }
+    }
+
+    Ok((
+        no_store_headers(),
+        Json(AiSearchResponse {
+            query: query.to_owned(),
+            answer: outcome.answer,
+            matches,
+            counts,
+            searched_count,
+            total_count,
+            model: outcome.model,
+            input_tokens: outcome.usage.input_tokens,
+            cached_tokens: outcome.usage.cached_tokens,
+        }),
+    ))
 }

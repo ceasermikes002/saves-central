@@ -12,9 +12,9 @@ For backend response details and Instagram embed behavior, see the [frontend int
 | `/login`, `/signup` | Split-panel authentication flows with inline unverified-email recovery and post-signup verification inbox state |
 | `/verify-email` | Consumes single-use verification tokens (`POST /api/v1/auth/verify`), auto-signs in, and provides inline resend recovery |
 | `/forgot-password`, `/reset-password` | Password recovery request (60 s cooldown) and single-use password reset form |
-| `/library` | Protected workspace driven by URL search params (`?view=instagram|x|tiktok|import&platform=...`) with platform libraries and the **Import & sync** workspace |
+| `/library` | Protected workspace driven by URL search params (`?view=all|instagram|x|youtube|tiktok|import&platform=...`) with cross-platform search/AI search, platform libraries, and the **Import & sync** workspace |
 | `/settings/profile` | Profile display-name editor, account library stats, and permanent account deletion |
-| `/settings/instagram` (`/settings/ig`), `/settings/x` | Per-platform collection management and bulk organization for `Other` saves |
+| `/settings/instagram` (`/settings/ig`), `/settings/x`, `/settings/youtube` | Per-platform collection/playlist management and bulk organization for `Other` saves |
 
 ## Platform integrations
 
@@ -25,7 +25,7 @@ The application shell (`app/components/library-workspace.tsx`, `app/components/l
 - Reuse `useSavedLibrary` (`app/hooks/use-saved-library.ts`) for collection loading, pagination, and search.
 - Implement platform-specific post renderers under `app/components/platforms/` (`instagram-post.tsx`, `x-post.tsx`, `tiktok-post.tsx`).
 
-**Instagram** and **X** are live; **TikTok** is a placeholder ready for its backend importer and adapter.
+**Instagram**, **X**, and **YouTube** are live; **TikTok** is a placeholder ready for its backend importer and adapter.
 
 ### Client caching & proxy design
 

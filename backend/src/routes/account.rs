@@ -21,14 +21,13 @@ pub(crate) async fn get_account(
     Ok((no_store_headers(), Json(overview)))
 }
 
-/// Updates the signed-in user's display name.
+/// Updates the signed-in user's display name and/or avatar preference.
 pub(crate) async fn update_account_profile(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Json(payload): Json<UpdateProfilePayload>,
 ) -> Result<(HeaderMap, Json<UpdateProfileResponse>), ApiError> {
-    let updated =
-        account::update_profile_name(&state.pool, user.id, payload.name.as_deref()).await?;
+    let updated = account::update_profile(&state.pool, user.id, &payload).await?;
     Ok((no_store_headers(), Json(UpdateProfileResponse { user: updated })))
 }
 

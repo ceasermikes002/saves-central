@@ -30,17 +30,17 @@ const WORKFLOW_STEPS = [
   {
     number: "1",
     title: "Connect or export your saves",
-    body: "Connect X directly with OAuth or drop in your Instagram JSON export. TikTok support is planned next.",
+    body: "Connect X directly with OAuth, drop in your Instagram JSON export, or upload your YouTube Google Takeout playlist CSVs.",
   },
   {
     number: "2",
     title: "Keep your archive fresh",
-    body: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram JSON snapshots re-import cleanly without duplicates.",
+    body: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram and YouTube exports re-import cleanly without duplicates.",
   },
   {
     number: "3",
     title: "Browse and sort in one place",
-    body: "Step through posts, Reels, and bookmarks by collection without algorithms or clutter, and organize unassigned saves in Other.",
+    body: "Step through posts, Reels, bookmarks, and YouTube videos by collection without algorithms or clutter, and search across everything with keyword or AI search.",
   },
 ] as const;
 
@@ -62,6 +62,13 @@ const PLATFORM_STATUS: readonly {
     id: "x",
     name: "X",
     detail: "OAuth bookmark sync, 14-day auto-refresh, folders, and reader view",
+    status: "Available",
+    available: true,
+  },
+  {
+    id: "youtube",
+    name: "YouTube",
+    detail: "Google Takeout playlist CSVs (Watch Later & playlists) with embeds",
     status: "Available",
     available: true,
   },

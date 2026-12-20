@@ -1,6 +1,7 @@
 //! PostgreSQL queries for cross-platform library browsing and full-library search.
 
 use crate::{
+    ai_search::{AiSearchCandidate, STABLE_AI_SEARCH_PREFIX_LIMIT},
     platforms::instagram::collections::{
         ItemCursor, decode_cursor, encode_cursor, escape_like_pattern,
     },
@@ -21,9 +22,10 @@ pub fn parse_optional_platform(raw: Option<&str>) -> Result<Option<&'static str>
         None | Some("") | Some("all") => Ok(None),
         Some("instagram") => Ok(Some("instagram")),
         Some("x") => Ok(Some("x")),
+        Some("youtube") => Ok(Some("youtube")),
         Some("tiktok") => Ok(Some("tiktok")),
         Some(other) => Err(RepoError::BadRequest(format!(
-            "Unsupported platform '{other}'; expected 'all', 'instagram', 'x', or 'tiktok'"
+            "Unsupported platform '{other}'; expected 'all', 'instagram', 'x', 'youtube', or 'tiktok'"
         ))),
     }
 }
@@ -79,6 +81,7 @@ pub struct PlatformItemCounts {
     pub total: i64,
     pub instagram: i64,
     pub x: i64,
+    pub youtube: i64,
     pub tiktok: i64,
 }
 
@@ -88,6 +91,7 @@ pub struct LibraryItemsResponse {
     pub items: Vec<LibraryItemResponse>,
     pub counts: PlatformItemCounts,
     pub pagination: PageInfo,
+    pub ai_search_enabled: bool,
 }
 
 /// Filter and pagination parameters for `GET /api/v1/items`.
@@ -173,6 +177,7 @@ pub async fn list_saved_items(
         SELECT COUNT(*) AS total,
                COUNT(*) FILTER (WHERE si.platform = 'instagram') AS instagram,
                COUNT(*) FILTER (WHERE si.platform = 'x') AS x,
+               COUNT(*) FILTER (WHERE si.platform = 'youtube') AS youtube,
                COUNT(*) FILTER (WHERE si.platform = 'tiktok') AS tiktok
         FROM saved_items si
         WHERE si.user_id = $1
@@ -221,6 +226,7 @@ pub async fn list_saved_items(
         None => counts.total,
         Some("instagram") => counts.instagram,
         Some("x") => counts.x,
+        Some("youtube") => counts.youtube,
         Some("tiktok") => counts.tiktok,
         Some(_) => 0,
     };
@@ -375,7 +381,316 @@ pub async fn list_saved_items(
             next_cursor,
             has_more,
         },
+        ai_search_enabled: false,
     })
+}
+
+#[derive(sqlx::FromRow)]
+struct AiCandidateRow {
+    id: Uuid,
+    platform: String,
+    caption: Option<String>,
+    title: Option<String>,
+    hashtags: Vec<String>,
+    owner_name: Option<String>,
+    owner_username: Option<String>,
+    saved_at: Option<DateTime<Utc>>,
+    collections: Vec<String>,
+    media_alt_texts: Vec<String>,
+}
+
+/// Fetches a compact catalog of saved items for context-aware AI search, scoped strictly to
+/// `user_id` and the optional `platform_filter`.
+///
+/// Ordering is designed for Gemini 4 implicit prompt caching (95% discount on matching prefixes):
+/// - When the entire scoped library fits within `limit`, items are returned in a deterministic,
+///   query-independent append-stable order (`saved_at ASC NULLS FIRST, id ASC`) so consecutive
+///   questions and newly appended saves preserve the exact same catalog prefix.
+/// - When the library exceeds `limit`, the newest `STABLE_AI_SEARCH_PREFIX_LIMIT` items come first
+///   in deterministic order to preserve prefix cache hits, followed by up to `limit - prefix`
+///   keyword-matched older saves appended at the end right before the volatile user question.
+pub async fn list_ai_search_candidates(
+    pool: &PgPool,
+    user_id: i64,
+    platform_filter: Option<&str>,
+    query_keywords: &[String],
+    limit: i64,
+) -> Result<(Vec<AiSearchCandidate>, i64), RepoError> {
+    let total_in_scope: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM saved_items si
+        WHERE si.user_id = $1
+          AND ($2::text IS NULL OR si.platform = $2)
+        "#,
+    )
+    .bind(user_id)
+    .bind(platform_filter)
+    .fetch_one(pool)
+    .await?;
+
+    if total_in_scope == 0 {
+        return Ok((Vec::new(), 0));
+    }
+
+    let rows = if total_in_scope <= limit {
+        // Entire library fits: keep order 100% independent of the user's query so Gemini's
+        // implicit prefix cache hits across every consecutive search.
+        sqlx::query_as::<_, AiCandidateRow>(
+            r#"
+            SELECT si.id,
+                   si.platform,
+                   si.caption,
+                   si.title,
+                   si.hashtags,
+                   si.owner_name,
+                   si.owner_username,
+                   si.saved_at,
+                   COALESCE(
+                       (
+                           SELECT ARRAY_AGG(c.name ORDER BY c.name)
+                           FROM saved_item_collections sic
+                           INNER JOIN collections c ON c.id = sic.collection_id
+                           WHERE sic.saved_item_id = si.id
+                       ),
+                       '{}'::text[]
+                   ) AS collections,
+                   COALESCE(
+                       (
+                           SELECT ARRAY_AGG(m->>'alt_text')
+                           FROM jsonb_array_elements(
+                               CASE
+                                   WHEN jsonb_typeof(si.raw_data->'media') = 'array'
+                                   THEN si.raw_data->'media'
+                                   ELSE '[]'::jsonb
+                               END
+                           ) AS m
+                           WHERE COALESCE(m->>'alt_text', '') <> ''
+                       ),
+                       '{}'::text[]
+                   ) AS media_alt_texts
+            FROM saved_items si
+            WHERE si.user_id = $1
+              AND ($2::text IS NULL OR si.platform = $2)
+            ORDER BY si.saved_at ASC NULLS FIRST, si.id ASC
+            LIMIT $3
+            "#,
+        )
+        .bind(user_id)
+        .bind(platform_filter)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?
+    } else {
+        // Large library (> limit): keep a deterministic recent prefix first for cache reuse,
+        // then append older keyword-matching saves after the prefix.
+        let prefix_limit = STABLE_AI_SEARCH_PREFIX_LIMIT.min(limit);
+        let tail_limit = (limit - prefix_limit).max(0);
+        let like_patterns: Vec<String> = query_keywords
+            .iter()
+            .map(|kw| format!("%{}%", escape_like_pattern(kw)))
+            .collect();
+
+        sqlx::query_as::<_, AiCandidateRow>(
+            r#"
+            WITH stable_prefix AS (
+                SELECT si.id,
+                       si.platform,
+                       si.caption,
+                       si.title,
+                       si.hashtags,
+                       si.owner_name,
+                       si.owner_username,
+                       si.saved_at,
+                       si.raw_data
+                FROM saved_items si
+                WHERE si.user_id = $1
+                  AND ($2::text IS NULL OR si.platform = $2)
+                ORDER BY si.saved_at DESC NULLS LAST, si.id ASC
+                LIMIT $4
+            ),
+            keyword_tail AS (
+                SELECT si.id,
+                       si.platform,
+                       si.caption,
+                       si.title,
+                       si.hashtags,
+                       si.owner_name,
+                       si.owner_username,
+                       si.saved_at,
+                       si.raw_data
+                FROM saved_items si
+                WHERE si.user_id = $1
+                  AND ($2::text IS NULL OR si.platform = $2)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM stable_prefix sp WHERE sp.id = si.id
+                  )
+                ORDER BY
+                    CASE
+                        WHEN cardinality($3::text[]) > 0 AND EXISTS (
+                            SELECT 1
+                            FROM unnest($3::text[]) AS pat
+                            WHERE fold_search_text(si.caption) ILIKE fold_search_text(pat) ESCAPE '\'
+                               OR fold_search_text(si.title) ILIKE fold_search_text(pat) ESCAPE '\'
+                               OR fold_search_text(si.owner_name) ILIKE fold_search_text(pat) ESCAPE '\'
+                               OR fold_search_text(si.owner_username) ILIKE fold_search_text(pat) ESCAPE '\'
+                               OR EXISTS (
+                                   SELECT 1 FROM unnest(si.hashtags) AS tag
+                                   WHERE fold_search_text(tag) ILIKE fold_search_text(pat) ESCAPE '\'
+                               )
+                               OR EXISTS (
+                                   SELECT 1
+                                   FROM saved_item_collections sic
+                                   INNER JOIN collections c ON c.id = sic.collection_id
+                                   WHERE sic.saved_item_id = si.id
+                                     AND fold_search_text(c.name) ILIKE fold_search_text(pat) ESCAPE '\'
+                               )
+                        )
+                        THEN 0
+                        ELSE 1
+                    END ASC,
+                    si.saved_at DESC NULLS LAST,
+                    si.id ASC
+                LIMIT $5
+            ),
+            combined AS (
+                SELECT 0 AS bucket, sp.* FROM stable_prefix sp
+                UNION ALL
+                SELECT 1 AS bucket, kt.* FROM keyword_tail kt
+            )
+            SELECT c_item.id,
+                   c_item.platform,
+                   c_item.caption,
+                   c_item.title,
+                   c_item.hashtags,
+                   c_item.owner_name,
+                   c_item.owner_username,
+                   c_item.saved_at,
+                   COALESCE(
+                       (
+                           SELECT ARRAY_AGG(col.name ORDER BY col.name)
+                           FROM saved_item_collections sic
+                           INNER JOIN collections col ON col.id = sic.collection_id
+                           WHERE sic.saved_item_id = c_item.id
+                       ),
+                       '{}'::text[]
+                   ) AS collections,
+                   COALESCE(
+                       (
+                           SELECT ARRAY_AGG(m->>'alt_text')
+                           FROM jsonb_array_elements(
+                               CASE
+                                   WHEN jsonb_typeof(c_item.raw_data->'media') = 'array'
+                                   THEN c_item.raw_data->'media'
+                                   ELSE '[]'::jsonb
+                               END
+                           ) AS m
+                           WHERE COALESCE(m->>'alt_text', '') <> ''
+                       ),
+                       '{}'::text[]
+                   ) AS media_alt_texts
+            FROM combined c_item
+            ORDER BY c_item.bucket ASC, c_item.saved_at ASC NULLS FIRST, c_item.id ASC
+            "#,
+        )
+        .bind(user_id)
+        .bind(platform_filter)
+        .bind(&like_patterns)
+        .bind(prefix_limit)
+        .bind(tail_limit)
+        .fetch_all(pool)
+        .await?
+    };
+
+    let candidates = rows
+        .into_iter()
+        .map(|row| AiSearchCandidate {
+            id: row.id,
+            platform: row.platform,
+            caption: row.caption,
+            title: row.title,
+            hashtags: row.hashtags,
+            owner_name: row.owner_name,
+            owner_username: row.owner_username,
+            collections: row.collections,
+            saved_at: row.saved_at,
+            media_alt_texts: row.media_alt_texts,
+        })
+        .collect();
+
+    Ok((candidates, total_in_scope))
+}
+
+/// Hydrates full `LibraryItemResponse` records for a set of authoritative `ids` owned by `user_id`.
+pub async fn fetch_saved_items_by_ids(
+    pool: &PgPool,
+    user_id: i64,
+    ids: &[Uuid],
+) -> Result<Vec<LibraryItemResponse>, RepoError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let rows = sqlx::query_as::<_, LibraryItemRow>(
+        r#"
+        SELECT si.id,
+               si.platform,
+               si.external_id,
+               si.url,
+               si.canonical_url,
+               si.caption,
+               si.title,
+               si.hashtags,
+               si.owner_name,
+               si.owner_username,
+               si.owner_url,
+               si.saved_at,
+               COALESCE(
+                   (
+                       SELECT jsonb_agg(
+                           jsonb_build_object(
+                               'id', c.id::text,
+                               'name', c.name,
+                               'source', c.source
+                           )
+                           ORDER BY c.name
+                       )
+                       FROM saved_item_collections sic
+                       INNER JOIN collections c ON c.id = sic.collection_id
+                       WHERE sic.saved_item_id = si.id
+                   ),
+                   '[]'::jsonb
+               ) AS collections,
+               si.raw_data
+        FROM saved_items si
+        WHERE si.user_id = $1
+          AND si.id = ANY($2::uuid[])
+        "#,
+    )
+    .bind(user_id)
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| LibraryItemResponse {
+            id: row.id,
+            platform: row.platform,
+            external_id: row.external_id,
+            url: row.url,
+            canonical_url: row.canonical_url,
+            caption: row.caption,
+            title: row.title,
+            hashtags: row.hashtags,
+            owner_name: row.owner_name,
+            owner_username: row.owner_username,
+            owner_url: row.owner_url,
+            saved_at: row.saved_at,
+            collections: row.collections.0,
+            raw_data: row.raw_data,
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -393,10 +708,14 @@ mod tests {
         );
         assert_eq!(parse_optional_platform(Some("x")).ok(), Some(Some("x")));
         assert_eq!(
+            parse_optional_platform(Some("youtube")).ok(),
+            Some(Some("youtube"))
+        );
+        assert_eq!(
             parse_optional_platform(Some("tiktok")).ok(),
             Some(Some("tiktok"))
         );
-        assert!(parse_optional_platform(Some("youtube")).is_err());
+        assert!(parse_optional_platform(Some("reddit")).is_err());
     }
 
     #[test]

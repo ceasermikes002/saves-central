@@ -41,6 +41,11 @@ const SETTINGS_TABS: readonly SettingsTab[] = [
     heading: "Instagram collections",
   },
   { href: "/settings/x", label: "X", heading: "X collections" },
+  {
+    href: "/settings/youtube",
+    label: "YouTube",
+    heading: "YouTube playlists",
+  },
 ] as const;
 
 interface SettingsShellProps {

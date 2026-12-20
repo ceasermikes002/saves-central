@@ -7,6 +7,7 @@ pub(crate) mod items;
 pub(crate) mod x;
 
 use crate::{
+    ai_search::GeminiSearchClient,
     auth::{self, PgAuthState},
     logging,
     platforms::x::{client::XApiClient, crypto::TokenCipher},
@@ -32,6 +33,7 @@ pub(crate) struct AppState {
     pub(crate) auth_cookie_secure: bool,
     pub(crate) x_client: Option<XApiClient>,
     pub(crate) x_cipher: TokenCipher,
+    pub(crate) ai_search_client: Option<GeminiSearchClient>,
 }
 
 /// Optional platform query parameter (defaults to `"instagram"` for backward compatibility).
@@ -78,6 +80,7 @@ pub(crate) fn build_app(
         .route("/account/profile", patch(account::update_account_profile))
         .route("/imports/status", get(imports::get_import_status))
         .route("/imports/instagram", post(imports::import_instagram))
+        .route("/imports/youtube", post(imports::import_youtube))
         .route("/imports/{id}", get(imports::get_batch))
         .route("/integrations/x/status", get(x::get_x_status))
         .route("/integrations/x/connect", post(x::connect_x))
@@ -101,6 +104,7 @@ pub(crate) fn build_app(
             delete(collections::undo_collection_item),
         )
         .route("/items", get(items::list_items))
+        .route("/items/ai-search", post(items::ai_search_items))
         .route("/items/{item_id}/move", post(collections::reassign_item))
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
         .with_state(app_state);

@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import type { AvatarPack } from "@winkfold/avatars";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
@@ -12,8 +13,19 @@ import {
   updateAccountProfile,
   type AccountOverview,
 } from "../lib/account-api";
+import {
+  DEFAULT_AVATAR_SHAPE,
+  getEditableWinkfoldConfig,
+  parseUserAvatarImage,
+  pickRandomAvatarConfig,
+  resolveActiveAvatarMeta,
+  serializeWinkfoldAvatarConfig,
+  type WinkfoldAvatarConfig,
+} from "../lib/avatar";
+import { AvatarCustomizer } from "./avatar-customizer";
 import { PasswordInput } from "./password-input";
 import { useSettingsUser } from "./settings-shell";
+import { UserAvatar } from "./user-avatar";
 
 const MAX_DISPLAY_NAME_LENGTH = 80;
 const DELETE_CONFIRMATION_WORD = "DELETE";
@@ -25,15 +37,6 @@ function formatMemberDate(iso: string | null): string | null {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(
     parsed,
   );
-}
-
-function getInitials(name: string | null, email: string): string {
-  const source = name?.trim() || email.split("@")[0] || "SC";
-  const parts = source.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase();
 }
 
 export function ProfileSettingsView() {
@@ -48,6 +51,17 @@ export function ProfileSettingsView() {
   const [savingName, setSavingName] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const [avatarDraft, setAvatarDraft] = useState<WinkfoldAvatarConfig>(() =>
+    getEditableWinkfoldConfig(user.image),
+  );
+  const [avatarPack, setAvatarPack] = useState<AvatarPack>(
+    () => resolveActiveAvatarMeta(user).pack,
+  );
+  const [savingAvatar, setSavingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const [avatarNotice, setAvatarNotice] = useState<string | null>(null);
 
   const [deleteExpanded, setDeleteExpanded] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
@@ -104,6 +118,7 @@ export function ProfileSettingsView() {
         current ? { ...current, user: updated } : current,
       );
       setSaveNotice("Profile updated.");
+      router.refresh();
     } catch (caught) {
       setSaveError(
         caught instanceof Error
@@ -146,6 +161,75 @@ export function ProfileSettingsView() {
   const currentSavedName = (activeUser.name ?? "").trim();
   const hasNameChanges = normalizedDraft !== currentSavedName;
 
+  const parsedSavedAvatar = parseUserAvatarImage(activeUser.image);
+  const savedAvatarImage =
+    parsedSavedAvatar.kind === "winkfold"
+      ? serializeWinkfoldAvatarConfig(parsedSavedAvatar.config)
+      : parsedSavedAvatar.kind === "url"
+        ? parsedSavedAvatar.url
+        : null;
+  const draftAvatarImage = serializeWinkfoldAvatarConfig(avatarDraft);
+  const hasAvatarChanges = draftAvatarImage !== savedAvatarImage;
+
+  const openAvatarCustomizer = () => {
+    const initialConfig = getEditableWinkfoldConfig(activeUser.image);
+    setAvatarDraft(initialConfig);
+    setAvatarPack(resolveActiveAvatarMeta(activeUser, initialConfig).pack);
+    setAvatarError(null);
+    setAvatarNotice(null);
+    setAvatarOpen(true);
+  };
+
+  const closeAvatarCustomizer = () => {
+    setAvatarOpen(false);
+    setAvatarDraft(getEditableWinkfoldConfig(activeUser.image));
+    setAvatarError(null);
+  };
+
+  const handleSaveAvatar = async () => {
+    if (savingAvatar || !hasAvatarChanges) return;
+
+    setSavingAvatar(true);
+    setAvatarError(null);
+    setAvatarNotice(null);
+
+    try {
+      const updated = await updateAccountProfile({
+        image: draftAvatarImage,
+      });
+      setUser(updated);
+      setOverview((current) =>
+        current ? { ...current, user: updated } : current,
+      );
+      setAvatarDraft(getEditableWinkfoldConfig(updated.image));
+      setAvatarOpen(false);
+      setAvatarNotice("Avatar updated.");
+      router.refresh();
+    } catch (caught) {
+      setAvatarError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not update your avatar.",
+      );
+    } finally {
+      setSavingAvatar(false);
+    }
+  };
+
+  const handleShuffleAvatar = () => {
+    const randomized = pickRandomAvatarConfig(avatarDraft);
+    setAvatarDraft(randomized);
+    setAvatarPack(resolveActiveAvatarMeta(activeUser, randomized).pack);
+    setAvatarError(null);
+  };
+
+  const handleResetAvatar = () => {
+    const resetConfig: WinkfoldAvatarConfig = { shape: DEFAULT_AVATAR_SHAPE };
+    setAvatarDraft(resetConfig);
+    setAvatarPack(resolveActiveAvatarMeta(activeUser, resetConfig).pack);
+    setAvatarError(null);
+  };
+
   const canConfirmDelete =
     deleteConfirmation.trim() === DELETE_CONFIRMATION_WORD &&
     (!hasPassword || deletePassword.length > 0) &&
@@ -173,9 +257,16 @@ export function ProfileSettingsView() {
 
         <div className="settings-card">
           <div className="profile-identity-row">
-            <span className="profile-avatar-mark" aria-hidden="true">
-              {getInitials(activeUser.name, activeUser.email)}
-            </span>
+            <div className="profile-avatar-frame">
+              <UserAvatar
+                user={activeUser}
+                size={56}
+                interactive
+                motion="auto"
+                overrideConfig={avatarOpen ? avatarDraft : undefined}
+                label={`${activeUser.name?.trim() || activeUser.email} profile avatar`}
+              />
+            </div>
             <div className="profile-identity-copy">
               <div className="profile-identity-name-row">
                 <strong>{activeUser.name?.trim() || activeUser.email}</strong>
@@ -192,7 +283,43 @@ export function ProfileSettingsView() {
               </div>
               <span className="profile-identity-email">{activeUser.email}</span>
             </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={avatarOpen ? closeAvatarCustomizer : openAvatarCustomizer}
+              aria-expanded={avatarOpen}
+              className="profile-avatar-edit-button"
+            >
+              {avatarOpen ? "Close" : "Change avatar"}
+            </Button>
           </div>
+
+          {avatarNotice && !avatarOpen && (
+            <p className="import-notice" role="status">
+              {avatarNotice}
+            </p>
+          )}
+
+          {avatarOpen && (
+            <AvatarCustomizer
+              user={activeUser}
+              draft={avatarDraft}
+              activePack={avatarPack}
+              saving={savingAvatar}
+              hasChanges={hasAvatarChanges}
+              error={avatarError}
+              onChangeDraft={(next) => {
+                setAvatarDraft(next);
+                setAvatarError(null);
+              }}
+              onChangePack={setAvatarPack}
+              onShuffle={handleShuffleAvatar}
+              onReset={handleResetAvatar}
+              onSave={() => void handleSaveAvatar()}
+              onCancel={closeAvatarCustomizer}
+            />
+          )}
 
           <form className="settings-form" onSubmit={handleSaveProfile}>
             <div className="settings-field">
@@ -312,6 +439,32 @@ export function ProfileSettingsView() {
                   {(overview?.stats.xCollections ?? 0) === 1
                     ? "collection"
                     : "collections"}
+                </p>
+              </div>
+
+              <div className="profile-platform-tile">
+                <div className="profile-platform-tile-head">
+                  <strong>YouTube</strong>
+                  <Link
+                    href="/settings/youtube"
+                    className="settings-inline-link"
+                  >
+                    Organize
+                  </Link>
+                </div>
+                <p className="profile-platform-tile-stats">
+                  {countFormatter.format(overview?.stats.youtubeItems ?? 0)}{" "}
+                  saved{" "}
+                  {(overview?.stats.youtubeItems ?? 0) === 1
+                    ? "video"
+                    : "videos"}{" "}
+                  across{" "}
+                  {countFormatter.format(
+                    overview?.stats.youtubeCollections ?? 0,
+                  )}{" "}
+                  {(overview?.stats.youtubeCollections ?? 0) === 1
+                    ? "playlist"
+                    : "playlists"}
                 </p>
               </div>
             </div>

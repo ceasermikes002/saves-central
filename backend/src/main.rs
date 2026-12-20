@@ -1,6 +1,7 @@
 //! HTTP API for importing Instagram & X saves, managing manual collections, and browsing saved posts.
 
 mod account;
+mod ai_search;
 mod auth;
 mod config;
 mod db;
@@ -13,6 +14,7 @@ mod postgres_integration_tests;
 mod repositories;
 mod routes;
 
+use ai_search::GeminiSearchClient;
 use config::AppConfig;
 use platforms::x::{client::XApiClient, crypto::TokenCipher, importer as x_importer};
 use routes::{AppState, build_app};
@@ -47,6 +49,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let ai_search_client = match config.gemini.clone() {
+        Some(gemini_config) => {
+            let client = GeminiSearchClient::new(gemini_config)?;
+            tracing::info!(gemini_model = client.model(), "Gemini AI search enabled");
+            Some(client)
+        }
+        None => {
+            tracing::info!("GEMINI_API_KEY not set; AI search disabled");
+            None
+        }
+    };
+
     let auth_state = auth::build_auth_state(pool.clone(), &config)?;
     let email_provider = auth_state.service.email.provider_name();
     let app_state = AppState {
@@ -55,6 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth_cookie_secure: config.auth_cookie_secure,
         x_client: x_client.clone(),
         x_cipher,
+        ai_search_client: ai_search_client.clone(),
     };
     let app = build_app(app_state, auth_state, config.max_import_body_bytes);
 
@@ -70,6 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         email_provider,
         email_verification_required = config.auth_require_email_verification,
         x_integration_enabled = x_client.is_some(),
+        ai_search_enabled = ai_search_client.is_some(),
         "Saves Central backend listening"
     );
     axum::serve(listener, app).await?;

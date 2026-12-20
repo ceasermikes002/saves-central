@@ -39,6 +39,7 @@ async fn verifies_account_profile_and_deletion_flow() {
                 auth_cookie_secure: false,
                 x_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                ai_search_client: None,
             };
             let app = build_app(app_state, auth_state, config::DEFAULT_MAX_IMPORT_BODY_BYTES);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -96,7 +97,7 @@ async fn verifies_account_profile_and_deletion_flow() {
             assert_eq!(overview["has_password"], true);
             assert_eq!(overview["stats"]["instagram_collections"], 1);
 
-            // PATCH /api/v1/account/profile updates name.
+            // PATCH /api/v1/account/profile updates name without altering image.
             let (status, _, body) = send_http_request(
                 addr,
                 "PATCH",
@@ -108,6 +109,51 @@ async fn verifies_account_profile_and_deletion_flow() {
             assert_eq!(status, 200);
             let updated: Value = serde_json::from_str(&body).expect("updated JSON");
             assert_eq!(updated["user"]["name"], "Updated Name");
+            assert!(updated["user"]["image"].is_null());
+
+            // PATCH /api/v1/account/profile updates avatar image without altering name.
+            let (status, _, body) = send_http_request(
+                addr,
+                "PATCH",
+                "/api/v1/account/profile",
+                Some(&cookie),
+                Some(
+                    r#"{"image":"winkfold:v1?shape=circle&avatar=blocks/zen-bliss&colors=vivid"}"#,
+                ),
+            )
+            .await;
+            assert_eq!(status, 200);
+            let updated: Value = serde_json::from_str(&body).expect("updated avatar JSON");
+            assert_eq!(updated["user"]["name"], "Updated Name");
+            assert_eq!(
+                updated["user"]["image"],
+                "winkfold:v1?avatar=blocks/zen-bliss&colors=vivid&shape=circle"
+            );
+
+            // Reject invalid avatar strings.
+            let (status, _, _) = send_http_request(
+                addr,
+                "PATCH",
+                "/api/v1/account/profile",
+                Some(&cookie),
+                Some(r#"{"image":"https://untrusted.example/avatar.png"}"#),
+            )
+            .await;
+            assert_eq!(status, 400);
+
+            // Clearing image via null resets it back to default without touching name.
+            let (status, _, body) = send_http_request(
+                addr,
+                "PATCH",
+                "/api/v1/account/profile",
+                Some(&cookie),
+                Some(r#"{"image":null}"#),
+            )
+            .await;
+            assert_eq!(status, 200);
+            let cleared: Value = serde_json::from_str(&body).expect("cleared avatar JSON");
+            assert_eq!(cleared["user"]["name"], "Updated Name");
+            assert!(cleared["user"]["image"].is_null());
 
             // DELETE /api/v1/account rejects wrong confirmation and wrong password.
             let (status, _, _) = send_http_request(

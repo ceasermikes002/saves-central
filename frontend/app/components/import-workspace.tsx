@@ -27,6 +27,7 @@ import { platforms, type PlatformId } from "../platforms/platform-registry";
 import { ManualImportFreshness } from "./manual-import-freshness";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { XImportPanel } from "./x-import-panel";
+import { YouTubeImportPanel } from "./youtube-import-panel";
 
 type InstagramSlotId = "saved_posts" | "saved_collections";
 
@@ -91,6 +92,17 @@ const IMPORT_PROFILES: Record<PlatformId, ImportPlatformProfile> = {
       "Connect your X account via OAuth 2.0 PKCE to import your existing bookmarks (up to X's 800 most recent).",
       "Saves Central syncs automatically every 14 days and supports manual refresh once every 24 hours.",
       "X Premium bookmark folders import automatically; non-Premium saves land in Other for manual collections.",
+    ],
+  },
+  youtube: {
+    id: "youtube",
+    label: "YouTube",
+    supported: true,
+    subtitle: "Takeout CSVs",
+    exportSteps: [
+      "Open takeout.google.com, deselect all, and select only YouTube and YouTube Music → playlists.",
+      "Unzip the export and open Takeout/YouTube and YouTube Music/playlists/.",
+      "Upload playlists.csv (optional) along with one or more *-videos.csv files such as Watch later-videos.csv.",
     ],
   },
 };
@@ -582,6 +594,8 @@ export function ImportWorkspace({
 
           {selectedPlatform === "x" ? (
             <XImportPanel onOpenLibrary={onOpenLibrary} />
+          ) : selectedPlatform === "youtube" ? (
+            <YouTubeImportPanel onOpenLibrary={onOpenLibrary} />
           ) : !profile.supported ? (
             <section className="import-section" aria-labelledby="import-unavailable-heading">
               <div className="import-card import-unavailable-card">

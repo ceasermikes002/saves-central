@@ -16,9 +16,10 @@ pub fn parse_platform(raw: Option<&str>) -> Result<&'static str, RepoError> {
     match raw.map(str::trim) {
         None | Some("") | Some("instagram") => Ok("instagram"),
         Some("x") => Ok("x"),
+        Some("youtube") => Ok("youtube"),
         Some("tiktok") => Ok("tiktok"),
         Some(other) => Err(RepoError::BadRequest(format!(
-            "Unsupported platform '{other}'; expected 'instagram', 'x', or 'tiktok'"
+            "Unsupported platform '{other}'; expected 'instagram', 'x', 'youtube', or 'tiktok'"
         ))),
     }
 }

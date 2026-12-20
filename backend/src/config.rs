@@ -21,6 +21,17 @@ pub const DEFAULT_RESEND_FROM_EMAIL: &str = "Saves Central <onboarding@resend.de
 /// Default Resend HTTP API origin.
 pub const DEFAULT_RESEND_API_BASE_URL: &str = "https://api.resend.com";
 
+/// Default Gemini model used for context-aware library AI search.
+/// Gemini Helium delivers Gemini 4 intelligence with ~1s latency for interactive search.
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-helium";
+
+/// High-throughput fallback Gemini model used automatically when the primary model times out
+/// or returns a transient `503 Service Unavailable` during demand spikes.
+pub const DEFAULT_GEMINI_FALLBACK_MODEL: &str = "gemini-3.5-flash-lite";
+
+/// Default Gemini Interactions API origin.
+pub const DEFAULT_GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com";
+
 /// Default local frontend origin used for post-OAuth and email-verification redirects when `FRONTEND_URL` is unset.
 pub const DEFAULT_FRONTEND_URL: &str = "http://localhost:3000";
 
@@ -62,6 +73,24 @@ impl fmt::Debug for ResendConfig {
         f.debug_struct("ResendConfig")
             .field("api_key", &"[redacted]")
             .field("from", &self.from)
+            .field("api_base_url", &self.api_base_url)
+            .finish()
+    }
+}
+
+/// Gemini API credentials and model settings for context-aware AI search.
+#[derive(Clone)]
+pub struct GeminiConfig {
+    pub api_key: String,
+    pub model: String,
+    pub api_base_url: String,
+}
+
+impl fmt::Debug for GeminiConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GeminiConfig")
+            .field("api_key", &"[redacted]")
+            .field("model", &self.model)
             .field("api_base_url", &self.api_base_url)
             .finish()
     }
@@ -157,6 +186,7 @@ pub struct AppConfig {
     pub auth_cookie_secure: bool,
     pub auth_require_email_verification: bool,
     pub resend: Option<ResendConfig>,
+    pub gemini: Option<GeminiConfig>,
     pub frontend_url: String,
     pub x_oauth: Option<XOAuthConfig>,
 }
@@ -213,6 +243,7 @@ impl AppConfig {
             resolve_frontend_url(optional_non_empty("FRONTEND_URL"), auth_cookie_secure)?;
 
         let resend = load_resend_config();
+        let gemini = load_gemini_config();
 
         // Enable email verification automatically when Resend is configured so production
         // and configured dev setups verify signups by default; allow explicit override via env.
@@ -237,6 +268,7 @@ impl AppConfig {
             auth_cookie_secure,
             auth_require_email_verification,
             resend,
+            gemini,
             frontend_url,
             x_oauth,
         })
@@ -256,6 +288,23 @@ fn load_resend_config() -> Option<ResendConfig> {
     Some(ResendConfig {
         api_key,
         from,
+        api_base_url,
+    })
+}
+
+/// Loads optional Gemini API settings for context-aware AI search.
+fn load_gemini_config() -> Option<GeminiConfig> {
+    let api_key = optional_non_empty("GEMINI_API_KEY")?;
+    let model = optional_non_empty("GEMINI_MODEL")
+        .unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_owned());
+    let api_base_url = optional_non_empty("GEMINI_API_BASE_URL")
+        .unwrap_or_else(|| DEFAULT_GEMINI_API_BASE_URL.to_owned())
+        .trim_end_matches('/')
+        .to_owned();
+
+    Some(GeminiConfig {
+        api_key,
+        model,
         api_base_url,
     })
 }

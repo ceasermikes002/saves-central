@@ -2,6 +2,7 @@
 
 use crate::{
     account::AccountError,
+    ai_search::AiSearchError,
     platforms::x::{client::XApiError, importer::XSyncError},
     repositories::collections::RepoError,
 };
@@ -91,6 +92,58 @@ impl From<XSyncError> for ApiError {
                 Self::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal database error",
+                )
+            }
+        }
+    }
+}
+
+impl From<AiSearchError> for ApiError {
+    fn from(error: AiSearchError) -> Self {
+        match error {
+            AiSearchError::RateLimited => {
+                Self::new(StatusCode::TOO_MANY_REQUESTS, error.to_string())
+            }
+            AiSearchError::ServiceUnavailable(detail) => {
+                tracing::warn!(error = %detail, "Gemini AI search temporarily unavailable");
+                Self::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Gemini is experiencing temporary high demand. Please try again in a moment.",
+                )
+            }
+            AiSearchError::Timeout(detail) => {
+                tracing::warn!(error = %detail, "Gemini AI search timed out");
+                Self::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "AI search timed out while waiting on Gemini. Please try again.",
+                )
+            }
+            AiSearchError::Unauthorized(detail) => {
+                tracing::error!(error = %detail, "Gemini AI search rejected API credentials");
+                Self::new(
+                    StatusCode::BAD_GATEWAY,
+                    "AI search could not authenticate with Gemini. Check GEMINI_API_KEY and its API restrictions.",
+                )
+            }
+            AiSearchError::Upstream(detail) => {
+                tracing::error!(error = %detail, "Gemini AI search upstream error");
+                Self::new(
+                    StatusCode::BAD_GATEWAY,
+                    "AI search failed while talking to Gemini. Please try again.",
+                )
+            }
+            AiSearchError::InvalidResponse(detail) => {
+                tracing::error!(error = %detail, "Gemini AI search returned invalid response");
+                Self::new(
+                    StatusCode::BAD_GATEWAY,
+                    "AI search received an unexpected response. Please try again.",
+                )
+            }
+            AiSearchError::Network(detail) => {
+                tracing::error!(error = %detail, "Gemini AI search network error");
+                Self::new(
+                    StatusCode::BAD_GATEWAY,
+                    "Could not reach Gemini for AI search. Please try again.",
                 )
             }
         }

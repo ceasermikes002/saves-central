@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { connection } from "next/server";
 import type { AuthUser } from "../auth-api";
 import { SESSION_COOKIE_NAME } from "../auth-redirect";
 import { isRecord } from "../saved-library-api";
@@ -12,8 +13,13 @@ export type ServerSessionResult =
 /**
  * Verifies the incoming request's `rs-auth` session cookie directly against the Rust backend
  * inside a Server Component so protected routes enforce auth before rendering any workspace UI.
+ *
+ * Calls `connection()` before reading cookies or fetching so Next.js 16.5 partial prefetching
+ * defers live session verification to the dynamic request stage instead of executing `fetch()`
+ * (and its internal `Date.now()` instrumentation) inside a runtime prerender shell.
  */
 export async function getServerSession(): Promise<ServerSessionResult> {
+  await connection();
   const cookieStore = await cookies();
   const sessionCookie = cookieStore.get(SESSION_COOKIE_NAME);
   if (!sessionCookie) {

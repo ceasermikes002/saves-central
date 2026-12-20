@@ -17,6 +17,9 @@ importers:
       '@web-kits/audio':
         specifier: ^0.2.0
         version: 0.2.0(react@19.3.1)
+      '@winkfold/avatars':
+        specifier: ^2.4.0
+        version: 2.4.0(react@19.3.1)
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -915,6 +918,15 @@ packages:
     hasBin: true
     peerDependencies:
       react: '>=18'
+    peerDependenciesMeta:
+      react:
+        optional: true
+
+  '@winkfold/avatars@2.4.0':
+    resolution: {integrity: sha512-RB6oXRORS7eN9EZE2QeVxEK8oBBm1YVQ4r09DuN5PMrkpADIOARMJa4nksGMl2r/BDqTV7KFnBnrBlNFu102bw==}
+    engines: {node: '>=18.0.0'}
+    peerDependencies:
+      react: '>=18.0.0'
     peerDependenciesMeta:
       react:
         optional: true
@@ -2857,6 +2869,10 @@ snapshots:
     dependencies:
       '@clack/prompts': 0.9.1
       picocolors: 1.1.1
+    optionalDependencies:
+      react: 19.3.1
+
+  '@winkfold/avatars@2.4.0(react@19.3.1)':
     optionalDependencies:
       react: 19.3.1
 

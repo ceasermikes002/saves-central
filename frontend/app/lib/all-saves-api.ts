@@ -1,3 +1,4 @@
+import { buildLoginRedirectPath } from "./auth-redirect";
 import type { InstagramSavedPost } from "./platforms/instagram-api";
 import type {
   XMediaAttachment,
@@ -5,8 +6,13 @@ import type {
   XSavedPost,
 } from "./platforms/x-api";
 import {
+  extractYouTubeVideoId,
+  type YouTubeSavedVideo,
+} from "./platforms/youtube-api";
+import {
   ApiRequestError,
   cacheRequest,
+  clearApiResponseCache,
   isRecord,
   requestJson,
 } from "./saved-library-api";
@@ -44,6 +50,7 @@ export interface PlatformItemCounts {
   total: number;
   instagram: number;
   x: number;
+  youtube: number;
   tiktok: number;
 }
 
@@ -55,6 +62,28 @@ export interface AllSavesPage {
   totalItems: number;
   totalPages: number;
   hasMore: boolean;
+  aiSearchEnabled: boolean;
+}
+
+export interface AiSearchMatch {
+  item: AllSavesItem;
+  reason: string;
+}
+
+export interface AiSearchResult {
+  query: string;
+  answer: string;
+  matches: AiSearchMatch[];
+  counts: PlatformItemCounts;
+  searchedCount: number;
+  totalCount: number;
+  model: string;
+}
+
+export interface AiSearchOptions {
+  query: string;
+  platform?: PlatformFilter;
+  signal?: AbortSignal;
 }
 
 export interface ListAllSavesOptions {
@@ -81,7 +110,12 @@ function nullableNumber(value: unknown): number | null {
 }
 
 function parsePlatform(value: unknown): LibraryPlatform {
-  if (value === "instagram" || value === "x" || value === "tiktok") {
+  if (
+    value === "instagram" ||
+    value === "x" ||
+    value === "youtube" ||
+    value === "tiktok"
+  ) {
     return value;
   }
   throw new Error("The library response contained an unsupported platform.");
@@ -218,6 +252,7 @@ function parseAllSavesPage(value: unknown): AllSavesPage {
       total: parseCount(value.counts.total),
       instagram: parseCount(value.counts.instagram),
       x: parseCount(value.counts.x),
+      youtube: parseCount(value.counts.youtube),
       tiktok: parseCount(value.counts.tiktok),
     },
     page,
@@ -229,6 +264,49 @@ function parseAllSavesPage(value: unknown): AllSavesPage {
         : items.length,
     totalPages,
     hasMore: Boolean(hasMore),
+    aiSearchEnabled: Boolean(value.ai_search_enabled),
+  };
+}
+
+function parseAiSearchResult(value: unknown): AiSearchResult {
+  if (
+    !isRecord(value) ||
+    typeof value.query !== "string" ||
+    typeof value.answer !== "string" ||
+    !Array.isArray(value.matches) ||
+    !isRecord(value.counts)
+  ) {
+    throw new Error("The AI search response was invalid.");
+  }
+
+  const matches: AiSearchMatch[] = [];
+  for (const entry of value.matches) {
+    if (!isRecord(entry) || !isRecord(entry.item)) {
+      continue;
+    }
+    matches.push({
+      item: parseItem(entry.item),
+      reason:
+        typeof entry.reason === "string" && entry.reason.trim().length > 0
+          ? entry.reason.trim()
+          : "Matches your search context.",
+    });
+  }
+
+  return {
+    query: value.query,
+    answer: value.answer,
+    matches,
+    counts: {
+      total: parseCount(value.counts.total),
+      instagram: parseCount(value.counts.instagram),
+      x: parseCount(value.counts.x),
+      youtube: parseCount(value.counts.youtube),
+      tiktok: parseCount(value.counts.tiktok),
+    },
+    searchedCount: parseCount(value.searched_count),
+    totalCount: parseCount(value.total_count),
+    model: typeof value.model === "string" ? value.model : "",
   };
 }
 
@@ -271,6 +349,53 @@ export async function listAllSavedItems(
   return options.signal ? load() : cacheRequest(cacheKey, load);
 }
 
+/**
+ * Runs a context-aware natural-language AI search over the signed-in user's saved library
+ * using the backend Gemini integration (`POST /api/v1/items/ai-search`).
+ */
+export async function aiSearchSavedItems(
+  options: AiSearchOptions,
+): Promise<AiSearchResult> {
+  const query = options.query.trim();
+  const platform = options.platform ?? "all";
+
+  const response = await fetch("/api/v1/items/ai-search", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      query,
+      platform: platform === "all" ? undefined : platform,
+    }),
+    cache: "no-store",
+    signal: options.signal,
+  });
+
+  if (response.status === 401 && typeof window !== "undefined") {
+    clearApiResponseCache();
+    window.location.assign(
+      buildLoginRedirectPath(window.location.pathname, window.location.search),
+    );
+    throw new ApiRequestError("Your session has expired.", 401);
+  }
+
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+
+  if (!response.ok) {
+    const serverMessage =
+      isRecord(body) && typeof body.error === "string" && body.error.trim()
+        ? body.error.trim()
+        : `AI search failed (${response.status}).`;
+    throw new ApiRequestError(serverMessage, response.status);
+  }
+
+  return parseAiSearchResult(body);
+}
+
 /** Adapts a cross-platform `AllSavesItem` into the shape expected by `<InstagramPost />`. */
 export function toInstagramPost(item: AllSavesItem): InstagramSavedPost {
   return {
@@ -306,5 +431,31 @@ export function toXPost(item: AllSavesItem): XSavedPost {
     author_avatar_url: item.author_avatar_url,
     media: item.media,
     metrics: item.metrics,
+  };
+}
+
+/** Adapts a cross-platform `AllSavesItem` into the shape expected by `<YouTubePost />`. */
+export function toYouTubeVideo(item: AllSavesItem): YouTubeSavedVideo {
+  const videoId = extractYouTubeVideoId(item.external_id, item.canonical_url);
+  const firstThumb = item.media.find(
+    (entry) => entry.previewImageUrl || entry.url,
+  );
+  return {
+    id: item.id,
+    external_id: videoId ?? item.external_id,
+    url: item.url,
+    canonical_url: item.canonical_url,
+    caption: item.caption,
+    title: item.title,
+    hashtags: item.hashtags,
+    owner_name: item.owner_name,
+    owner_username: item.owner_username,
+    owner_url: item.owner_url,
+    saved_at: item.saved_at,
+    membership_source: null,
+    thumbnail_url:
+      firstThumb?.previewImageUrl ??
+      firstThumb?.url ??
+      (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null),
   };
 }

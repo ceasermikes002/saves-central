@@ -23,6 +23,20 @@ export function PlatformIcon({ platform, className }: PlatformIconProps) {
     );
   }
 
+  if (platform === "youtube") {
+    return (
+      <svg
+        className={`${classes} platform-icon-youtube`}
+        aria-hidden="true"
+        viewBox="0 0 24 24"
+        fill="none"
+      >
+        <rect x="2.75" y="5.25" width="18.5" height="13.5" rx="4.25" />
+        <path className="icon-dot" d="M10 9.15 15.6 12 10 14.85V9.15Z" />
+      </svg>
+    );
+  }
+
   if (platform === "tiktok") {
     return (
       <svg

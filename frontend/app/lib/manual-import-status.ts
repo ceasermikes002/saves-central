@@ -1,6 +1,6 @@
 import { cacheRequest, isRecord, requestJson } from "./saved-library-api";
 
-export type ManualImportPlatform = "instagram" | "tiktok";
+export type ManualImportPlatform = "instagram" | "youtube" | "tiktok";
 
 export interface ManualImportStatus {
   platform: ManualImportPlatform;
@@ -42,7 +42,7 @@ function nullableInteger(value: unknown): number | null {
 }
 
 function parseManualImportPlatform(value: unknown): ManualImportPlatform {
-  if (value === "instagram" || value === "tiktok") {
+  if (value === "instagram" || value === "youtube" || value === "tiktok") {
     return value;
   }
   throw new Error("The import status response had an unexpected platform.");

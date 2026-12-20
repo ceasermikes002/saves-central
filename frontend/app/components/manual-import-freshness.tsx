@@ -18,7 +18,14 @@ interface StatusSnapshot {
 }
 
 function platformDisplayName(platform: ManualImportPlatform): string {
-  return platform === "instagram" ? "Instagram" : "TikTok";
+  switch (platform) {
+    case "instagram":
+      return "Instagram";
+    case "youtube":
+      return "YouTube";
+    case "tiktok":
+      return "TikTok";
+  }
 }
 
 function ClockIcon() {

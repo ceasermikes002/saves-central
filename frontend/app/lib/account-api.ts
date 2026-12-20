@@ -15,6 +15,8 @@ export interface AccountLibraryStats {
   instagramCollections: number;
   xItems: number;
   xCollections: number;
+  youtubeItems: number;
+  youtubeCollections: number;
   xConnected: boolean;
   xUsername: string | null;
 }
@@ -62,6 +64,12 @@ function parseStats(value: unknown): AccountLibraryStats {
     xItems: typeof value.x_items === "number" ? value.x_items : 0,
     xCollections:
       typeof value.x_collections === "number" ? value.x_collections : 0,
+    youtubeItems:
+      typeof value.youtube_items === "number" ? value.youtube_items : 0,
+    youtubeCollections:
+      typeof value.youtube_collections === "number"
+        ? value.youtube_collections
+        : 0,
     xConnected: value.x_connected === true,
     xUsername:
       typeof value.x_username === "string" && value.x_username.trim()
@@ -131,17 +139,26 @@ export async function getAccountOverview(
   };
 }
 
-/** Updates the signed-in user's display name and returns the saved profile. */
+/** Updates the signed-in user's display name and/or avatar preference and returns the saved profile. */
 export async function updateAccountProfile(input: {
-  name: string | null;
+  name?: string | null;
+  image?: string | null;
 }): Promise<AccountProfile> {
+  const payload: { name?: string | null; image?: string | null } = {};
+  if ("name" in input) {
+    payload.name = input.name;
+  }
+  if ("image" in input) {
+    payload.image = input.image;
+  }
+
   const response = await fetch("/api/v1/account/profile", {
     method: "PATCH",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ name: input.name }),
+    body: JSON.stringify(payload),
     cache: "no-store",
   });
 

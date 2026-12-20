@@ -2,15 +2,16 @@
 
 Saves Central is a private personal library for collecting, organizing, and browsing saved social posts out of the feed. The repository contains a Rust/Axum API backend backed by PostgreSQL and a Next.js frontend.
 
-**Instagram** (JSON export import) and **X** (OAuth 2.0 PKCE bookmark sync with scheduled refreshes) are connected end-to-end. **TikTok** has a frontend placeholder ready for future integration.
+**Instagram** (JSON export import), **X** (OAuth 2.0 PKCE bookmark sync with scheduled refreshes), and **YouTube** (Google Takeout playlist CSV import with automatic oEmbed title/channel enrichment) are connected end-to-end. **TikTok** has a frontend placeholder ready for future integration.
 
 ## Key features
 
 - **Account authentication & recovery (`rs-auth`):** Email/password signup and login with PostgreSQL-backed sessions, signed HTTP-only cookies, Resend email verification (with resend cooldown), forgot/reset password (revoking active sessions), profile management, and permanent account deletion.
 - **Instagram saves:** Transactional import of Instagram `saved_posts.json` and `saved_collections.json` exports, Latin-1/Windows-1252 mojibake caption repair, Reels/post embed viewer, and discrepancy reporting.
 - **X bookmarks:** OAuth 2.0 PKCE connection with AES-256-GCM encrypted tokens, automatic 14-day background sync, 24-hour manual refresh cooldown, X Premium folder support, and a dedicated post reader view.
-- **Collections & organization:** Multi-platform collections (`?platform=instagram|x`), keyset/page pagination, search, manual collections, and organizing unassigned `Other` saves while preserving imported/synced structures across re-imports.
-- **Settings workspace:** Dedicated `/settings/profile`, `/settings/instagram`, and `/settings/x` screens for account management and bulk collection organization.
+- **YouTube playlists:** Transactional import of Google Takeout `playlists.csv` and `*-videos.csv` exports (such as `Watch later-videos.csv`), keyless oEmbed title/channel enrichment, privacy-enhanced video embeds, and manual collection organization.
+- **Collections & organization:** Multi-platform collections (`?platform=instagram|x|youtube`), keyset/page pagination, keyword & Gemini AI search, manual collections, and organizing unassigned `Other` saves while preserving imported/synced structures across re-imports.
+- **Settings workspace:** Dedicated `/settings/profile`, `/settings/instagram`, `/settings/x`, and `/settings/youtube` screens for account management and bulk collection organization.
 
 ## Repository layout
 
@@ -51,6 +52,9 @@ Both services load layered `.env` files automatically in development mode (`.env
    # Optional: X (Twitter) OAuth 2.0 PKCE bookmark sync
    X_CLIENT_ID=
    X_CLIENT_SECRET=
+
+   # Optional: Gemini API for context-aware AI search on All Saves
+   GEMINI_API_KEY=
    ```
 
    `AUTH_COOKIE_SECURE` defaults to `false` in development (`cargo run`) and `true` in production (`cargo build --release` / `APP_ENV=production`). When `RESEND_API_KEY` is set, email verification is enabled automatically (override with `AUTH_REQUIRE_EMAIL_VERIFICATION=false` in `backend/.env.development.local` to bypass locally).
@@ -94,9 +98,10 @@ The frontend routes all browser API calls through same-origin Next.js route hand
 ### Protected endpoints (require signed session cookie)
 
 - **Account:** `GET /api/v1/account`, `PATCH /api/v1/account/profile`, `DELETE /api/v1/account`.
-- **Instagram imports:** `POST /api/v1/imports/instagram`, `GET /api/v1/imports/status`, `GET /api/v1/imports/{id}`.
+- **Instagram & YouTube imports:** `POST /api/v1/imports/instagram`, `POST /api/v1/imports/youtube`, `GET /api/v1/imports/status`, `GET /api/v1/imports/{id}`.
 - **X bookmark sync:** `GET /api/v1/integrations/x/status`, `POST /api/v1/integrations/x/connect`, `GET /api/v1/integrations/x/callback`, `POST /api/v1/integrations/x/sync`, `DELETE /api/v1/integrations/x/disconnect`.
 - **Collections & organization (`?platform=instagram|x`):**
+  - `GET /api/v1/items`, `POST /api/v1/items/ai-search`
   - `GET /api/v1/collections`, `POST /api/v1/collections`
   - `PATCH /api/v1/collections/{id}`, `DELETE /api/v1/collections/{id}`
   - `GET /api/v1/collections/{id}/items`, `POST /api/v1/collections/{id}/items`

@@ -1,18 +1,54 @@
-//! Account profile retrieval, display-name updates, and permanent account deletion.
+//! Account profile retrieval, display-name and avatar updates, and permanent account deletion.
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use chrono::{DateTime, Utc};
 use rs_auth::crypto::hash::verify_password;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::PgPool;
 
 /// Maximum allowed length (in Unicode scalar values) for a user's display name.
 pub const MAX_PROFILE_NAME_LENGTH: usize = 80;
 
+/// Maximum allowed byte length for a serialized Winkfold avatar preference stored in `users.image`.
+pub const MAX_PROFILE_IMAGE_LENGTH: usize = 200;
+
+/// Prefix for persisted Winkfold avatar configurations stored in `users.image`.
+pub const WINKFOLD_AVATAR_URI_PREFIX: &str = "winkfold:v1?";
+
+const VALID_AVATAR_PACKS: &[&str] = &[
+    "doodles", "blocks", "profiles", "bloom", "stamps", "pixels", "blots",
+];
+const VALID_AVATAR_VARIANTS: &[&str] = &[
+    "all", "doodles", "blocks", "profiles", "bloom", "stamps", "pixels", "blots",
+];
+const VALID_AVATAR_PALETTES: &[&str] = &[
+    "sunny",
+    "vivid",
+    "pastel",
+    "editorial",
+    "ocean",
+    "candy",
+    "earth",
+    "mono",
+    "boring",
+];
+const VALID_AVATAR_SHAPES: &[&str] = &["auto", "circle", "squircle", "square"];
+const MAX_AVATAR_SLUG_LENGTH: usize = 64;
+
 /// Exact confirmation keyword required to permanently delete an account.
 pub const DELETE_CONFIRMATION_KEYWORD: &str = "DELETE";
 
 const SESSION_COOKIE_NAME: &str = "rs_auth_session";
+
+/// Deserializes an optional JSON patch field so omitted keys stay `None`, explicit `null`
+/// becomes `Some(None)`, and present values become `Some(Some(value))`.
+fn deserialize_patch_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
 
 /// Public account profile metadata returned by `GET /api/v1/account` and `PATCH /api/v1/account/profile`.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -32,6 +68,8 @@ pub struct AccountLibraryStats {
     pub instagram_collections: i64,
     pub x_items: i64,
     pub x_collections: i64,
+    pub youtube_items: i64,
+    pub youtube_collections: i64,
     pub x_connected: bool,
     pub x_username: Option<String>,
 }
@@ -45,9 +83,14 @@ pub struct AccountOverviewResponse {
 }
 
 /// Request payload for `PATCH /api/v1/account/profile`.
-#[derive(Debug, Deserialize)]
+///
+/// Omitted fields are left unchanged; passing `null` clears the corresponding column.
+#[derive(Debug, Default, Deserialize)]
 pub struct UpdateProfilePayload {
-    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    pub image: Option<Option<String>>,
 }
 
 /// Response body for `PATCH /api/v1/account/profile`.
@@ -160,10 +203,11 @@ pub async fn get_account_overview(
     .await?
     .ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
 
-    let (instagram_items, x_items): (i64, i64) = sqlx::query_as(
+    let (instagram_items, x_items, youtube_items): (i64, i64, i64) = sqlx::query_as(
         r#"
         SELECT COUNT(*) FILTER (WHERE platform = 'instagram') AS instagram_items,
-               COUNT(*) FILTER (WHERE platform = 'x') AS x_items
+               COUNT(*) FILTER (WHERE platform = 'x') AS x_items,
+               COUNT(*) FILTER (WHERE platform = 'youtube') AS youtube_items
         FROM saved_items
         WHERE user_id = $1
         "#,
@@ -172,10 +216,11 @@ pub async fn get_account_overview(
     .fetch_one(pool)
     .await?;
 
-    let (instagram_collections, x_collections): (i64, i64) = sqlx::query_as(
+    let (instagram_collections, x_collections, youtube_collections): (i64, i64, i64) = sqlx::query_as(
         r#"
         SELECT COUNT(*) FILTER (WHERE platform = 'instagram') AS instagram_collections,
-               COUNT(*) FILTER (WHERE platform = 'x') AS x_collections
+               COUNT(*) FILTER (WHERE platform = 'x') AS x_collections,
+               COUNT(*) FILTER (WHERE platform = 'youtube') AS youtube_collections
         FROM collections
         WHERE user_id = $1
         "#,
@@ -210,36 +255,196 @@ pub async fn get_account_overview(
             instagram_collections,
             x_items,
             x_collections,
+            youtube_items,
+            youtube_collections,
             x_connected: x_connection.is_some(),
             x_username: x_connection.and_then(|(username,)| username),
         },
     })
 }
 
-/// Updates the signed-in user's display name and returns the updated profile.
-pub async fn update_profile_name(
+/// Validates and normalizes an optional Winkfold avatar preference for `users.image`.
+///
+/// Accepts `None` (or blank strings) to reset to the deterministic default avatar, or a
+/// `winkfold:v1?<query>` URI whose parameters belong to the supported pack, palette, and
+/// shape allowlists. Returns the URI in canonical parameter order (`variant`, `avatar`,
+/// `colors`, `shape`) so stored values remain deterministic and safe.
+pub fn validate_profile_image(raw: Option<&str>) -> Result<Option<String>, AccountError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > MAX_PROFILE_IMAGE_LENGTH
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err(AccountError::BadRequest(
+            "Invalid avatar selection.".to_owned(),
+        ));
+    }
+
+    let Some(query) = trimmed.strip_prefix(WINKFOLD_AVATAR_URI_PREFIX) else {
+        return Err(AccountError::BadRequest(
+            "Avatar selection must use the winkfold:v1 format.".to_owned(),
+        ));
+    };
+    if query.is_empty() {
+        return Err(AccountError::BadRequest(
+            "Avatar selection must include at least one option.".to_owned(),
+        ));
+    }
+
+    let mut variant: Option<&str> = None;
+    let mut avatar: Option<&str> = None;
+    let mut colors: Option<&str> = None;
+    let mut shape: Option<&str> = None;
+
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err(AccountError::BadRequest(
+                "Invalid avatar selection.".to_owned(),
+            ));
+        };
+        if value.is_empty() {
+            return Err(AccountError::BadRequest(
+                "Invalid avatar selection.".to_owned(),
+            ));
+        }
+        match key {
+            "variant" => {
+                if variant.is_some() || !VALID_AVATAR_VARIANTS.contains(&value) {
+                    return Err(AccountError::BadRequest(
+                        "Invalid avatar pack selection.".to_owned(),
+                    ));
+                }
+                variant = Some(value);
+            }
+            "avatar" => {
+                if avatar.is_some() || !is_valid_avatar_id(value) {
+                    return Err(AccountError::BadRequest(
+                        "Invalid avatar character selection.".to_owned(),
+                    ));
+                }
+                avatar = Some(value);
+            }
+            "colors" => {
+                if colors.is_some() || !VALID_AVATAR_PALETTES.contains(&value) {
+                    return Err(AccountError::BadRequest(
+                        "Invalid avatar color palette.".to_owned(),
+                    ));
+                }
+                colors = Some(value);
+            }
+            "shape" => {
+                if shape.is_some() || !VALID_AVATAR_SHAPES.contains(&value) {
+                    return Err(AccountError::BadRequest(
+                        "Invalid avatar shape.".to_owned(),
+                    ));
+                }
+                shape = Some(value);
+            }
+            _ => {
+                return Err(AccountError::BadRequest(
+                    "Invalid avatar selection.".to_owned(),
+                ));
+            }
+        }
+    }
+
+    let mut canonical = Vec::with_capacity(4);
+    if let Some(value) = variant {
+        canonical.push(format!("variant={value}"));
+    }
+    if let Some(value) = avatar {
+        canonical.push(format!("avatar={value}"));
+    }
+    if let Some(value) = colors {
+        canonical.push(format!("colors={value}"));
+    }
+    if let Some(value) = shape {
+        canonical.push(format!("shape={value}"));
+    }
+
+    if canonical.is_empty() {
+        return Err(AccountError::BadRequest(
+            "Avatar selection must include at least one option.".to_owned(),
+        ));
+    }
+
+    Ok(Some(format!(
+        "{WINKFOLD_AVATAR_URI_PREFIX}{}",
+        canonical.join("&")
+    )))
+}
+
+fn is_valid_avatar_id(value: &str) -> bool {
+    let Some((pack, slug)) = value.split_once('/') else {
+        return false;
+    };
+    if !VALID_AVATAR_PACKS.contains(&pack) {
+        return false;
+    }
+    if slug.is_empty()
+        || slug.len() > MAX_AVATAR_SLUG_LENGTH
+        || slug.starts_with('-')
+        || slug.ends_with('-')
+    {
+        return false;
+    }
+    slug.bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Updates the signed-in user's display name and/or avatar preference and returns the saved profile.
+pub async fn update_profile(
     pool: &PgPool,
     user_id: i64,
-    raw_name: Option<&str>,
+    payload: &UpdateProfilePayload,
 ) -> Result<AccountProfile, AccountError> {
-    let clean_name = validate_profile_name(raw_name)?;
+    if payload.name.is_none() && payload.image.is_none() {
+        return Err(AccountError::BadRequest(
+            "Provide a display name or avatar to update.".to_owned(),
+        ));
+    }
+
+    let (update_name, clean_name) = match &payload.name {
+        Some(raw) => (true, validate_profile_name(raw.as_deref())?),
+        None => (false, None),
+    };
+    let (update_image, clean_image) = match &payload.image {
+        Some(raw) => (true, validate_profile_image(raw.as_deref())?),
+        None => (false, None),
+    };
 
     let updated = sqlx::query_as::<_, AccountProfile>(
         r#"
         UPDATE users
-        SET name = $2,
+        SET name = CASE WHEN $2 THEN $3 ELSE name END,
+            image = CASE WHEN $4 THEN $5 ELSE image END,
             updated_at = NOW()
         WHERE id = $1
         RETURNING id, email, name, image, email_verified_at, created_at
         "#,
     )
     .bind(user_id)
+    .bind(update_name)
     .bind(&clean_name)
+    .bind(update_image)
+    .bind(&clean_image)
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
 
-    tracing::info!(user_id, "Updated account display name");
+    tracing::info!(
+        user_id,
+        updated_name = update_name,
+        updated_image = update_image,
+        "Updated account profile"
+    );
     Ok(updated)
 }
 
@@ -350,6 +555,57 @@ mod tests {
         assert!(validate_profile_name(Some("Ada\nLovelace")).is_err());
         let too_long = "a".repeat(MAX_PROFILE_NAME_LENGTH + 1);
         assert!(validate_profile_name(Some(&too_long)).is_err());
+    }
+
+    #[test]
+    fn validates_and_canonicalizes_profile_images() {
+        assert_eq!(validate_profile_image(None).unwrap(), None);
+        assert_eq!(validate_profile_image(Some("   ")).unwrap(), None);
+        assert_eq!(
+            validate_profile_image(Some(
+                "winkfold:v1?shape=circle&colors=vivid&avatar=blocks/zen-bliss&variant=blocks"
+            ))
+            .unwrap(),
+            Some(
+                "winkfold:v1?variant=blocks&avatar=blocks/zen-bliss&colors=vivid&shape=circle"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            validate_profile_image(Some("winkfold:v1?avatar=profiles/tabby-cat")).unwrap(),
+            Some("winkfold:v1?avatar=profiles/tabby-cat".to_owned())
+        );
+
+        // Reject unsupported schemes, unknown params, duplicates, and malformed IDs.
+        assert!(validate_profile_image(Some("https://evil.example/a.png")).is_err());
+        assert!(validate_profile_image(Some("winkfold:v1?")).is_err());
+        assert!(validate_profile_image(Some("winkfold:v1?foo=bar")).is_err());
+        assert!(validate_profile_image(Some("winkfold:v1?shape=circle&shape=square")).is_err());
+        assert!(validate_profile_image(Some("winkfold:v1?avatar=unknown/foo")).is_err());
+        assert!(validate_profile_image(Some("winkfold:v1?avatar=blocks/Bad_Slug")).is_err());
+        assert!(validate_profile_image(Some("winkfold:v1?avatar=blocks/-leading")).is_err());
+        assert!(validate_profile_image(Some("winkfold:v1?colors=neon")).is_err());
+    }
+
+    #[test]
+    fn deserializes_patch_payload_tri_state_fields() {
+        let name_only: UpdateProfilePayload = serde_json::from_str(r#"{"name":"Ada"}"#).unwrap();
+        assert_eq!(name_only.name, Some(Some("Ada".to_owned())));
+        assert_eq!(name_only.image, None);
+
+        let clear_image: UpdateProfilePayload = serde_json::from_str(r#"{"image":null}"#).unwrap();
+        assert_eq!(clear_image.name, None);
+        assert_eq!(clear_image.image, Some(None));
+
+        let both: UpdateProfilePayload = serde_json::from_str(
+            r#"{"name":null,"image":"winkfold:v1?avatar=blocks/zen-bliss"}"#,
+        )
+        .unwrap();
+        assert_eq!(both.name, Some(None));
+        assert_eq!(
+            both.image,
+            Some(Some("winkfold:v1?avatar=blocks/zen-bliss".to_owned()))
+        );
     }
 
     #[test]

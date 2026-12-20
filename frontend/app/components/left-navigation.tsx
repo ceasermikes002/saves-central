@@ -7,6 +7,7 @@ import { SoundToggle } from "@/components/ui/sound";
 import type { AuthUser } from "../lib/auth-api";
 import type { PlatformEntry, PlatformId } from "../platforms/platform-registry";
 import { PlatformIcon } from "./platforms/platform-icon";
+import { UserAvatar } from "./user-avatar";
 
 export type WorkspaceView = "all" | PlatformId | "import" | "settings";
 
@@ -169,14 +170,25 @@ export function LeftNavigation({
               type="button"
               onClick={() => onSelect("settings")}
               className="sidebar-account-meta sidebar-account-trigger"
+              aria-label={`${user.name?.trim() || user.email} — Open profile settings`}
               title={`${user.email} — Open profile settings`}
             >
-              <span className="sidebar-account-name">
-                {user.name?.trim() || user.email}
+              <span className="sidebar-account-avatar" aria-hidden="true">
+                <UserAvatar
+                  user={user}
+                  size={32}
+                  motion="hover"
+                  interactive={false}
+                />
               </span>
-              {user.name?.trim() ? (
-                <span className="sidebar-account-email">{user.email}</span>
-              ) : null}
+              <span className="sidebar-account-copy">
+                <span className="sidebar-account-name">
+                  {user.name?.trim() || user.email}
+                </span>
+                {user.name?.trim() ? (
+                  <span className="sidebar-account-email">{user.email}</span>
+                ) : null}
+              </span>
             </button>
             {onSignOut ? (
               <button

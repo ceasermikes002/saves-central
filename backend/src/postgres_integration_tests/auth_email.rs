@@ -74,6 +74,7 @@ async fn verifies_email_verification_and_resend_flow_on_live_postgres() {
                 auth_cookie_secure: false,
                 x_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                ai_search_client: None,
             };
             let app = build_app(app_state, auth_state, config::DEFAULT_MAX_IMPORT_BODY_BYTES);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
