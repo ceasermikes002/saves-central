@@ -7,6 +7,7 @@ import {
   type YouTubeSavedVideo,
 } from "../../lib/platforms/youtube-api";
 import { SavedPostDetails } from "../saved-post-details";
+import { ExternalDownloaderButton } from "./download-action";
 import { PlatformPost } from "./platform-post";
 
 function getPermalink(video: YouTubeSavedVideo): string {
@@ -81,6 +82,13 @@ export function YouTubePost({ post }: { post: YouTubeSavedVideo }) {
           savedAt={post.saved_at}
           permalink={permalink}
           linkLabel="Watch on YouTube"
+          actions={
+            <ExternalDownloaderButton
+              postUrl={permalink}
+              serviceName="TurboScribe"
+              serviceUrl="https://turboscribe.ai/downloader/youtube/video"
+            />
+          }
         />
       }
     />

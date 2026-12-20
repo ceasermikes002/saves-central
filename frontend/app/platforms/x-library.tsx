@@ -5,6 +5,12 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
 import { CollectionNavigation } from "../components/collection-navigation";
+import {
+  PlatformSearchBar,
+  PlatformSearchFooter,
+  PlatformSearchResults,
+  usePlatformSearch,
+} from "../components/platform-search";
 import { XPost } from "../components/platforms/x-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
 import { useSavedLibrary } from "../hooks/use-saved-library";
@@ -55,6 +61,7 @@ function formatDateLabel(isoDate: string | null): string | null {
 
 export function XLibrary() {
   const library = useSavedLibrary(xLibraryApi);
+  const search = usePlatformSearch("x");
   const { retry: retryLibrary } = library;
   const [status, setStatus] = useState<XConnectionStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -252,10 +259,17 @@ export function XLibrary() {
             collections={library.collections}
             selectedId={library.selectedCollectionId}
             loading={library.loadingCollections}
-            onSelect={library.selectCollection}
+            onSelect={(collectionId) => {
+              if (search.isSearchActive) {
+                search.clearSearch();
+              }
+              library.selectCollection(collectionId);
+            }}
           />
         </div>
       </header>
+
+      {hasSavedItems && <PlatformSearchBar search={search} />}
 
       {(bannerError || actionMessage) && (
         <div className="x-status-banner-wrap">
@@ -271,123 +285,141 @@ export function XLibrary() {
         </div>
       )}
 
-      <div className="viewer-stage">
-        {showStatusErrorCard ? (
-          <div className="x-empty-connect" role="alert">
-            <h2>Couldn’t check X connection status</h2>
-            <p>{statusError}</p>
-            <div className="import-actions">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleRetryStatus}
+      {search.isSearchActive ? (
+        <>
+          <PlatformSearchResults search={search} />
+          <PlatformSearchFooter search={search} />
+        </>
+      ) : (
+        <>
+          <div className="viewer-stage">
+            {showStatusErrorCard ? (
+              <div className="x-empty-connect" role="alert">
+                <h2>Couldn’t check X connection status</h2>
+                <p>{statusError}</p>
+                <div className="import-actions">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleRetryStatus}
+                  >
+                    Try again
+                  </Button>
+                </div>
+              </div>
+            ) : !loadingStatus &&
+              status !== null &&
+              !status.connected &&
+              !hasSavedItems ? (
+              <div className="x-empty-connect">
+                <h2>Connect X to sync your bookmarks</h2>
+                <p>
+                  Saves Central imports up to X’s 800 most recent bookmarks into
+                  your library, refreshes automatically every{" "}
+                  {status?.autoSyncIntervalDays ?? 14} days, and lets you
+                  manually sync once every{" "}
+                  {status?.manualSyncCooldownHours ?? 24} hours.
+                </p>
+                <p className="x-empty-subnote">
+                  X Premium folders import automatically; free accounts land in{" "}
+                  <strong>Other</strong> so you can organize them into custom
+                  collections.
+                </p>
+                <div className="import-actions">
+                  <Button
+                    type="button"
+                    disabled={actionBusy || status?.configured === false}
+                    onClick={handleConnect}
+                    className="import-primary-button"
+                  >
+                    {actionBusy ? "Redirecting to X…" : "Connect X account"}
+                  </Button>
+                </div>
+                {status?.configured === false && (
+                  <p className="import-error" role="alert">
+                    Set <code>X_CLIENT_ID</code> and{" "}
+                    <code>X_CLIENT_SECRET</code> in the backend environment to
+                    enable X OAuth.
+                  </p>
+                )}
+              </div>
+            ) : status?.syncInProgress && !hasSavedItems ? (
+              <div
+                className="x-empty-connect"
+                role="status"
+                aria-live="polite"
               >
-                Try again
-              </Button>
-            </div>
-          </div>
-        ) : !loadingStatus && status !== null && !status.connected && !hasSavedItems ? (
-          <div className="x-empty-connect">
-            <h2>Connect X to sync your bookmarks</h2>
-            <p>
-              Saves Central imports up to X’s 800 most recent bookmarks into your
-              library, refreshes automatically every{" "}
-              {status?.autoSyncIntervalDays ?? 14} days, and lets you manually
-              sync once every {status?.manualSyncCooldownHours ?? 24} hours.
-            </p>
-            <p className="x-empty-subnote">
-              X Premium folders import automatically; free accounts land in{" "}
-              <strong>Other</strong> so you can organize them into custom
-              collections.
-            </p>
-            <div className="import-actions">
-              <Button
-                type="button"
-                disabled={actionBusy || status?.configured === false}
-                onClick={handleConnect}
-                className="import-primary-button"
-              >
-                {actionBusy ? "Redirecting to X…" : "Connect X account"}
-              </Button>
-            </div>
-            {status?.configured === false && (
-              <p className="import-error" role="alert">
-                Set <code>X_CLIENT_ID</code> and <code>X_CLIENT_SECRET</code> in
-                the backend environment to enable X OAuth.
-              </p>
+                <Loader
+                  variant="dots"
+                  size={32}
+                  speed={1}
+                  label="Importing your X bookmarks…"
+                />
+                <h2>Importing your X bookmarks…</h2>
+                <p>
+                  Fetching your saved posts from X and storing them locally.
+                  This page will update automatically when finished.
+                </p>
+              </div>
+            ) : (
+              <SavedPostViewer
+                item={library.currentItem}
+                pageData={library.pageData}
+                itemIndex={library.itemIndex}
+                loading={library.loadingItems || library.loadingCollections}
+                error={library.error}
+                emptyMessage={
+                  library.loadingCollections
+                    ? "Loading bookmarks…"
+                    : "No X bookmarks saved yet."
+                }
+                emptyDescription={
+                  library.loadingCollections
+                    ? undefined
+                    : "Sync your X account from Import & sync to bring your bookmarks into your library."
+                }
+                emptyAction={
+                  library.loadingCollections ? undefined : (
+                    <Link
+                      href="/library?view=import&platform=x"
+                      className="landing-btn-primary landing-btn-sm"
+                    >
+                      Open Import &amp; sync
+                    </Link>
+                  )
+                }
+                emptyItemsMessage={
+                  selectedCollection?.id === "other"
+                    ? "Bookmarks outside custom folders appear here. Organize them anytime under Settings → X."
+                    : selectedCollection?.source === "manual"
+                      ? "Add bookmarks to this custom collection under Settings → X."
+                      : "Bookmarks in this folder will appear here after syncing."
+                }
+                onRetry={library.retry}
+                onNavigate={library.navigate}
+                renderItem={(post) => <XPost key={post.id} post={post} />}
+              />
             )}
           </div>
-        ) : status?.syncInProgress && !hasSavedItems ? (
-          <div className="x-empty-connect" role="status" aria-live="polite">
-            <Loader
-              variant="dots"
-              size={32}
-              speed={1}
-              label="Importing your X bookmarks…"
-            />
-            <h2>Importing your X bookmarks…</h2>
-            <p>
-              Fetching your saved posts from X and storing them locally. This
-              page will update automatically when finished.
-            </p>
-          </div>
-        ) : (
-          <SavedPostViewer
-            item={library.currentItem}
-            pageData={library.pageData}
-            itemIndex={library.itemIndex}
-            loading={library.loadingItems || library.loadingCollections}
-            error={library.error}
-            emptyMessage={
-              library.loadingCollections
-                ? "Loading bookmarks…"
-                : "No X bookmarks saved yet."
-            }
-            emptyDescription={
-              library.loadingCollections
-                ? undefined
-                : "Sync your X account from Import & sync to bring your bookmarks into your library."
-            }
-            emptyAction={
-              library.loadingCollections ? undefined : (
-                <Link
-                  href="/library?view=import&platform=x"
-                  className="landing-btn-primary landing-btn-sm"
-                >
-                  Open Import &amp; sync
-                </Link>
-              )
-            }
-            emptyItemsMessage={
-              selectedCollection?.id === "other"
-                ? "Bookmarks outside custom folders appear here. Organize them anytime under Settings → X."
-                : selectedCollection?.source === "manual"
-                  ? "Add bookmarks to this custom collection under Settings → X."
-                  : "Bookmarks in this folder will appear here after syncing."
-            }
-            onRetry={library.retry}
-            onNavigate={library.navigate}
-            renderItem={(post) => <XPost key={post.id} post={post} />}
-          />
-        )}
-      </div>
 
-      <footer className="library-footer">
-        <span className="library-footer-position">
-          {library.pageData
-            ? library.pageData.items.length > 0
-              ? `${numberFormatter.format(library.itemIndex + 1)} of ${numberFormatter.format(library.pageData.items.length)} in this page`
-              : "No saved bookmarks"
-            : "Your X bookmarks"}
-        </span>
-        <span>
-          {library.pageData && library.pageData.totalPages > 0
-            ? `Page ${numberFormatter.format(library.pageData.page)} of ${numberFormatter.format(library.pageData.totalPages)}`
-            : nextAutoSyncLabel
-              ? `Next auto-sync: ${nextAutoSyncLabel}`
-              : ""}
-        </span>
-      </footer>
+          <footer className="library-footer">
+            <span className="library-footer-position">
+              {library.pageData
+                ? library.pageData.items.length > 0
+                  ? `${numberFormatter.format(library.itemIndex + 1)} of ${numberFormatter.format(library.pageData.items.length)} in this page`
+                  : "No saved bookmarks"
+                : "Your X bookmarks"}
+            </span>
+            <span>
+              {library.pageData && library.pageData.totalPages > 0
+                ? `Page ${numberFormatter.format(library.pageData.page)} of ${numberFormatter.format(library.pageData.totalPages)}`
+                : nextAutoSyncLabel
+                  ? `Next auto-sync: ${nextAutoSyncLabel}`
+                  : ""}
+            </span>
+          </footer>
+        </>
+      )}
     </div>
   );
 }

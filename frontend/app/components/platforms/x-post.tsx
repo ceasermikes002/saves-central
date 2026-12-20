@@ -1,6 +1,10 @@
 "use client";
 
 import { SavedPostDetails } from "../saved-post-details";
+import {
+  ExternalDownloaderButton,
+  NativeDownloadLink,
+} from "./download-action";
 import { PlatformPost } from "./platform-post";
 import type { XSavedPost } from "../../lib/platforms/x-api";
 
@@ -31,9 +35,21 @@ export function XPost({ post }: { post: XSavedPost }) {
   const mediaWithImage = post.media
     .map((item) => ({
       ...item,
+      normalizedType: item.type.toLowerCase(),
       src: item.url || item.previewImageUrl,
     }))
     .filter((item): item is typeof item & { src: string } => Boolean(item.src));
+
+  const isVideoOrGifType = (type: string) =>
+    type === "video" || type === "animated_gif";
+
+  const photoMedia = mediaWithImage.filter(
+    (item) => !isVideoOrGifType(item.normalizedType),
+  );
+  const hasVideoOrGif = post.media.some((item) =>
+    isVideoOrGifType(item.type.toLowerCase()),
+  );
+  const tweetSlug = post.external_id || post.id;
 
   const metricPills = [
     post.metrics?.replyCount !== null && post.metrics?.replyCount !== undefined
@@ -104,28 +120,38 @@ export function XPost({ post }: { post: XSavedPost }) {
               <div
                 className={`x-post-media-grid${mediaWithImage.length === 1 ? " is-single" : ""}`}
               >
-                {mediaWithImage.slice(0, 4).map((item) => (
-                  <a
-                    key={item.mediaKey}
-                    href={permalink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="x-post-media-tile"
-                  >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={item.src}
-                      alt={item.altText || "Bookmarked X media"}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="x-post-media-img"
-                    />
-                    {item.type !== "photo" && (
+                {mediaWithImage.slice(0, 4).map((item, idx) => (
+                  <div key={item.mediaKey} className="x-post-media-tile">
+                    <a
+                      href={permalink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="x-post-media-link"
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={item.src}
+                        alt={item.altText || "Bookmarked X media"}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="x-post-media-img"
+                      />
+                    </a>
+                    {!isVideoOrGifType(item.normalizedType) ? (
+                      <NativeDownloadLink
+                        url={item.src}
+                        filename={`x-${tweetSlug}-${idx + 1}.jpg`}
+                        label={`Download image ${idx + 1}`}
+                        compact
+                      />
+                    ) : (
                       <span className="x-post-media-badge">
-                        {item.type === "animated_gif" ? "GIF" : "Video"}
+                        {item.normalizedType === "animated_gif"
+                          ? "GIF"
+                          : "Video"}
                       </span>
                     )}
-                  </a>
+                  </div>
                 ))}
               </div>
             )}
@@ -149,6 +175,34 @@ export function XPost({ post }: { post: XSavedPost }) {
           savedAt={post.saved_at}
           permalink={permalink}
           linkLabel="View on X"
+          actions={
+            <>
+              {photoMedia.length === 1 && (
+                <NativeDownloadLink
+                  url={photoMedia[0].src}
+                  filename={`x-${tweetSlug}.jpg`}
+                  label="Download image"
+                />
+              )}
+              {photoMedia.length > 1 &&
+                photoMedia.slice(0, 4).map((photo, idx) => (
+                  <NativeDownloadLink
+                    key={photo.mediaKey}
+                    url={photo.src}
+                    filename={`x-${tweetSlug}-${idx + 1}.jpg`}
+                    label={`Download image ${idx + 1}`}
+                  />
+                ))}
+              {hasVideoOrGif && (
+                <ExternalDownloaderButton
+                  postUrl={permalink}
+                  serviceName="Cobalt"
+                  serviceUrl="https://cobalt.tools/"
+                  label="Download video via Cobalt"
+                />
+              )}
+            </>
+          }
         />
       }
     />

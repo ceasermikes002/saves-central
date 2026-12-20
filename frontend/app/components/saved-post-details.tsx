@@ -1,9 +1,12 @@
+import type { ReactNode } from "react";
+
 interface SavedPostDetailsProps {
   caption: string | null;
   labels: string[];
   savedAt: string | null;
   permalink: string;
   linkLabel: string;
+  actions?: ReactNode;
 }
 
 function formatSavedDate(isoDate: string): string | null {
@@ -20,6 +23,7 @@ export function SavedPostDetails({
   savedAt,
   permalink,
   linkLabel,
+  actions,
 }: SavedPostDetailsProps) {
   const formattedDate = savedAt ? formatSavedDate(savedAt) : null;
 
@@ -34,14 +38,17 @@ export function SavedPostDetails({
           Saved <time dateTime={savedAt}>{formattedDate}</time>
         </p>
       )}
-      <a
-        href={permalink}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="original-post-link"
-      >
-        {linkLabel}
-      </a>
+      <div className="saved-details-actions">
+        <a
+          href={permalink}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="original-post-link"
+        >
+          {linkLabel}
+        </a>
+        {actions}
+      </div>
     </div>
   );
 }

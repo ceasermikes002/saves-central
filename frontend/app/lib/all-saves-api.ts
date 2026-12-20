@@ -155,13 +155,20 @@ function parseCollectionRefs(value: unknown): AllSavesCollectionRef[] {
 function parseMediaList(rawData: unknown): XMediaAttachment[] {
   if (!isRecord(rawData) || !Array.isArray(rawData.media)) return [];
   const items: XMediaAttachment[] = [];
-  for (const entry of rawData.media) {
-    if (!isRecord(entry) || typeof entry.media_key !== "string") continue;
+  for (let idx = 0; idx < rawData.media.length; idx += 1) {
+    const entry = rawData.media[idx];
+    if (!isRecord(entry)) continue;
+    const url = nullableString(entry.url);
+    const previewImageUrl = nullableString(entry.preview_image_url);
+    if (!url && !previewImageUrl) continue;
     items.push({
-      mediaKey: entry.media_key,
+      mediaKey:
+        typeof entry.media_key === "string" && entry.media_key.length > 0
+          ? entry.media_key
+          : `media-${idx}`,
       type: typeof entry.type === "string" ? entry.type : "photo",
-      url: nullableString(entry.url),
-      previewImageUrl: nullableString(entry.preview_image_url),
+      url,
+      previewImageUrl,
       altText: nullableString(entry.alt_text),
     });
   }

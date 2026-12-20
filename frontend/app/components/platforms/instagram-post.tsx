@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { SavedPostDetails } from "../saved-post-details";
+import { ExternalDownloaderButton } from "./download-action";
 import { PlatformPost } from "./platform-post";
 import type { InstagramSavedPost } from "../../lib/platforms/instagram-api";
 import { Loader } from "@/components/ui/loader";
@@ -70,6 +71,13 @@ export function InstagramPost({ post }: { post: InstagramSavedPost }) {
           savedAt={post.saved_at}
           permalink={permalink}
           linkLabel="View on Instagram"
+          actions={
+            <ExternalDownloaderButton
+              postUrl={permalink}
+              serviceName="SaveFromIns"
+              serviceUrl="https://savefromins.com/"
+            />
+          }
         />
       }
     />

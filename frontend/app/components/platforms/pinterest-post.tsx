@@ -3,6 +3,10 @@
 import { useState } from "react";
 import type { PinterestSavedPin } from "../../lib/platforms/pinterest-api";
 import { SavedPostDetails } from "../saved-post-details";
+import {
+  ExternalDownloaderButton,
+  NativeDownloadLink,
+} from "./download-action";
 import { PlatformPost } from "./platform-post";
 
 function getPermalink(pin: PinterestSavedPin): string {
@@ -50,6 +54,11 @@ export function PinterestPost({ post }: { post: PinterestSavedPin }) {
 
   const headerTitle = post.board_name || post.owner_name || "Pinterest pin";
   const displayCaption = buildDisplayCaption(post);
+  const pinSlug = post.external_id || post.id;
+  const downloadFilename =
+    media.length > 1
+      ? `pinterest-${pinSlug}-${slideIndex + 1}.jpg`
+      : `pinterest-${pinSlug}.jpg`;
 
   return (
     <PlatformPost
@@ -167,6 +176,37 @@ export function PinterestPost({ post }: { post: PinterestSavedPin }) {
             savedAt={post.saved_at}
             permalink={permalink}
             linkLabel="Open on Pinterest"
+            actions={
+              post.is_video ? (
+                <>
+                  <ExternalDownloaderButton
+                    postUrl={permalink}
+                    serviceName="Cobalt"
+                    serviceUrl="https://cobalt.tools/"
+                    label="Download video via Cobalt"
+                  />
+                  {activeSlide && (
+                    <NativeDownloadLink
+                      url={activeSlide.originalUrl || activeSlide.url}
+                      fallbackUrl={activeSlide.url}
+                      filename={downloadFilename}
+                      label="Download cover"
+                    />
+                  )}
+                </>
+              ) : activeSlide ? (
+                <NativeDownloadLink
+                  url={activeSlide.originalUrl || activeSlide.url}
+                  fallbackUrl={activeSlide.url}
+                  filename={downloadFilename}
+                  label={
+                    media.length > 1
+                      ? `Download slide ${slideIndex + 1}`
+                      : "Download image"
+                  }
+                />
+              ) : null
+            }
           />
           {post.canonical_link && (
             <div className="pinterest-source-link-wrap">
