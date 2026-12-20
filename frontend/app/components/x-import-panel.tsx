@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -362,6 +363,15 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
             organize them into custom Saves Central collections.
           </li>
         </ol>
+        <p className="import-guide-body">
+          Tokens are encrypted at rest and you can disconnect X anytime.{" "}
+          <Link
+            href="/guides/sync-x-bookmarks"
+            className="settings-inline-link"
+          >
+            Read the full X bookmark sync guide →
+          </Link>
+        </p>
       </details>
     </section>
   );

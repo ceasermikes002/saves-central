@@ -10,6 +10,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
+import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
@@ -1026,6 +1027,16 @@ export function ImportWorkspace({
                     <li key={step}>{step}</li>
                   ))}
                 </ol>
+                <p className="import-guide-body">
+                  Re-importing later deduplicates automatically without
+                  overwriting your custom collections.{" "}
+                  <Link
+                    href="/guides/export-instagram-saved-posts"
+                    className="settings-inline-link"
+                  >
+                    Read the full Instagram export guide →
+                  </Link>
+                </p>
               </details>
             </section>
           )}

@@ -479,50 +479,66 @@ export function AllSavesLibrary({
     stageRef.current?.scrollTo({ top: 0 });
   };
 
-  const counts =
-    isShowingAiResults && aiSnapshot.searchedPlatform === "all"
-      ? aiSnapshot.result.counts
-      : (pageData?.counts ?? {
-          total: 0,
-          instagram: 0,
-          x: 0,
-          youtube: 0,
-          pinterest: 0,
-          tiktok: 0,
-        });
+  const isScopedAiSearch =
+    isShowingAiResults && aiSnapshot.searchedPlatform !== "all";
+  const counts = isShowingAiResults
+    ? aiSnapshot.result.counts
+    : (pageData?.counts ?? {
+        total: 0,
+        instagram: 0,
+        x: 0,
+        youtube: 0,
+        pinterest: 0,
+        tiktok: 0,
+      });
+
+  // When an AI search was scoped to a single platform (e.g. X), show the AI match
+  // count on that platform and hide counts on unsearched platforms so stale library
+  // totals aren't mixed with match counts (and unsearched platforms don't show fake 0s).
+  const countForPill = (id: PlatformFilter): number | null => {
+    if (isScopedAiSearch) {
+      if (id === "all" || id !== aiSnapshot.searchedPlatform) return null;
+      return counts[id];
+    }
+    if (!isShowingAiResults && !pageData) return null;
+    return id === "all" ? counts.total : counts[id];
+  };
+
+  const showTikTokPill =
+    (pageData?.counts.tiktok ?? 0) > 0 || counts.tiktok > 0;
 
   const platformFilters: {
     id: PlatformFilter;
     label: string;
-    count: number;
+    count: number | null;
     icon?: LibraryPlatform;
   }[] = [
-    { id: "all", label: "All", count: counts.total },
+    { id: "all", label: "All", count: countForPill("all") },
     {
       id: "instagram",
       label: "Instagram",
-      count: counts.instagram,
+      count: countForPill("instagram"),
       icon: "instagram",
     },
-    { id: "x", label: "X", count: counts.x, icon: "x" },
+    { id: "x", label: "X", count: countForPill("x"), icon: "x" },
     {
       id: "youtube",
       label: "YouTube",
-      count: counts.youtube,
+      count: countForPill("youtube"),
       icon: "youtube",
     },
     {
       id: "pinterest",
       label: "Pinterest",
-      count: counts.pinterest,
+      count: countForPill("pinterest"),
       icon: "pinterest",
     },
-    ...(counts.tiktok > 0
+    ...(showTikTokPill
       ? [
           {
             id: "tiktok" as const,
             label: "TikTok",
-            count: counts.tiktok,
+            count: countForPill("tiktok"),
             icon: "tiktok" as const,
           },
         ]
@@ -584,9 +600,10 @@ export function AllSavesLibrary({
           >
             {platformFilters.map((filter) => {
               const active = platform === filter.id;
-              const accessibleLabel = pageData
-                ? `${filter.label} (${countFormatter.format(filter.count)})`
-                : filter.label;
+              const accessibleLabel =
+                filter.count !== null
+                  ? `${filter.label} (${countFormatter.format(filter.count)})`
+                  : filter.label;
               return (
                 <button
                   key={filter.id}
@@ -603,7 +620,7 @@ export function AllSavesLibrary({
                   ) : (
                     <span>{filter.label}</span>
                   )}
-                  {pageData ? (
+                  {filter.count !== null ? (
                     <span className="all-saves-filter-count">
                       {countFormatter.format(filter.count)}
                     </span>

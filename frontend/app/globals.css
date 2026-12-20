@@ -2402,8 +2402,10 @@ main:focus-visible {
     grid-row: 1;
     width: 100%;
     height: auto;
+    max-height: none;
     min-height: 0;
     flex-direction: column;
+    overflow: visible;
     border-radius: 12px;
   }
 
@@ -2447,12 +2449,6 @@ main:focus-visible {
     padding: 0 16px 16px;
   }
 
-  .x-post-card {
-    height: auto;
-    overflow: visible;
-    padding: 18px 16px;
-  }
-
   .instagram-embed {
     min-height: 0;
     aspect-ratio: 9 / 16;
@@ -2463,6 +2459,7 @@ main:focus-visible {
     min-width: 0;
     height: auto;
     overflow: visible;
+    overscroll-behavior: auto;
     border-top: 1px solid var(--line);
     border-left: 0;
     border-right: 0;
@@ -2560,16 +2557,6 @@ main:focus-visible {
 
   .import-actions button {
     min-height: 40px;
-  }
-
-  .x-status-banner-wrap {
-    padding: 10px 14px 0;
-  }
-
-  .x-empty-connect,
-  .all-saves-empty {
-    width: 100%;
-    padding: 20px 16px;
   }
 }
 
@@ -4931,6 +4918,26 @@ main:focus-visible {
   font-weight: 600;
 }
 
+@media (max-width: 680px) {
+  /* Placed after desktop `.x-post-*` rules so touch drags scroll `.viewer-stage`
+     instead of getting trapped by `overflow-y: auto; overscroll-behavior: contain`. */
+  .x-post-card {
+    height: auto;
+    overflow: visible;
+    overscroll-behavior: auto;
+    padding: 18px 16px;
+  }
+
+  .x-status-banner-wrap {
+    padding: 10px 14px 0;
+  }
+
+  .x-empty-connect {
+    width: 100%;
+    padding: 20px 16px;
+  }
+}
+
 /* Sidebar account button & Settings workspace */
 .sidebar-account-trigger {
   width: 100%;
@@ -7251,6 +7258,11 @@ main:focus-visible {
 
   .all-saves-stage {
     padding: 14px 14px 24px;
+  }
+
+  .all-saves-empty {
+    width: 100%;
+    padding: 20px 16px;
   }
 
   .all-saves-grid {
