@@ -842,38 +842,74 @@ export function AllSavesLibrary({
           </div>
         ) : activeItems.length === 0 ? (
           isShowingAiResults ? (
-            <div className="all-saves-empty">
-              <h2>No matching saves found</h2>
-              <p>
-                {platform !== "all" &&
-                aiSnapshot.searchedPlatform === "all" &&
-                aiSnapshot.result.counts.total > 0
-                  ? `No matches in ${platformLabel(platform)}, but AI found ${countFormatter.format(aiSnapshot.result.counts.total)} across all platforms.`
-                  : `Try rephrasing your question or switch back to keyword search.`}
-              </p>
-              <div className="all-saves-empty-actions">
-                {platform !== "all" &&
-                aiSnapshot.searchedPlatform === "all" &&
-                aiSnapshot.result.counts.total > 0 ? (
+            aiSnapshot.result.totalCount === 0 ? (
+              <div className="all-saves-empty">
+                <h2>
+                  {platform === "all"
+                    ? "Nothing to search yet"
+                    : `No ${platformLabel(platform)} saves yet`}
+                </h2>
+                <p>
+                  {platform === "all"
+                    ? "Import your Instagram, YouTube, or Pinterest exports, or connect X first, then ask AI questions across your library."
+                    : `Import or sync your ${platformLabel(platform)} saves first, then ask AI questions across them.`}
+                </p>
+                <div className="all-saves-empty-actions">
                   <Button
                     type="button"
                     size="sm"
-                    onClick={() => handleSelectPlatform("all")}
+                    onClick={() =>
+                      onOpenImport(platform === "all" ? undefined : platform)
+                    }
+                    className="import-primary-button"
                   >
-                    Show all {countFormatter.format(aiSnapshot.result.counts.total)}{" "}
-                    matches
+                    Import &amp; sync
                   </Button>
-                ) : null}
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleToggleSearchMode("keyword")}
-                >
-                  Back to all saves
-                </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleToggleSearchMode("keyword")}
+                  >
+                    Back to all saves
+                  </Button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="all-saves-empty">
+                <h2>No matching saves found</h2>
+                <p>
+                  {platform !== "all" &&
+                  aiSnapshot.searchedPlatform === "all" &&
+                  aiSnapshot.result.counts.total > 0
+                    ? `No matches in ${platformLabel(platform)}, but AI found ${countFormatter.format(aiSnapshot.result.counts.total)} across all platforms.`
+                    : `Try rephrasing your question or switch back to keyword search.`}
+                </p>
+                <div className="all-saves-empty-actions">
+                  {platform !== "all" &&
+                  aiSnapshot.searchedPlatform === "all" &&
+                  aiSnapshot.result.counts.total > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => handleSelectPlatform("all")}
+                    >
+                      Show all{" "}
+                      {countFormatter.format(aiSnapshot.result.counts.total)}{" "}
+                      matches
+                    </Button>
+                  ) : null}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleToggleSearchMode("keyword")}
+                  >
+                    Back to all saves
+                  </Button>
+                </div>
+              </div>
+            )
           ) : hasActiveFilter ? (
             <div className="all-saves-empty">
               <h2>No matching saves</h2>
@@ -916,8 +952,8 @@ export function AllSavesLibrary({
             <div className="all-saves-empty">
               <h2>Your library is empty</h2>
               <p>
-                Import your Instagram export or connect X to bring all your
-                saved posts into one searchable library.
+                Import your Instagram, YouTube, or Pinterest exports, or connect
+                X, to bring all your saves into one searchable library.
               </p>
               <div className="all-saves-empty-actions">
                 <Button

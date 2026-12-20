@@ -127,9 +127,33 @@ type InstagramFileSlots = Record<InstagramSlotId, File | null>;
 type ImportStage = "idle" | "importing" | "complete";
 
 interface ImportWorkspaceProps {
-  initialPlatform: PlatformId;
+  selectedPlatform: PlatformId;
+  onSelectPlatform: (platform: PlatformId) => void;
   onOpenLibrary: (platform: PlatformId) => void;
 }
+
+const IMPORT_FOOTER_COPY: Record<PlatformId, { left: string; right: string }> = {
+  instagram: {
+    left: "Requires saved_posts.json + saved_collections.json",
+    right: "Max 50\u00A0MB combined · Re-imports keep manual categories",
+  },
+  x: {
+    left: "OAuth 2.0 PKCE · Up to 800 most recent bookmarks on initial connect",
+    right: "Auto-syncs every 14 days · Manual sync once per 24h",
+  },
+  youtube: {
+    left: "Google Takeout playlists.csv & *-videos.csv",
+    right: "Max 50\u00A0MB combined · Re-imports keep manual categories",
+  },
+  pinterest: {
+    left: "Pinterest privacy archive pins/*.html (0001.html, …)",
+    right: "Max 50\u00A0MB combined · Strips export IP addresses automatically",
+  },
+  tiktok: {
+    left: "Accepted format: .json (TikTok coming soon)",
+    right: "Instagram, X, YouTube, and Pinterest imports are active",
+  },
+};
 
 function getFileExtension(filename: string): string {
   const dotIndex = filename.lastIndexOf(".");
@@ -171,15 +195,14 @@ const EMPTY_SLOTS: InstagramFileSlots = {
 };
 
 export function ImportWorkspace({
-  initialPlatform,
+  selectedPlatform,
+  onSelectPlatform,
   onOpenLibrary,
 }: ImportWorkspaceProps) {
   const dropzoneInputId = useId();
   const postsInputId = useId();
   const collectionsInputId = useId();
 
-  const [selectedPlatform, setSelectedPlatform] =
-    useState<PlatformId>(initialPlatform);
   const [slots, setSlots] = useState<InstagramFileSlots>(EMPTY_SLOTS);
   const [stage, setStage] = useState<ImportStage>("idle");
   const [progress, setProgress] = useState(0);
@@ -364,7 +387,7 @@ export function ImportWorkspace({
 
   const handlePlatformSelect = (nextPlatform: PlatformId) => {
     if (stage === "importing") return;
-    setSelectedPlatform(nextPlatform);
+    onSelectPlatform(nextPlatform);
     setError(null);
     if (stage === "complete") {
       setStage("idle");
@@ -617,8 +640,9 @@ export function ImportWorkspace({
                   {profile.label} imports aren’t connected yet
                 </h2>
                 <p className="import-unavailable-copy">
-                  Instagram is currently supported. {profile.label} export parsing
-                  and collection syncing will appear here once its importer is ready.
+                  Instagram, X, YouTube, and Pinterest are currently supported.{" "}
+                  {profile.label} export parsing and collection syncing will
+                  appear here once its importer is ready.
                 </p>
                 <div className="import-actions">
                   <Button
@@ -1009,20 +1033,8 @@ export function ImportWorkspace({
       </div>
 
       <footer className="library-footer">
-        <span>
-          {selectedPlatform === "x"
-            ? "OAuth 2.0 PKCE · Up to 800 most recent bookmarks on initial connect"
-            : profile.supported
-              ? "Requires saved_posts.json + saved_collections.json"
-              : `Accepted format: .json (${profile.label} coming soon)`}
-        </span>
-        <span>
-          {selectedPlatform === "x"
-            ? "Auto-syncs every 14 days · Manual sync once per 24h"
-            : profile.supported
-              ? "Max 50\u00A0MB combined · Re-imports keep manual categories"
-              : "Instagram and X imports are currently active"}
-        </span>
+        <span>{IMPORT_FOOTER_COPY[selectedPlatform].left}</span>
+        <span>{IMPORT_FOOTER_COPY[selectedPlatform].right}</span>
       </footer>
     </div>
   );

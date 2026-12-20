@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 
 export const alt =
-  "Saves Central — Save, sync, and search Instagram saves and X bookmarks in one private library";
+  "Saves Central — Save, sync, and search Instagram, X, YouTube, and Pinterest saves in one private library";
 export const size = {
   width: 1200,
   height: 630,
@@ -9,10 +9,10 @@ export const size = {
 export const contentType = "image/png";
 
 const FEATURE_PILLS = [
-  "Instagram JSON Exports",
-  "X OAuth Bookmark Sync",
-  "Cross-Platform Search",
-  "Private Collections",
+  "Instagram & Pinterest Exports",
+  "X OAuth Sync",
+  "YouTube Playlists",
+  "Keyword & AI Search",
 ] as const;
 
 export default function OpenGraphImage() {
@@ -99,8 +99,8 @@ export default function OpenGraphImage() {
               maxWidth: "860px",
             }}
           >
-            Sync X bookmarks automatically, import Instagram JSON exports, and
-            browse or search every collection out of the feed.
+            Sync X bookmarks automatically, import Instagram, YouTube, and
+            Pinterest exports, and search every collection out of the feed.
           </div>
         </div>
 

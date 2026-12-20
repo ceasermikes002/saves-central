@@ -1,11 +1,29 @@
 import type { Metadata } from "next";
 
-export const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
-  (process.env.NODE_ENV === "development"
-    ? "http://localhost:3000"
-    : "https://saves-central.xyz")
-).replace(/\/+$/, "");
+function resolveSiteUrl(): string {
+  const fallback =
+    process.env.NODE_ENV === "development"
+      ? "http://localhost:3000"
+      : "https://saves-central.xyz";
+  const raw = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (!raw) {
+    return fallback;
+  }
+  try {
+    // Always normalize to the bare origin (`scheme://host[:port]`) so an
+    // accidental path suffix in NEXT_PUBLIC_SITE_URL (such as an OAuth
+    // callback path) can never corrupt canonical, og:image, or sitemap URLs.
+    const parsed = new URL(raw);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall back when NEXT_PUBLIC_SITE_URL is malformed.
+  }
+  return fallback;
+}
+
+export const SITE_URL = resolveSiteUrl();
 
 export const SITE_NAME = "Saves Central";
 export const SITE_TITLE_DEFAULT =
@@ -94,7 +112,7 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
   {
     question: "What is the Other collection in Saves Central?",
     answer:
-      "Other holds saved Instagram posts and X bookmarks that do not belong to any collection yet. You can browse Other directly in your library or bulk-sort items from Other into custom collections under Settings without altering your exported collections.",
+      "Other holds saved Instagram posts, X bookmarks, YouTube videos, and Pinterest pins that do not belong to any collection, playlist, or board yet. You can browse Other directly in your library or bulk-sort items from Other into custom collections under Settings without altering your exported collections.",
   },
   {
     question: "Does Saves Central work with free X accounts or only X Premium?",
@@ -102,9 +120,10 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
       "Saves Central works with both free X accounts and X Premium. X Premium bookmark folders import automatically as collections, while bookmarks from free accounts land in Other where you can organize them into unlimited custom collections.",
   },
   {
-    question: "Can I search across Instagram saves and X bookmarks at once?",
+    question:
+      "Can I search across Instagram, X, YouTube, and Pinterest at once?",
     answer:
-      "Yes. All Saves lets you search captions, post titles, creator names, handles, hashtags, and collection names across Instagram and X together. Search is case-insensitive and accent-insensitive, so queries like 'cafe' match 'Café'.",
+      "Yes. All Saves lets you search across your Instagram saves, X bookmarks, YouTube playlists, and Pinterest pins together—matching captions, titles, creator names, handles, hashtags, and collection or board names. Switch between instant case- and accent-insensitive keyword search (so 'cafe' matches 'Café') and context-aware AI search when you want to ask natural-language questions across your library.",
   },
   {
     question: "Is my saved library private and can I delete my account?",
@@ -532,6 +551,7 @@ export function buildLandingJsonLd(): Record<string, unknown> {
           "Automatic mojibake caption repair for Instagram JSON exports",
           "Sync X (Twitter) bookmarks via official OAuth 2.0 PKCE with 14-day auto-refresh",
           "Import YouTube Google Takeout playlist CSVs (Watch later & custom playlists) with automatic title/channel enrichment and privacy-enhanced embeds",
+          "Import Pinterest privacy archive pins HTML files with direct image rendering, Story Pin slides, boards, and automatic IP address stripping",
           "X Premium bookmark folder sync and custom collections for free X accounts",
           "Unified cross-platform accent-insensitive keyword search and context-aware AI search across captions, titles, authors, hashtags, and collections",
           "Private per-user library with signed HTTP-only session cookies and full account deletion",
@@ -540,27 +560,27 @@ export function buildLandingJsonLd(): Record<string, unknown> {
       {
         "@type": "HowTo",
         "@id": `${SITE_URL}/#howto`,
-        name: "How to organize Instagram saves and X bookmarks with Saves Central",
+        name: "How to organize Instagram, X, YouTube, and Pinterest saves with Saves Central",
         description:
-          "Collect your Instagram JSON exports and X OAuth bookmarks into one private, searchable library in three steps.",
+          "Collect your Instagram JSON exports, X OAuth bookmarks, YouTube playlists, and Pinterest pins into one private, searchable library in three steps.",
         step: [
           {
             "@type": "HowToStep",
             position: 1,
             name: "Connect or export your saves",
-            text: "Connect X directly with OAuth 2.0 PKCE or upload your Instagram JSON export (saved_posts.json and saved_collections.json).",
+            text: "Connect X directly with OAuth 2.0 PKCE, upload Instagram JSON exports (saved_posts.json and saved_collections.json), upload YouTube Google Takeout playlist CSVs, or import your Pinterest pins HTML archive.",
           },
           {
             "@type": "HowToStep",
             position: 2,
             name: "Keep your archive fresh",
-            text: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram JSON snapshots re-import cleanly without duplicates.",
+            text: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram, YouTube, and Pinterest exports re-import cleanly without duplicates.",
           },
           {
             "@type": "HowToStep",
             position: 3,
             name: "Browse and sort in one place",
-            text: "Search across platforms, step through posts, Reels, and bookmarks by collection out of the feed, and organize saves from Other into custom collections.",
+            text: "Search across all platforms with keyword or AI search, step through posts, Reels, bookmarks, YouTube videos, and Pinterest boards out of the feed, and organize saves from Other into custom collections.",
           },
         ],
       },

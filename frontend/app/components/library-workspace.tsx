@@ -141,8 +141,10 @@ export function LibraryWorkspace({
       <main id="main-content" className="workspace" tabIndex={-1}>
         {selectedView === "import" ? (
           <ImportWorkspace
-            key={effectivePlatform}
-            initialPlatform={effectivePlatform}
+            selectedPlatform={effectivePlatform}
+            onSelectPlatform={(platformId) =>
+              handleSelectView("import", platformId)
+            }
             onOpenLibrary={handleSelectView}
           />
         ) : selectedView === "all" ? (
