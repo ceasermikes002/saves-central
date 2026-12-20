@@ -35,21 +35,43 @@ function NavigationButton({
       onClick={onClick}
       disabled={disabled}
       aria-label={previous ? "Previous post" : "Next post"}
-      className="post-nav-button"
+      className={`post-nav-button ${previous ? "is-previous" : "is-next"}`}
     >
-      <svg
-        aria-hidden="true"
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d={previous ? "M15 18l-6-6 6-6" : "M9 18l6-6-6-6"} />
-      </svg>
+      {previous ? (
+        <>
+          <svg
+            aria-hidden="true"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M15 18l-6-6 6-6" />
+          </svg>
+          <span className="post-nav-label">Previous</span>
+        </>
+      ) : (
+        <>
+          <span className="post-nav-label">Next</span>
+          <svg
+            aria-hidden="true"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M9 18l6-6-6-6" />
+          </svg>
+        </>
+      )}
     </button>
   );
 }

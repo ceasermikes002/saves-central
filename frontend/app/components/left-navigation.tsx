@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
@@ -39,6 +39,20 @@ export function LeftNavigation({
   );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [libraryExpanded, setLibraryExpanded] = useState(true);
+  const navRailRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep the active view pill scrolled into view on narrow touch viewports.
+  useEffect(() => {
+    if (!hasHydrated) return;
+    const activeButton = navRailRef.current?.querySelector<HTMLElement>(
+      ".platform-link.is-active",
+    );
+    activeButton?.scrollIntoView({
+      block: "nearest",
+      inline: "nearest",
+      behavior: "smooth",
+    });
+  }, [hasHydrated, selectedView]);
 
   if (!hasHydrated) {
     return <aside className="sidebar" aria-hidden="true" />;
@@ -73,96 +87,128 @@ export function LeftNavigation({
             className="sound-toggle"
             title="Toggle interface sounds"
           />
+          {user ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onSelect("settings")}
+                className="sidebar-mobile-account"
+                aria-label={`${user.name?.trim() || user.email} — Open profile settings`}
+                title="Profile & settings"
+              >
+                <UserAvatar
+                  user={user}
+                  size={26}
+                  motion="hover"
+                  interactive={false}
+                />
+              </button>
+              {onSignOut ? (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  disabled={signingOut}
+                  className="sidebar-mobile-signout"
+                  aria-label="Sign out"
+                  title="Sign out"
+                >
+                  <SignOutIcon />
+                </button>
+              ) : null}
+            </>
+          ) : null}
           <button
             type="button"
             data-slot="sidebar-toggle-trigger"
             className="sidebar-toggle"
             onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
-            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"}
             aria-expanded={!sidebarCollapsed}
           >
             <SidebarToggleIcon collapsed={sidebarCollapsed} />
           </button>
         </div>
       </div>
-      <button
-        type="button"
-        data-slot="collapsible-trigger"
-        className="sidebar-section-toggle"
-        onClick={() => setLibraryExpanded((expanded) => !expanded)}
-        aria-label="Toggle your library"
-        aria-expanded={libraryExpanded}
-        aria-controls="platform-navigation"
-      >
-        <span className="sidebar-section-label">
-          <LibraryIcon />
-          <span className="sidebar-label">Your library</span>
-        </span>
-        <CaretIcon expanded={libraryExpanded} />
-      </button>
-      <div
-        className={`platform-navigation-wrap${libraryExpanded ? " is-expanded" : ""}`}
-        id="platform-navigation"
-        aria-hidden={!libraryExpanded}
-        inert={!libraryExpanded}
-      >
-        <nav className="platform-navigation" aria-label="Social platforms">
-          <button
-            type="button"
-            data-slot="platform-link"
-            onClick={() => onSelect("all")}
-            aria-pressed={selectedView === "all"}
-            aria-label="All saves"
-            title={sidebarCollapsed ? "All saves" : undefined}
-            className={`platform-link${selectedView === "all" ? " is-active" : ""}`}
-          >
-            <AllSavesIcon />
-            <span>All saves</span>
-          </button>
-          {platforms.map((platform) => (
+      <div className="sidebar-nav-rail" ref={navRailRef}>
+        <button
+          type="button"
+          data-slot="collapsible-trigger"
+          className="sidebar-section-toggle"
+          onClick={() => setLibraryExpanded((expanded) => !expanded)}
+          aria-label="Toggle your library"
+          aria-expanded={libraryExpanded}
+          aria-controls="platform-navigation"
+        >
+          <span className="sidebar-section-label">
+            <LibraryIcon />
+            <span className="sidebar-label">Your library</span>
+          </span>
+          <CaretIcon expanded={libraryExpanded} />
+        </button>
+        <div
+          className={`platform-navigation-wrap${libraryExpanded ? " is-expanded" : ""}`}
+          id="platform-navigation"
+          aria-hidden={!libraryExpanded}
+          inert={!libraryExpanded}
+        >
+          <nav className="platform-navigation" aria-label="Social platforms">
             <button
-              key={platform.id}
               type="button"
               data-slot="platform-link"
-              onClick={() => onSelect(platform.id)}
-              aria-pressed={selectedView === platform.id}
-              aria-label={platform.label}
-              title={sidebarCollapsed ? platform.label : undefined}
-              className={`platform-link${selectedView === platform.id ? " is-active" : ""}`}
+              onClick={() => onSelect("all")}
+              aria-pressed={selectedView === "all"}
+              aria-label="All saves"
+              title={sidebarCollapsed ? "All saves" : undefined}
+              className={`platform-link${selectedView === "all" ? " is-active" : ""}`}
             >
-              <PlatformIcon platform={platform.id} />
-              <span>{platform.label}</span>
+              <AllSavesIcon />
+              <span>All saves</span>
             </button>
-          ))}
+            {platforms.map((platform) => (
+              <button
+                key={platform.id}
+                type="button"
+                data-slot="platform-link"
+                onClick={() => onSelect(platform.id)}
+                aria-pressed={selectedView === platform.id}
+                aria-label={platform.label}
+                title={sidebarCollapsed ? platform.label : undefined}
+                className={`platform-link${selectedView === platform.id ? " is-active" : ""}`}
+              >
+                <PlatformIcon platform={platform.id} />
+                <span>{platform.label}</span>
+              </button>
+            ))}
+          </nav>
+        </div>
+        <div className="sidebar-divider" aria-hidden="true" />
+        <nav className="sidebar-utility-nav" aria-label="Workspace utilities">
+          <button
+            type="button"
+            data-slot="import-link"
+            onClick={() => onSelect("import")}
+            aria-pressed={selectedView === "import"}
+            aria-label="Import saves"
+            title={sidebarCollapsed ? "Import" : undefined}
+            className={`platform-link sidebar-import-link${selectedView === "import" ? " is-active" : ""}`}
+          >
+            <ImportIcon />
+            <span>Import</span>
+          </button>
+          <button
+            type="button"
+            data-slot="settings-link"
+            onClick={() => onSelect("settings")}
+            aria-pressed={selectedView === "settings"}
+            aria-label="Settings"
+            title={sidebarCollapsed ? "Settings" : undefined}
+            className={`platform-link${selectedView === "settings" ? " is-active" : ""}`}
+          >
+            <SettingsIcon />
+            <span>Settings</span>
+          </button>
         </nav>
       </div>
-      <div className="sidebar-divider" aria-hidden="true" />
-      <nav className="sidebar-utility-nav" aria-label="Workspace utilities">
-        <button
-          type="button"
-          data-slot="import-link"
-          onClick={() => onSelect("import")}
-          aria-pressed={selectedView === "import"}
-          aria-label="Import saves"
-          title={sidebarCollapsed ? "Import" : undefined}
-          className={`platform-link sidebar-import-link${selectedView === "import" ? " is-active" : ""}`}
-        >
-          <ImportIcon />
-          <span>Import</span>
-        </button>
-        <button
-          type="button"
-          data-slot="settings-link"
-          onClick={() => onSelect("settings")}
-          aria-pressed={selectedView === "settings"}
-          aria-label="Settings"
-          title={sidebarCollapsed ? "Settings" : undefined}
-          className={`platform-link${selectedView === "settings" ? " is-active" : ""}`}
-        >
-          <SettingsIcon />
-          <span>Settings</span>
-        </button>
-      </nav>
       <div className="sidebar-footer">
         {user ? (
           <div className="sidebar-account">
