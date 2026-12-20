@@ -2666,6 +2666,77 @@ main:focus-visible {
   animation: landing-rise 440ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
 }
 
+/* Inline hand-sketched platform marks woven into landing copy */
+.sketch-platform-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.26em;
+  margin: 0 0.14em;
+  line-height: 1;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sketch-platform-mark.is-x {
+  transform: rotate(-3deg);
+}
+
+.sketch-platform-mark.is-instagram {
+  transform: rotate(2.5deg);
+}
+
+.sketch-platform-mark.is-youtube {
+  transform: rotate(-2deg);
+}
+
+@media (hover: hover) {
+  .sketch-platform-mark:hover {
+    transform: rotate(0deg) scale(1.1);
+  }
+}
+
+.sketch-platform-svg {
+  display: block;
+  height: 1.38em;
+  width: auto;
+  overflow: visible;
+}
+
+.sketch-platform-svg.is-youtube {
+  height: 1.34em;
+}
+
+.sketch-mark-wash {
+  stroke: var(--brand-accent);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.78;
+}
+
+.sketch-mark-ink {
+  stroke: var(--brand-ink);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sketch-mark-ink-fine {
+  stroke: var(--brand-ink);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.42;
+}
+
+.sketch-mark-dot {
+  fill: var(--brand-ink);
+}
+
+.sketch-mark-fill {
+  fill: var(--brand-ink);
+  stroke: var(--brand-ink);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .landing-hero-actions {
   display: flex;
   flex-wrap: wrap;

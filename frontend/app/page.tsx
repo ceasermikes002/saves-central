@@ -5,6 +5,7 @@ import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
 import { LandingSignOutButton } from "./components/landing-sign-out-button";
 import { PlatformIcon } from "./components/platforms/platform-icon";
+import { SketchPlatformMark } from "./components/platforms/sketch-platform-mark";
 import {
   LANDING_FAQS,
   PUBLIC_GUIDES,
@@ -176,9 +177,11 @@ export default function LandingPage() {
               </h1>
               <p className="landing-lead">
                 A simple, clutter-free library for everything you save across
-                platforms. Sync your X bookmarks automatically, drop in
-                Instagram exports whenever you catch up, and browse every
-                collection out of the feed.
+                platforms. Sync your <SketchPlatformMark platform="x" />{" "}
+                bookmarks automatically, drop in{" "}
+                <SketchPlatformMark platform="instagram" /> exports and{" "}
+                <SketchPlatformMark platform="youtube" /> playlists whenever you
+                catch up, and browse every collection out of the feed.
               </p>
 
               <div className="landing-hero-actions">
@@ -221,9 +224,11 @@ export default function LandingPage() {
                 Sync or import, browse calmly
               </h2>
               <p className="landing-section-copy">
-                No browser extensions or fragile scrapers. Connect X for
-                scheduled bookmark sync, upload Instagram JSON exports anytime,
-                and view all your saves in one place.
+                No browser extensions or fragile scrapers. Connect{" "}
+                <SketchPlatformMark platform="x" /> for scheduled bookmark sync,
+                upload <SketchPlatformMark platform="instagram" /> JSON exports
+                or <SketchPlatformMark platform="youtube" /> Takeout playlists
+                anytime, and search all your saves in one place.
               </p>
             </div>
 
@@ -256,18 +261,18 @@ export default function LandingPage() {
                   <h3>Exports and sync, side by side</h3>
                   <p>
                     Connect X once for automatic 14-day bookmark refreshes and
-                    on-demand manual syncs, or upload Instagram JSON exports on
-                    your own schedule — everything lands in the same calm
-                    library.
+                    on-demand manual syncs, or upload Instagram JSON exports and
+                    YouTube Takeout playlist CSVs on your own schedule —
+                    everything lands in the same calm library.
                   </p>
                 </div>
                 <div className="landing-principle">
                   <h3>Your collections stay intact</h3>
                   <p>
-                    Instagram collections and X Premium bookmark folders import
-                    with their structure preserved, while unassigned saves you
-                    sort out of Other stay right where you put them across
-                    future syncs and re-imports.
+                    Instagram collections, YouTube playlists, and X Premium
+                    bookmark folders import with their structure preserved,
+                    while unassigned saves you sort out of Other stay right
+                    where you put them across future syncs and re-imports.
                   </p>
                 </div>
                 <div className="landing-principle">
@@ -326,8 +331,9 @@ export default function LandingPage() {
                 Frequently asked questions
               </h2>
               <p className="landing-section-copy">
-                Direct answers on Instagram JSON exports, X OAuth bookmark sync,
-                cross-platform search, and account privacy.
+                Direct answers on Instagram JSON exports, YouTube Takeout
+                playlists, X OAuth bookmark sync, keyword and AI search, and
+                account privacy.
               </p>
               <Link href="/guides" className="landing-faq-guides-link">
                 Read setup guides
@@ -356,8 +362,10 @@ export default function LandingPage() {
             <div className="landing-closing-copy">
               <h2>Your saved posts, out of the feed.</h2>
               <p>
-                Open your library to browse what you already have, connect X to
-                sync your bookmarks, or upload a fresh Instagram export.
+                Open your library to browse what you already have, connect{" "}
+                <SketchPlatformMark platform="x" /> to sync your bookmarks, or
+                upload a fresh <SketchPlatformMark platform="instagram" /> or{" "}
+                <SketchPlatformMark platform="youtube" /> export.
               </p>
             </div>
             <div className="landing-hero-actions">
