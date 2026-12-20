@@ -157,6 +157,7 @@ pub(crate) async fn ai_search_items(
         instagram: 0,
         x: 0,
         youtube: 0,
+        pinterest: 0,
         tiktok: 0,
     };
     let mut matches = Vec::with_capacity(outcome.matches.len());
@@ -167,6 +168,7 @@ pub(crate) async fn ai_search_items(
                 "instagram" => counts.instagram += 1,
                 "x" => counts.x += 1,
                 "youtube" => counts.youtube += 1,
+                "pinterest" => counts.pinterest += 1,
                 "tiktok" => counts.tiktok += 1,
                 _ => {}
             }

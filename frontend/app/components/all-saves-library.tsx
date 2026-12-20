@@ -7,6 +7,7 @@ import {
   aiSearchSavedItems,
   listAllSavedItems,
   toInstagramPost,
+  toPinterestPin,
   toXPost,
   toYouTubeVideo,
   type AiSearchResult,
@@ -17,6 +18,7 @@ import {
 import type { LibraryPlatform } from "../lib/saved-library-types";
 import { ManualImportFreshness } from "./manual-import-freshness";
 import { InstagramPost } from "./platforms/instagram-post";
+import { PinterestPost } from "./platforms/pinterest-post";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { XPost } from "./platforms/x-post";
 import { YouTubePost } from "./platforms/youtube-post";
@@ -44,6 +46,8 @@ function platformLabel(platform: LibraryPlatform): string {
       return "X";
     case "youtube":
       return "YouTube";
+    case "pinterest":
+      return "Pinterest";
     case "tiktok":
       return "TikTok";
   }
@@ -483,6 +487,7 @@ export function AllSavesLibrary({
           instagram: 0,
           x: 0,
           youtube: 0,
+          pinterest: 0,
           tiktok: 0,
         });
 
@@ -505,6 +510,12 @@ export function AllSavesLibrary({
       label: "YouTube",
       count: counts.youtube,
       icon: "youtube",
+    },
+    {
+      id: "pinterest",
+      label: "Pinterest",
+      count: counts.pinterest,
+      icon: "pinterest",
     },
     ...(counts.tiktok > 0
       ? [
@@ -550,6 +561,15 @@ export function AllSavesLibrary({
                 platformPrefix="YouTube"
                 onlyWhenAging={platform === "all"}
                 onReimport={() => onOpenImport("youtube")}
+              />
+            )}
+            {(platform === "all" || platform === "pinterest") && (
+              <ManualImportFreshness
+                platform="pinterest"
+                variant="inline"
+                platformPrefix="Pinterest"
+                onlyWhenAging={platform === "all"}
+                onReimport={() => onOpenImport("pinterest")}
               />
             )}
           </div>
@@ -928,6 +948,12 @@ export function AllSavesLibrary({
               const visibleCollections = item.collections.slice(0, 2);
               const extraCollections =
                 item.collections.length - visibleCollections.length;
+              const isPrivatePin =
+                item.platform === "pinterest" &&
+                item.raw_data?.is_private === true;
+              const isUnavailablePin =
+                item.platform === "pinterest" &&
+                item.raw_data?.alive === false;
 
               return (
                 <article
@@ -936,10 +962,22 @@ export function AllSavesLibrary({
                   onClick={() => setPreviewIndex(index)}
                 >
                   <div className="all-saves-card-top">
-                    <span className="all-saves-platform-badge">
-                      <PlatformIcon platform={item.platform} />
-                      <span>{platformLabel(item.platform)}</span>
-                    </span>
+                    <div className="all-saves-card-badges">
+                      <span className="all-saves-platform-badge">
+                        <PlatformIcon platform={item.platform} />
+                        <span>{platformLabel(item.platform)}</span>
+                      </span>
+                      {isPrivatePin && (
+                        <span className="pinterest-status-badge is-secret">
+                          Secret
+                        </span>
+                      )}
+                      {isUnavailablePin && (
+                        <span className="pinterest-status-badge is-unavailable">
+                          Unavailable
+                        </span>
+                      )}
+                    </div>
                     <div className="all-saves-card-top-right">
                       {savedDate ? (
                         <time
@@ -1185,6 +1223,11 @@ export function AllSavesLibrary({
                 <YouTubePost
                   key={previewItem.id}
                   post={toYouTubeVideo(previewItem)}
+                />
+              ) : previewItem.platform === "pinterest" ? (
+                <PinterestPost
+                  key={previewItem.id}
+                  post={toPinterestPin(previewItem)}
                 />
               ) : (
                 <InstagramPost

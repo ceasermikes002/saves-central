@@ -9,9 +9,10 @@ import {
 } from "../lib/seo";
 
 export const metadata: Metadata = {
-  title: "Guides — Export Instagram Saves, YouTube Playlists & Sync X Bookmarks",
+  title:
+    "Guides — Export Instagram Saves, YouTube Playlists, Pinterest Pins & Sync X Bookmarks",
   description:
-    "Step-by-step guides for exporting Instagram saved_posts.json and saved_collections.json, importing YouTube Google Takeout playlist CSVs, syncing X (Twitter) bookmarks via OAuth 2.0 PKCE, and searching your saves across platforms.",
+    "Step-by-step guides for exporting Instagram saved_posts.json and saved_collections.json, importing YouTube Google Takeout playlist CSVs and Pinterest pins HTML archives, syncing X (Twitter) bookmarks via OAuth 2.0 PKCE, and searching your saves across platforms.",
   alternates: {
     canonical: "/guides",
   },
@@ -116,8 +117,9 @@ export default function GuidesIndexPage() {
             <p className="guides-lead">
               Step-by-step instructions for exporting your Instagram saves in
               JSON, importing YouTube Watch Later and playlists from Google
-              Takeout, connecting X bookmarks with official OAuth 2.0, and
-              organizing everything in one searchable library.
+              Takeout, importing Pinterest pins from your data archive,
+              connecting X bookmarks with official OAuth 2.0, and organizing
+              everything in one searchable library.
             </p>
           </header>
 

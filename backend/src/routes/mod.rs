@@ -81,6 +81,7 @@ pub(crate) fn build_app(
         .route("/imports/status", get(imports::get_import_status))
         .route("/imports/instagram", post(imports::import_instagram))
         .route("/imports/youtube", post(imports::import_youtube))
+        .route("/imports/pinterest", post(imports::import_pinterest))
         .route("/imports/{id}", get(imports::get_batch))
         .route("/integrations/x/status", get(x::get_x_status))
         .route("/integrations/x/connect", post(x::connect_x))

@@ -78,11 +78,12 @@ cargo run
 - `PATCH /api/v1/account/profile` — update display name (`{ "name": "Alex" | null }`, max 80 chars).
 - `DELETE /api/v1/account` — permanently delete the account and cascade-delete all library data (`{ "confirmation": "DELETE", "password": "..." }`), clearing the session cookie.
 
-### Instagram & YouTube imports (`/api/v1/imports`, auth required)
+### Instagram, YouTube & Pinterest imports (`/api/v1/imports`, auth required)
 
 - `POST /api/v1/imports/instagram` — accepts `multipart/form-data` containing `saved_posts` and `saved_collections` JSON files. Runs transactionally, repairs recognizable Latin-1/Windows-1252 mojibake in normalized captions while keeping original export records in `raw_data`, and reports collection-only discrepancies.
 - `POST /api/v1/imports/youtube` — accepts `multipart/form-data` containing one or more Google Takeout CSV files (`files` field: optional `playlists.csv` plus `*-videos.csv` files such as `Watch later-videos.csv`). Deduplicates videos across playlists, enriches missing titles/channels via YouTube oEmbed, and persists playlists transactionally while preserving manual collections.
-- `GET /api/v1/imports/status?platform=instagram|youtube|tiktok` — returns the most recent completed manual upload timestamp and counts for freshness cues.
+- `POST /api/v1/imports/pinterest` — accepts `multipart/form-data` containing one or more Pinterest privacy archive HTML files (`files` field: `0001.html`, `0002.html`, … from `pinterest/pins/`). Strips `Ip Address` fields, builds deterministic `i.pinimg.com` image URLs, preserves secret/unavailable flags, and persists boards transactionally while preserving manual collections.
+- `GET /api/v1/imports/status?platform=instagram|youtube|pinterest|tiktok` — returns the most recent completed manual upload timestamp and counts for freshness cues.
 - `GET /api/v1/imports/{id}` — retrieve the status, counts, and discrepancies of an import batch owned by the signed-in user.
 
 ### X bookmark sync (`/api/v1/integrations/x`, auth required)

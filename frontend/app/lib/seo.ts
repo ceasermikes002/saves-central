@@ -9,9 +9,9 @@ export const SITE_URL = (
 
 export const SITE_NAME = "Saves Central";
 export const SITE_TITLE_DEFAULT =
-  "Saves Central — Save, Sync & Search Instagram Saves, X Bookmarks & YouTube Playlists";
+  "Saves Central — Save, Sync & Search Instagram, X, YouTube & Pinterest";
 export const SITE_DESCRIPTION =
-  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, and YouTube playlists. Import Instagram JSON and YouTube Google Takeout CSV exports, sync X via OAuth 2.0, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
+  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, YouTube playlists, and Pinterest pins. Import official exports, sync X via OAuth 2.0, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
 
 export const SITE_KEYWORDS = [
   "Saves Central",
@@ -23,6 +23,8 @@ export const SITE_KEYWORDS = [
   "search X bookmarks",
   "export YouTube Watch Later playlists",
   "YouTube Google Takeout playlists CSV",
+  "export Pinterest pins HTML",
+  "Pinterest data request pins viewer",
   "social media bookmark manager",
   "organize Instagram collections",
   "private social saves library",
@@ -52,7 +54,7 @@ export interface GuideEntry {
   shortTitle: string;
   description: string;
   summary: string;
-  category: "Instagram" | "X (Twitter)" | "YouTube" | "Workflow";
+  category: "Instagram" | "X (Twitter)" | "YouTube" | "Pinterest" | "Workflow";
   readingTime: string;
   publishedAt: string;
   updatedAt: string;
@@ -83,6 +85,11 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
     question: "How does Saves Central import YouTube Watch Later and playlists?",
     answer:
       "Download your YouTube playlists from Google Takeout (Takeout/YouTube and YouTube Music/playlists/) and upload playlists.csv alongside any *-videos.csv files like Watch later-videos.csv. Saves Central deduplicates videos across playlists, fetches video titles and channel names automatically via YouTube oEmbed, and embeds a privacy-enhanced player.",
+  },
+  {
+    question: "How does Saves Central import Pinterest pins and boards?",
+    answer:
+      "Request your full data archive from Pinterest Settings → Privacy and data (Pinterest exports your entire account without category checkboxes), unzip the downloaded pinterest folder, open pins/, and upload the HTML file(s) such as 0001.html. Saves Central maps every board into a collection, renders pin images directly, strips export IP addresses, and preserves every pin with subtle badges for secret or unavailable pins.",
   },
   {
     question: "What is the Other collection in Saves Central?",
@@ -328,6 +335,85 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
     ],
     ctaLabel: "Import YouTube playlists",
     ctaHref: "/library?view=import&platform=youtube",
+  },
+  {
+    slug: "export-pinterest-pins",
+    title:
+      "How to Export & Organize Pinterest Pins and Boards (Privacy Data Archive Guide)",
+    shortTitle: "Export Pinterest pins",
+    description:
+      "Step-by-step instructions to request your Pinterest data archive, unzip the pinterest folder, and import the HTML file(s) from pins/ into Saves Central with direct images, boards, and cross-platform search.",
+    summary:
+      "Request your official Pinterest privacy export, unzip the pinterest folder, and upload the numbered HTML file(s) from pins/ (like 0001.html) into Saves Central to browse every board and search your pins out of the feed.",
+    category: "Pinterest",
+    readingTime: "3 min read",
+    publishedAt: "2026-12-20",
+    updatedAt: SITE_UPDATED_AT,
+    keywords: [
+      "export Pinterest pins",
+      "Pinterest data request HTML",
+      "Pinterest Subject Access Request pins",
+      "import Pinterest boards",
+      "search Pinterest pins across platforms",
+    ],
+    steps: [
+      {
+        title: "Request your data archive from Pinterest",
+        body: "Open Pinterest Settings → Privacy and data and click Request your data. Unlike Google Takeout, Pinterest does not provide an option to deselect specific data categories—you simply request your full account archive.",
+      },
+      {
+        title: "Download and unzip the pinterest folder",
+        body: "When Pinterest emails your download link, download the ZIP file and unzip it. Inside the extracted pinterest folder you will find a pins folder alongside other account folders.",
+      },
+      {
+        title: "Locate the numbered HTML file(s) inside pins/",
+        body: "Open pinterest/pins/. Your saved pins live in numbered HTML files starting with 0001.html (and 0002.html, 0003.html, etc. if you have many pins). You only need these HTML files—you do not need to upload the rest of the archive.",
+      },
+      {
+        title: "Import the HTML file(s) into Saves Central",
+        body: "Open Import & sync in Saves Central, pick Pinterest, and drop 0001.html (plus any additional numbered files from pins/). Saves Central imports every board, renders pin images directly from Pinterest’s CDN, strips export IP addresses automatically, and makes titles, details, hashtags, and boards searchable with keyword and AI search.",
+      },
+    ],
+    sections: [
+      {
+        heading: "What Saves Central extracts from your Pinterest pins HTML",
+        paragraphs: [
+          "Pinterest’s Subject Access Request HTML file stores every saved pin with its pin ID, board name, title, description, hashtags, Story Pin media slides, external source link, and save timestamp—plus an image hash that maps directly to Pinterest’s image CDN.",
+          "Saves Central parses all uploaded pages together, deduplicates pins across files, maps each board into a browsable collection (and places any board-less pins into Other), and explicitly strips the IP Address field from Pinterest’s export so it is never stored.",
+        ],
+        bullets: [
+          "Direct high-resolution i.pinimg.com image rendering with multi-slide Story Pin navigation",
+          "Imports every pin without dropping secret boards or pins that are no longer live, displaying subtle Secret and Unavailable badges",
+          "Preserves external source links (Canonical Link) alongside direct links back to Pinterest",
+          "Re-importing newer exports merges new pins and boards while keeping your custom collections intact",
+        ],
+      },
+      {
+        heading: "Browse your boards calmly and search across every platform",
+        paragraphs: [
+          "Pinterest’s home feed is built around endless visual discovery, making it easy to get distracted when you just want a saved UI reference, outfit idea, or room design. Inside Saves Central, your boards live alongside your Instagram saves, X bookmarks, and YouTube playlists—ready for instant keyword or Gemini AI search.",
+        ],
+      },
+    ],
+    faqs: [
+      {
+        question: "Can I select only pins when requesting my data from Pinterest?",
+        answer:
+          "No—Pinterest’s data request tool exports your full account archive without per-category checkboxes. Once you unzip the downloaded pinterest folder, open the pins/ subfolder and upload just the HTML file(s) inside it (such as 0001.html).",
+      },
+      {
+        question: "What if my pins/ folder has multiple HTML files like 0001.html and 0002.html?",
+        answer:
+          "Select all of the numbered HTML files from pins/ and drop them into the Pinterest uploader together. Saves Central parses them in one batch and deduplicates pins automatically.",
+      },
+      {
+        question: "Are secret pins or deleted pins skipped during import?",
+        answer:
+          "No. Saves Central imports every pin from your export and displays subtle Secret or Unavailable badges when Pinterest marks a pin as private or no longer live.",
+      },
+    ],
+    ctaLabel: "Import Pinterest pins",
+    ctaHref: "/library?view=import&platform=pinterest",
   },
   {
     slug: "organize-social-media-saves",

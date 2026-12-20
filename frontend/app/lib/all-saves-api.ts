@@ -9,6 +9,7 @@ import {
   extractYouTubeVideoId,
   type YouTubeSavedVideo,
 } from "./platforms/youtube-api";
+import type { PinterestSavedPin } from "./platforms/pinterest-api";
 import {
   ApiRequestError,
   cacheRequest,
@@ -44,6 +45,7 @@ export interface AllSavesItem {
   author_avatar_url: string | null;
   media: XMediaAttachment[];
   metrics: XPublicMetrics | null;
+  raw_data: Record<string, unknown> | null;
 }
 
 export interface PlatformItemCounts {
@@ -51,6 +53,7 @@ export interface PlatformItemCounts {
   instagram: number;
   x: number;
   youtube: number;
+  pinterest: number;
   tiktok: number;
 }
 
@@ -114,6 +117,7 @@ function parsePlatform(value: unknown): LibraryPlatform {
     value === "instagram" ||
     value === "x" ||
     value === "youtube" ||
+    value === "pinterest" ||
     value === "tiktok"
   ) {
     return value;
@@ -209,6 +213,7 @@ function parseItem(value: unknown): AllSavesItem {
       : null,
     media: parseMediaList(rawData),
     metrics: parseMetrics(rawData),
+    raw_data: rawData,
   };
 }
 
@@ -253,6 +258,7 @@ function parseAllSavesPage(value: unknown): AllSavesPage {
       instagram: parseCount(value.counts.instagram),
       x: parseCount(value.counts.x),
       youtube: parseCount(value.counts.youtube),
+      pinterest: parseCount(value.counts.pinterest),
       tiktok: parseCount(value.counts.tiktok),
     },
     page,
@@ -302,6 +308,7 @@ function parseAiSearchResult(value: unknown): AiSearchResult {
       instagram: parseCount(value.counts.instagram),
       x: parseCount(value.counts.x),
       youtube: parseCount(value.counts.youtube),
+      pinterest: parseCount(value.counts.pinterest),
       tiktok: parseCount(value.counts.tiktok),
     },
     searchedCount: parseCount(value.searched_count),
@@ -457,5 +464,58 @@ export function toYouTubeVideo(item: AllSavesItem): YouTubeSavedVideo {
       firstThumb?.previewImageUrl ??
       firstThumb?.url ??
       (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null),
+  };
+}
+
+/** Adapts a cross-platform `AllSavesItem` into the shape expected by `<PinterestPost />`. */
+export function toPinterestPin(item: AllSavesItem): PinterestSavedPin {
+  const raw = item.raw_data;
+  const mediaList: PinterestSavedPin["media"] = [];
+  if (raw && Array.isArray(raw.media)) {
+    for (const entry of raw.media) {
+      if (!isRecord(entry)) continue;
+      const url =
+        nullableString(entry.url) ?? nullableString(entry.preview_image_url);
+      if (!url) continue;
+      mediaList.push({
+        type: entry.type === "video" ? "video" : "photo",
+        url,
+        originalUrl: nullableString(entry.original_url),
+        altText: nullableString(entry.alt_text),
+      });
+    }
+  }
+  if (mediaList.length === 0) {
+    for (const entry of item.media) {
+      const url = entry.url || entry.previewImageUrl;
+      if (!url) continue;
+      mediaList.push({
+        type: entry.type === "video" ? "video" : "photo",
+        url,
+        originalUrl: null,
+        altText: entry.altText,
+      });
+    }
+  }
+
+  return {
+    id: item.id,
+    external_id: item.external_id,
+    url: item.url,
+    canonical_url: item.canonical_url,
+    caption: item.caption,
+    title: item.title,
+    hashtags: item.hashtags,
+    owner_name: item.owner_name,
+    owner_username: item.owner_username,
+    owner_url: item.owner_url,
+    saved_at: item.saved_at,
+    membership_source: null,
+    board_name: raw ? nullableString(raw.board_name) : null,
+    canonical_link: raw ? nullableString(raw.canonical_link) : null,
+    is_video: raw ? raw.is_video === true : false,
+    is_private: raw ? raw.is_private === true : false,
+    alive: raw && typeof raw.alive === "boolean" ? raw.alive : true,
+    media: mediaList,
   };
 }

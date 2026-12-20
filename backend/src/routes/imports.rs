@@ -55,11 +55,12 @@ fn parse_manual_import_platform(raw: Option<&str>) -> Result<&'static str, ApiEr
     match raw.map(str::trim) {
         None | Some("") | Some("instagram") => Ok("instagram"),
         Some("youtube") => Ok("youtube"),
+        Some("pinterest") => Ok("pinterest"),
         Some("tiktok") => Ok("tiktok"),
         Some(other) => Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             format!(
-                "Unsupported manual import platform '{other}'; expected 'instagram', 'youtube', or 'tiktok'"
+                "Unsupported manual import platform '{other}'; expected 'instagram', 'youtube', 'pinterest', or 'tiktok'"
             ),
         )),
     }
@@ -553,6 +554,163 @@ pub(crate) async fn import_youtube(
     Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
 }
 
+/// Accepts one or more Pinterest Subject Access Request HTML files (`0001.html`, `0002.html`, …)
+/// under the `files` multipart field name and imports pins and boards for the signed-in user.
+pub(crate) async fn import_pinterest(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    mut multipart: Multipart,
+) -> Result<Json<BatchResponse>, ApiError> {
+    const MAX_PINTEREST_FILES: usize = 64;
+
+    let user_id = user.id;
+    let batch_id = create_batch_for_platform(&state.pool, user_id, "pinterest")
+        .await
+        .map_err(|error| {
+            tracing::error!(user_id, error = %error, "Failed to create Pinterest import batch");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not create import batch",
+            )
+        })?;
+    tracing::info!(user_id, %batch_id, "Started Pinterest import batch");
+
+    let mut uploaded_files: Vec<platforms::pinterest::model::PinterestUploadedFile> = Vec::new();
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => {
+                let message = format!("Invalid multipart upload: {error}");
+                fail_batch(&state.pool, user_id, batch_id, &message)
+                    .await
+                    .map_err(|failure| {
+                        ApiError::for_batch(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            batch_id,
+                            format!("{message}; could not record failure: {failure}"),
+                        )
+                    })?;
+                return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+            }
+        };
+
+        let field_name = field.name().unwrap_or_default().to_owned();
+        if field_name != "files" && field_name != "file" {
+            continue;
+        }
+        if uploaded_files.len() >= MAX_PINTEREST_FILES {
+            let message = format!(
+                "Too many HTML files uploaded (maximum {MAX_PINTEREST_FILES})."
+            );
+            fail_batch(&state.pool, user_id, batch_id, &message)
+                .await
+                .map_err(|failure| {
+                    ApiError::for_batch(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        batch_id,
+                        format!("{message}; could not record failure: {failure}"),
+                    )
+                })?;
+            return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+        }
+
+        let filename = field
+            .file_name()
+            .map(str::to_owned)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| format!("pins-{}.html", uploaded_files.len() + 1));
+
+        let bytes = match field.bytes().await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = format!("Could not read {filename}: {error}");
+                fail_batch(&state.pool, user_id, batch_id, &message)
+                    .await
+                    .map_err(|failure| {
+                        ApiError::for_batch(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            batch_id,
+                            format!("{message}; could not record failure: {failure}"),
+                        )
+                    })?;
+                return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+            }
+        };
+
+        uploaded_files.push(platforms::pinterest::model::PinterestUploadedFile {
+            filename,
+            bytes: bytes.to_vec(),
+        });
+    }
+
+    let parse_result = tokio::task::spawn_blocking(move || {
+        platforms::pinterest::model::parse(uploaded_files)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(user_id, %batch_id, error = %error, "Pinterest import parse task panicked");
+        ApiError::for_batch(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            batch_id,
+            "Failed to parse Pinterest export",
+        )
+    })?;
+
+    let import = match parse_result {
+        Ok(import) => {
+            tracing::info!(
+                user_id,
+                %batch_id,
+                items = import.items.len(),
+                collections = import.collections.len(),
+                discrepancies = import.discrepancies.len(),
+                "Parsed Pinterest SAR HTML files"
+            );
+            import
+        }
+        Err(message) => {
+            fail_batch(&state.pool, user_id, batch_id, &message)
+                .await
+                .map_err(|error| {
+                    ApiError::for_batch(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        batch_id,
+                        format!("Could not record import failure: {error}"),
+                    )
+                })?;
+            return Err(ApiError::for_batch(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                batch_id,
+                message,
+            ));
+        }
+    };
+
+    if let Err(error) =
+        platforms::pinterest::importer::persist(&state.pool, user_id, batch_id, import).await
+    {
+        tracing::error!(user_id, %batch_id, error = %error, "Failed to persist Pinterest import");
+        let message = format!("Could not persist Pinterest import: {error}");
+        fail_batch(&state.pool, user_id, batch_id, &message)
+            .await
+            .map_err(|failure| {
+                ApiError::for_batch(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    batch_id,
+                    format!("{message}; could not record failure: {failure}"),
+                )
+            })?;
+        return Err(ApiError::for_batch(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            batch_id,
+            message,
+        ));
+    }
+
+    Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
+}
+
 /// Retrieves the status and outcome of an import batch owned by the signed-in user.
 pub(crate) async fn get_batch(
     State(state): State<Arc<AppState>>,
@@ -601,6 +759,10 @@ mod tests {
         assert_eq!(
             parse_manual_import_platform(Some("youtube")).ok(),
             Some("youtube")
+        );
+        assert_eq!(
+            parse_manual_import_platform(Some("pinterest")).ok(),
+            Some("pinterest")
         );
         assert_eq!(
             parse_manual_import_platform(Some("tiktok")).ok(),

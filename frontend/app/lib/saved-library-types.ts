@@ -1,4 +1,9 @@
-export type LibraryPlatform = "instagram" | "x" | "youtube" | "tiktok";
+export type LibraryPlatform =
+  | "instagram"
+  | "x"
+  | "youtube"
+  | "pinterest"
+  | "tiktok";
 
 export type CollectionSource = "import" | "manual" | "virtual";
 

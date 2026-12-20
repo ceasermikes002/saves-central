@@ -1,13 +1,14 @@
 import type { PlatformId } from "../../platforms/platform-registry";
 
 interface SketchPlatformMarkProps {
-  platform: Extract<PlatformId, "x" | "instagram" | "youtube">;
+  platform: Extract<PlatformId, "x" | "instagram" | "youtube" | "pinterest">;
 }
 
 const PLATFORM_NAMES: Record<SketchPlatformMarkProps["platform"], string> = {
   x: "X",
   instagram: "Instagram",
   youtube: "YouTube",
+  pinterest: "Pinterest",
 };
 
 /**
@@ -136,6 +137,44 @@ export function SketchPlatformMark({ platform }: SketchPlatformMarkProps) {
             d="M13.1 8.4c0 2.4-.1 4.9.1 7.3 2.3-1.2 4.7-2.4 7-3.7-2.3-1.3-4.7-2.5-7.1-3.6Z"
             className="sketch-mark-fill"
             strokeWidth="1.45"
+          />
+        </svg>
+      )}
+
+      {platform === "pinterest" && (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 26 26"
+          fill="none"
+          className="sketch-platform-svg is-pinterest"
+        >
+          {/* Felt-tip lime highlighter wash behind the pin loop */}
+          <path
+            d="M6.8 14.8c2.6-4.1 6.7-7.4 11.4-7.9"
+            className="sketch-mark-wash"
+            strokeWidth="6.4"
+          />
+          {/* Hand-sketched Pinterest circular badge */}
+          <path
+            d="M13.3 2.8c5.8-.2 10.2 4.4 10 10.2-.2 5.7-4.8 10.2-10.5 10-5.7-.2-10.1-4.8-9.9-10.5.2-5.5 4.7-9.6 10.4-9.7Z"
+            className="sketch-mark-ink"
+            strokeWidth="1.55"
+          />
+          {/* Hand-inked Pinterest "P" pin stem and loop */}
+          <path
+            d="M10.8 20.6c.7-2.9 1.6-6.2 2.2-8.7.3-1.3 1.4-2.1 2.7-2 1.5.1 2.4 1.3 2.2 2.9-.2 1.8-1.4 3.2-3 3.2-1 0-1.6-.6-1.8-1.3"
+            className="sketch-mark-ink"
+            strokeWidth="1.85"
+          />
+          <path
+            d="M9.7 15.1c-1.1-.8-1.6-2.3-1.3-4 .5-2.6 2.9-4.5 5.8-4.4 3.1.1 5.1 2.2 4.9 5.1-.2 2.9-2.2 5.3-4.8 5.2"
+            className="sketch-mark-ink"
+            strokeWidth="1.55"
+          />
+          <path
+            d="M11.3 19.6c.6-2.4 1.3-5.1 1.9-7.5"
+            className="sketch-mark-ink-fine"
+            strokeWidth="0.9"
           />
         </svg>
       )}

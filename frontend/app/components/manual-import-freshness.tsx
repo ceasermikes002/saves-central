@@ -23,6 +23,8 @@ function platformDisplayName(platform: ManualImportPlatform): string {
       return "Instagram";
     case "youtube":
       return "YouTube";
+    case "pinterest":
+      return "Pinterest";
     case "tiktok":
       return "TikTok";
   }

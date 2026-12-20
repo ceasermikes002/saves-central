@@ -26,6 +26,7 @@ import {
 import { platforms, type PlatformId } from "../platforms/platform-registry";
 import { ManualImportFreshness } from "./manual-import-freshness";
 import { PlatformIcon } from "./platforms/platform-icon";
+import { PinterestImportPanel } from "./pinterest-import-panel";
 import { XImportPanel } from "./x-import-panel";
 import { YouTubeImportPanel } from "./youtube-import-panel";
 
@@ -103,6 +104,17 @@ const IMPORT_PROFILES: Record<PlatformId, ImportPlatformProfile> = {
       "Open takeout.google.com, deselect all, and select only YouTube and YouTube Music → playlists.",
       "Unzip the export and open Takeout/YouTube and YouTube Music/playlists/.",
       "Upload playlists.csv (optional) along with one or more *-videos.csv files such as Watch later-videos.csv.",
+    ],
+  },
+  pinterest: {
+    id: "pinterest",
+    label: "Pinterest",
+    supported: true,
+    subtitle: "Pins HTML",
+    exportSteps: [
+      "Open Pinterest Settings → Privacy and data → Request your data (Pinterest exports your full account archive).",
+      "Download and unzip the pinterest folder from the email link Pinterest sends.",
+      "Open pinterest/pins/ and upload the numbered HTML file(s) inside (such as 0001.html).",
     ],
   },
 };
@@ -596,6 +608,8 @@ export function ImportWorkspace({
             <XImportPanel onOpenLibrary={onOpenLibrary} />
           ) : selectedPlatform === "youtube" ? (
             <YouTubeImportPanel onOpenLibrary={onOpenLibrary} />
+          ) : selectedPlatform === "pinterest" ? (
+            <PinterestImportPanel onOpenLibrary={onOpenLibrary} />
           ) : !profile.supported ? (
             <section className="import-section" aria-labelledby="import-unavailable-heading">
               <div className="import-card import-unavailable-card">

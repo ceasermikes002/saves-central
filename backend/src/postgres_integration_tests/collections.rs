@@ -1123,3 +1123,140 @@ async fn verifies_youtube_takeout_import_and_collection_queries_on_live_postgres
         std::panic::resume_unwind(join_err.into_panic());
     }
 }
+
+#[tokio::test]
+#[ignore = "requires live DATABASE_URL; runs in an isolated temporary schema"]
+async fn verifies_pinterest_sar_import_and_collection_queries_on_live_postgres() {
+    config::load_env_files();
+    let database_url =
+        std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for live verification");
+    let schema = format!("verify_pinterest_import_{}", Uuid::new_v4().simple());
+    let pool = create_isolated_schema_pool(&database_url, &schema).await;
+
+    let outcome = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            db::migrate(&pool).await.expect("apply migrations");
+            let auth_state = auth::build_auth_state_from_parts(
+                pool.clone(),
+                TEST_AUTH_SECRET.to_owned(),
+                false,
+                false,
+                email::AppEmailSender::Log {
+                    frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+                },
+            );
+            let alice = signup_test_user(&auth_state, "alice-pinterest@example.com", "Alice").await;
+
+            let html = r#"<!DOCTYPE html>
+<html><head><title>Subject Access Request Data - Pins</title></head>
+<body><div id="contents">
+<a href="https://www.pinterest.com/pin/1140677411906691011/">https://www.pinterest.com/pin/1140677411906691011/</a>
+<br>
+Title: UI Grid Inspiration <br>
+Details: Editorial bento card layout #ui #inspo <br>
+Image: 48fe0099d8349dcff77030494b7b2503 <br>
+Is Native: Yes <br>
+Board Id: 1140677480560919160 <br>
+Board Name: UI INSPO <br>
+Is Video: No <br>
+Ip Address: 148.252.147.52 <br>
+Username: alicepins <br>
+Alt Text: No data <br>
+Canonical Link: <a href="https://beew.studio/">https://beew.studio/</a>
+<br>
+Story Pin Media: No data <br>
+Video: No data <br>
+Created at: 2026/08/07 21:16:46 <br>
+Alive: No <br>
+Is a repin: Yes <br>
+Private: Yes
+<br><br>
+<a href="https://www.pinterest.com/pin/1140677411891647709/">https://www.pinterest.com/pin/1140677411891647709/</a>
+<br>
+Title: No data <br>
+Details: No data <br>
+Image: 5b6e93a8765c3ce0f6e0ff48366eb303 <br>
+Is Native: No <br>
+Board Id: No data <br>
+Board Name: No data <br>
+Is Video: No <br>
+Ip Address: 81.99.99.224 <br>
+Username: alicepins <br>
+Alt Text: No data <br>
+Canonical Link: No data
+<br>
+Story Pin Media: No data <br>
+Video: No data <br>
+Created at: 2025/12/12 20:32:02 <br>
+Alive: Yes <br>
+Is a repin: Yes <br>
+Private: No
+<br><br>
+</div></body></html>"#;
+
+            let parsed = platforms::pinterest::model::parse(vec![
+                platforms::pinterest::model::PinterestUploadedFile {
+                    filename: "0001.html".to_owned(),
+                    bytes: html.as_bytes().to_vec(),
+                },
+            ])
+            .expect("parse Pinterest SAR HTML");
+
+            let batch_id = crate::routes::imports::create_batch_for_platform(
+                &pool,
+                alice.user.id,
+                "pinterest",
+            )
+            .await
+            .expect("create Pinterest batch");
+
+            platforms::pinterest::importer::persist(&pool, alice.user.id, batch_id, parsed)
+                .await
+                .expect("persist Pinterest import");
+
+            let boards = crate::repositories::collections::list_collections(
+                &pool,
+                alice.user.id,
+                "pinterest",
+            )
+            .await
+            .unwrap_or_else(|_| panic!("list Pinterest collections failed"));
+            assert_eq!(boards.len(), 2); // UI INSPO + Other (unassigned pin)
+
+            let all_items = crate::repositories::saved_items::list_saved_items(
+                &pool,
+                alice.user.id,
+                crate::repositories::saved_items::ListSavedItemsParams {
+                    platform: Some("pinterest".to_owned()),
+                    collection_id: None,
+                    query: Some("bento".to_owned()),
+                    page: Some(1),
+                    per_page: Some(24),
+                    cursor: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|_| panic!("list Pinterest saved items failed"));
+            assert_eq!(all_items.counts.pinterest, 1);
+            assert_eq!(all_items.items.len(), 1);
+            assert_eq!(
+                all_items.items[0].title.as_deref(),
+                Some("UI Grid Inspiration")
+            );
+            assert_eq!(
+                all_items.items[0].raw_data["is_private"].as_bool(),
+                Some(true)
+            );
+            assert_eq!(all_items.items[0].raw_data["alive"].as_bool(), Some(false));
+        }
+    })
+    .await;
+
+    pool.close().await;
+    drop_isolated_schema(&database_url, &schema).await;
+
+    if let Err(join_err) = outcome {
+        std::panic::resume_unwind(join_err.into_panic());
+    }
+}

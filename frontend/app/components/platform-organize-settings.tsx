@@ -23,6 +23,7 @@ import {
   undoManualItemMove,
 } from "../lib/collections-api";
 import { instagramLibraryApi } from "../lib/platforms/instagram-api";
+import { pinterestLibraryApi } from "../lib/platforms/pinterest-api";
 import { xLibraryApi } from "../lib/platforms/x-api";
 import { youtubeLibraryApi } from "../lib/platforms/youtube-api";
 import type {
@@ -36,7 +37,7 @@ import type {
 const ORGANIZE_PAGE_SIZE = 20;
 const MAX_COLLECTION_NAME_LENGTH = 80;
 
-type OrganizePlatform = "instagram" | "x" | "youtube";
+type OrganizePlatform = "instagram" | "x" | "youtube" | "pinterest";
 
 interface OrganizablePost extends LibraryItemBase {
   id: string;
@@ -63,6 +64,8 @@ function getPlatformApi(
       return instagramLibraryApi;
     case "youtube":
       return youtubeLibraryApi;
+    case "pinterest":
+      return pinterestLibraryApi;
     case "x":
       return xLibraryApi;
   }
@@ -114,19 +117,25 @@ export function PlatformOrganizeSettings({
       ? "Instagram"
       : platform === "youtube"
         ? "YouTube"
-        : "X";
+        : platform === "pinterest"
+          ? "Pinterest"
+          : "X";
   const itemNoun =
     platform === "instagram"
       ? "post"
       : platform === "youtube"
         ? "video"
-        : "bookmark";
+        : platform === "pinterest"
+          ? "pin"
+          : "bookmark";
   const itemPlural =
     platform === "instagram"
       ? "posts"
       : platform === "youtube"
         ? "videos"
-        : "bookmarks";
+        : platform === "pinterest"
+          ? "pins"
+          : "bookmarks";
 
   const [collections, setCollections] = useState<LibraryCollection[]>([]);
   const [selectedCollectionId, setSelectedCollectionId] = useState<
@@ -692,7 +701,9 @@ export function PlatformOrganizeSettings({
             ? "Import your Instagram JSON export first, then come back here to sort posts in Other and manage custom collections."
             : platform === "youtube"
               ? "Import your YouTube Google Takeout playlist CSVs first, then come back here to organize videos and manage custom collections."
-              : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
+              : platform === "pinterest"
+                ? "Import your Pinterest pins HTML export first, then come back here to organize boards and manage custom collections."
+                : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
         </p>
         <div className="import-actions">
           <Link
@@ -703,7 +714,9 @@ export function PlatformOrganizeSettings({
               ? "Import Instagram saves"
               : platform === "youtube"
                 ? "Import YouTube playlists"
-                : "Connect X"}
+                : platform === "pinterest"
+                  ? "Import Pinterest pins"
+                  : "Connect X"}
           </Link>
         </div>
       </div>
@@ -712,7 +725,9 @@ export function PlatformOrganizeSettings({
 
   return (
     <div className="organize-workbench">
-      {(platform === "instagram" || platform === "youtube") && (
+      {(platform === "instagram" ||
+        platform === "youtube" ||
+        platform === "pinterest") && (
         <ManualImportFreshness platform={platform} variant="strip" />
       )}
       {(actionError || notice) && (

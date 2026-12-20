@@ -148,6 +148,7 @@ impl GeminiSearchClient {
                 Some("instagram") => "Instagram saves",
                 Some("x") => "X bookmarks",
                 Some("youtube") => "YouTube saves",
+                Some("pinterest") => "Pinterest pins",
                 Some("tiktok") => "TikTok saves",
                 _ => "saved posts",
             };
@@ -357,6 +358,7 @@ pub fn build_catalog_prefix(
         Some("instagram") => "Scope: Instagram saves only",
         Some("x") => "Scope: X (Twitter) bookmarks only",
         Some("youtube") => "Scope: YouTube saves only",
+        Some("pinterest") => "Scope: Pinterest pins only",
         Some("tiktok") => "Scope: TikTok saves only",
         _ => "Scope: All platforms",
     };

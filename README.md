@@ -2,7 +2,7 @@
 
 Saves Central is a private personal library for collecting, organizing, and browsing saved social posts out of the feed. The repository contains a Rust/Axum API backend backed by PostgreSQL and a Next.js frontend.
 
-**Instagram** (JSON export import), **X** (OAuth 2.0 PKCE bookmark sync with scheduled refreshes), and **YouTube** (Google Takeout playlist CSV import with automatic oEmbed title/channel enrichment) are connected end-to-end. **TikTok** has a frontend placeholder ready for future integration.
+**Instagram** (JSON export import), **X** (OAuth 2.0 PKCE bookmark sync with scheduled refreshes), **YouTube** (Google Takeout playlist CSV import with automatic oEmbed title/channel enrichment), and **Pinterest** (privacy archive `pins/*.html` import with direct `i.pinimg.com` image rendering and boards) are connected end-to-end. **TikTok** has a frontend placeholder ready for future integration.
 
 ## Key features
 
@@ -10,8 +10,9 @@ Saves Central is a private personal library for collecting, organizing, and brow
 - **Instagram saves:** Transactional import of Instagram `saved_posts.json` and `saved_collections.json` exports, Latin-1/Windows-1252 mojibake caption repair, Reels/post embed viewer, and discrepancy reporting.
 - **X bookmarks:** OAuth 2.0 PKCE connection with AES-256-GCM encrypted tokens, automatic 14-day background sync, 24-hour manual refresh cooldown, X Premium folder support, and a dedicated post reader view.
 - **YouTube playlists:** Transactional import of Google Takeout `playlists.csv` and `*-videos.csv` exports (such as `Watch later-videos.csv`), keyless oEmbed title/channel enrichment, privacy-enhanced video embeds, and manual collection organization.
-- **Collections & organization:** Multi-platform collections (`?platform=instagram|x|youtube`), keyset/page pagination, keyword & Gemini AI search, manual collections, and organizing unassigned `Other` saves while preserving imported/synced structures across re-imports.
-- **Settings workspace:** Dedicated `/settings/profile`, `/settings/instagram`, `/settings/x`, and `/settings/youtube` screens for account management and bulk collection organization.
+- **Pinterest pins & boards:** Transactional import of Pinterest privacy archive HTML exports (`pinterest/pins/0001.html`, …), direct `i.pinimg.com` image rendering with Story Pin slide support, subtle `Secret`/`Unavailable` status badges, automatic stripping of export IP addresses, and board collection management.
+- **Collections & organization:** Multi-platform collections (`?platform=instagram|x|youtube|pinterest`), keyset/page pagination, keyword & Gemini AI search, manual collections, and organizing unassigned `Other` saves while preserving imported/synced structures across re-imports.
+- **Settings workspace:** Dedicated `/settings/profile`, `/settings/instagram`, `/settings/x`, `/settings/youtube`, and `/settings/pinterest` screens for account management and bulk collection organization.
 
 ## Repository layout
 

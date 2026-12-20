@@ -467,6 +467,32 @@ export function ProfileSettingsView() {
                     : "playlists"}
                 </p>
               </div>
+
+              <div className="profile-platform-tile">
+                <div className="profile-platform-tile-head">
+                  <strong>Pinterest</strong>
+                  <Link
+                    href="/settings/pinterest"
+                    className="settings-inline-link"
+                  >
+                    Organize
+                  </Link>
+                </div>
+                <p className="profile-platform-tile-stats">
+                  {countFormatter.format(overview?.stats.pinterestItems ?? 0)}{" "}
+                  saved{" "}
+                  {(overview?.stats.pinterestItems ?? 0) === 1
+                    ? "pin"
+                    : "pins"}{" "}
+                  across{" "}
+                  {countFormatter.format(
+                    overview?.stats.pinterestCollections ?? 0,
+                  )}{" "}
+                  {(overview?.stats.pinterestCollections ?? 0) === 1
+                    ? "board"
+                    : "boards"}
+                </p>
+              </div>
             </div>
           )}
         </div>

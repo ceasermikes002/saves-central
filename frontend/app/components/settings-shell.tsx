@@ -46,6 +46,11 @@ const SETTINGS_TABS: readonly SettingsTab[] = [
     label: "YouTube",
     heading: "YouTube playlists",
   },
+  {
+    href: "/settings/pinterest",
+    label: "Pinterest",
+    heading: "Pinterest boards",
+  },
 ] as const;
 
 interface SettingsShellProps {

@@ -374,7 +374,8 @@ main:focus-visible {
 }
 
 .platform-icon-tiktok path,
-.platform-icon-x path {
+.platform-icon-x path,
+.platform-icon-pinterest path {
   fill: currentColor;
   stroke: none;
 }
@@ -921,6 +922,177 @@ main:focus-visible {
   height: 100%;
   place-items: center;
   background: var(--surface-subtle);
+}
+
+/* Pinterest direct image viewer & subtle status badges */
+.post-media:has(.pinterest-media-stage) {
+  width: min(42vw, 440px);
+  aspect-ratio: auto;
+}
+
+.pinterest-media-stage {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  background: #141416;
+}
+
+.pinterest-media-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.pinterest-media-fallback {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 260px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.pinterest-media-fallback p {
+  margin: 0;
+}
+
+.pinterest-video-pill {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(5, 4, 6, 0.84);
+  color: var(--brand-accent);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  backdrop-filter: blur(6px);
+}
+
+.pinterest-video-pill:hover {
+  background: var(--brand-ink);
+}
+
+.pinterest-slide-controls {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(5, 4, 6, 0.78);
+  color: var(--surface);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+  backdrop-filter: blur(6px);
+}
+
+.pinterest-slide-btn {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--surface);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.pinterest-slide-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.pinterest-post-head-row {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+
+.pinterest-status-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.pinterest-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pinterest-status-badge.is-secret {
+  border-color: rgba(5, 4, 6, 0.18);
+  background: var(--surface-subtle);
+  color: var(--shell-fg-muted);
+}
+
+.pinterest-status-badge.is-unavailable {
+  border-color: #e8d5a8;
+  background: #fdf9ec;
+  color: #7a5410;
+}
+
+.pinterest-details-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.pinterest-source-link-wrap {
+  padding: 0 20px 20px;
+}
+
+.pinterest-source-link {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.pinterest-source-link:hover {
+  color: var(--foreground);
+}
+
+.all-saves-card-badges {
+  display: inline-flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
 }
 
 .loader-dots {
@@ -2256,6 +2428,25 @@ main:focus-visible {
     aspect-ratio: auto;
   }
 
+  .post-media:has(.pinterest-media-stage) {
+    width: 100%;
+    aspect-ratio: auto;
+  }
+
+  .pinterest-media-stage {
+    height: auto;
+    max-height: 70dvh;
+  }
+
+  .pinterest-media-img {
+    height: auto;
+    max-height: 70dvh;
+  }
+
+  .pinterest-source-link-wrap {
+    padding: 0 16px 16px;
+  }
+
   .x-post-card {
     height: auto;
     overflow: visible;
@@ -2687,6 +2878,10 @@ main:focus-visible {
 
 .sketch-platform-mark.is-youtube {
   transform: rotate(-2deg);
+}
+
+.sketch-platform-mark.is-pinterest {
+  transform: rotate(3deg);
 }
 
 @media (hover: hover) {

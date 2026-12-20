@@ -1,6 +1,6 @@
 # Saves Central
 
-> Saves Central is a private personal library for collecting, organizing, and searching saved social posts across Instagram, X (Twitter), and YouTube out of the feed—without browser extensions or fragile scrapers.
+> Saves Central is a private personal library for collecting, organizing, and searching saved social posts across Instagram, X (Twitter), YouTube, and Pinterest out of the feed—without browser extensions or fragile scrapers.
 
 Saves Central is available at https://saves-central.xyz/.
 
@@ -15,6 +15,7 @@ Saves Central is available at https://saves-central.xyz/.
 - [How to Export and Browse Instagram Saved Posts & Reels (JSON Guide)](https://saves-central.xyz/guides/export-instagram-saved-posts): Download `saved_posts.json` and `saved_collections.json` from Instagram Accounts Center and import them cleanly without duplicates.
 - [How to Sync, Search & Organize X (Twitter) Bookmarks with OAuth](https://saves-central.xyz/guides/sync-x-bookmarks): Authorize X via official OAuth 2.0 PKCE for automatic 14-day bookmark syncs, X Premium folders, and custom collections.
 - [How to Export & Organize YouTube Watch Later & Playlists (Google Takeout CSV Guide)](https://saves-central.xyz/guides/export-youtube-playlists): Download `playlists.csv` and `*-videos.csv` from Google Takeout for automatic title/channel enrichment, privacy-enhanced playback, and cross-platform search.
+- [How to Export & Organize Pinterest Pins and Boards (Privacy Data Archive Guide)](https://saves-central.xyz/guides/export-pinterest-pins): Request your Pinterest data archive, unzip the `pinterest` folder, and import `pins/0001.html` (and any paginated HTML files) with direct `i.pinimg.com` images and board collections.
 - [How to Organize Instagram Saves & X Bookmarks in One Searchable Library](https://saves-central.xyz/guides/organize-social-media-saves): Use All Saves accent-insensitive search, custom collections, and the `Other` triage workflow across platforms.
 
 ## Optional

@@ -31,17 +31,17 @@ const WORKFLOW_STEPS = [
   {
     number: "1",
     title: "Connect or export your saves",
-    body: "Connect X directly with OAuth, drop in your Instagram JSON export, or upload your YouTube Google Takeout playlist CSVs.",
+    body: "Connect X directly with OAuth, drop in your Instagram JSON export, upload YouTube Google Takeout playlist CSVs, or import your Pinterest pins HTML archive.",
   },
   {
     number: "2",
     title: "Keep your archive fresh",
-    body: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram and YouTube exports re-import cleanly without duplicates.",
+    body: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram, YouTube, and Pinterest exports re-import cleanly without duplicates.",
   },
   {
     number: "3",
     title: "Browse and sort in one place",
-    body: "Step through posts, Reels, bookmarks, and YouTube videos by collection without algorithms or clutter, and search across everything with keyword or AI search.",
+    body: "Step through posts, Reels, bookmarks, YouTube videos, and Pinterest boards without algorithms or clutter, and search across everything with keyword or AI search.",
   },
 ] as const;
 
@@ -70,6 +70,13 @@ const PLATFORM_STATUS: readonly {
     id: "youtube",
     name: "YouTube",
     detail: "Google Takeout playlist CSVs (Watch Later & playlists) with embeds",
+    status: "Available",
+    available: true,
+  },
+  {
+    id: "pinterest",
+    name: "Pinterest",
+    detail: "Privacy archive pins HTML with boards, Story slides, and direct images",
     status: "Available",
     available: true,
   },
@@ -179,8 +186,9 @@ export default function LandingPage() {
                 A simple, clutter-free library for everything you save across
                 platforms. Sync your <SketchPlatformMark platform="x" />{" "}
                 bookmarks automatically, drop in{" "}
-                <SketchPlatformMark platform="instagram" /> exports and{" "}
-                <SketchPlatformMark platform="youtube" /> playlists whenever you
+                <SketchPlatformMark platform="instagram" /> exports,{" "}
+                <SketchPlatformMark platform="youtube" /> playlists, and{" "}
+                <SketchPlatformMark platform="pinterest" /> pins whenever you
                 catch up, and browse every collection out of the feed.
               </p>
 
@@ -226,9 +234,10 @@ export default function LandingPage() {
               <p className="landing-section-copy">
                 No browser extensions or fragile scrapers. Connect{" "}
                 <SketchPlatformMark platform="x" /> for scheduled bookmark sync,
-                upload <SketchPlatformMark platform="instagram" /> JSON exports
-                or <SketchPlatformMark platform="youtube" /> Takeout playlists
-                anytime, and search all your saves in one place.
+                upload <SketchPlatformMark platform="instagram" /> JSON exports,{" "}
+                <SketchPlatformMark platform="youtube" /> Takeout playlists, or{" "}
+                <SketchPlatformMark platform="pinterest" /> pins anytime, and
+                search all your saves in one place.
               </p>
             </div>
 
@@ -261,18 +270,19 @@ export default function LandingPage() {
                   <h3>Exports and sync, side by side</h3>
                   <p>
                     Connect X once for automatic 14-day bookmark refreshes and
-                    on-demand manual syncs, or upload Instagram JSON exports and
-                    YouTube Takeout playlist CSVs on your own schedule —
-                    everything lands in the same calm library.
+                    on-demand manual syncs, or upload Instagram JSON exports,
+                    YouTube Takeout playlist CSVs, and Pinterest pins HTML on
+                    your own schedule — everything lands in the same calm
+                    library.
                   </p>
                 </div>
                 <div className="landing-principle">
                   <h3>Your collections stay intact</h3>
                   <p>
-                    Instagram collections, YouTube playlists, and X Premium
-                    bookmark folders import with their structure preserved,
-                    while unassigned saves you sort out of Other stay right
-                    where you put them across future syncs and re-imports.
+                    Instagram collections, YouTube playlists, Pinterest boards,
+                    and X Premium bookmark folders import with their structure
+                    preserved, while unassigned saves you sort out of Other stay
+                    right where you put them across future syncs and re-imports.
                   </p>
                 </div>
                 <div className="landing-principle">
@@ -332,8 +342,8 @@ export default function LandingPage() {
               </h2>
               <p className="landing-section-copy">
                 Direct answers on Instagram JSON exports, YouTube Takeout
-                playlists, X OAuth bookmark sync, keyword and AI search, and
-                account privacy.
+                playlists, Pinterest pins archives, X OAuth bookmark sync,
+                keyword and AI search, and account privacy.
               </p>
               <Link href="/guides" className="landing-faq-guides-link">
                 Read setup guides
@@ -364,8 +374,9 @@ export default function LandingPage() {
               <p>
                 Open your library to browse what you already have, connect{" "}
                 <SketchPlatformMark platform="x" /> to sync your bookmarks, or
-                upload a fresh <SketchPlatformMark platform="instagram" /> or{" "}
-                <SketchPlatformMark platform="youtube" /> export.
+                upload a fresh <SketchPlatformMark platform="instagram" />,{" "}
+                <SketchPlatformMark platform="youtube" />, or{" "}
+                <SketchPlatformMark platform="pinterest" /> export.
               </p>
             </div>
             <div className="landing-hero-actions">

@@ -23,9 +23,10 @@ pub fn parse_optional_platform(raw: Option<&str>) -> Result<Option<&'static str>
         Some("instagram") => Ok(Some("instagram")),
         Some("x") => Ok(Some("x")),
         Some("youtube") => Ok(Some("youtube")),
+        Some("pinterest") => Ok(Some("pinterest")),
         Some("tiktok") => Ok(Some("tiktok")),
         Some(other) => Err(RepoError::BadRequest(format!(
-            "Unsupported platform '{other}'; expected 'all', 'instagram', 'x', 'youtube', or 'tiktok'"
+            "Unsupported platform '{other}'; expected 'all', 'instagram', 'x', 'youtube', 'pinterest', or 'tiktok'"
         ))),
     }
 }
@@ -82,6 +83,7 @@ pub struct PlatformItemCounts {
     pub instagram: i64,
     pub x: i64,
     pub youtube: i64,
+    pub pinterest: i64,
     pub tiktok: i64,
 }
 
@@ -178,6 +180,7 @@ pub async fn list_saved_items(
                COUNT(*) FILTER (WHERE si.platform = 'instagram') AS instagram,
                COUNT(*) FILTER (WHERE si.platform = 'x') AS x,
                COUNT(*) FILTER (WHERE si.platform = 'youtube') AS youtube,
+               COUNT(*) FILTER (WHERE si.platform = 'pinterest') AS pinterest,
                COUNT(*) FILTER (WHERE si.platform = 'tiktok') AS tiktok
         FROM saved_items si
         WHERE si.user_id = $1
@@ -227,6 +230,7 @@ pub async fn list_saved_items(
         Some("instagram") => counts.instagram,
         Some("x") => counts.x,
         Some("youtube") => counts.youtube,
+        Some("pinterest") => counts.pinterest,
         Some("tiktok") => counts.tiktok,
         Some(_) => 0,
     };
