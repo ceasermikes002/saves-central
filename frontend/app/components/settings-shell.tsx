@@ -11,6 +11,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { logoutSession, type AuthUser } from "../lib/auth-api";
 import { platforms } from "../platforms/platform-registry";
 import { LeftNavigation, type WorkspaceView } from "./left-navigation";
+import { ScrollableStage } from "./scrollable-stage";
 
 interface SettingsUserContextValue {
   user: AuthUser;
@@ -132,7 +133,13 @@ export function SettingsShell({ initialUser, children }: SettingsShellProps) {
               </nav>
             </header>
 
-            <div className="viewer-stage settings-stage">{children}</div>
+            <ScrollableStage
+              className="viewer-stage settings-stage"
+              resetKey={pathname}
+              hintLabel="Scroll down for more settings"
+            >
+              {children}
+            </ScrollableStage>
           </div>
         </main>
       </div>

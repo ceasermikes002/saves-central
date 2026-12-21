@@ -30,6 +30,7 @@ import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { PinterestImportPanel } from "./pinterest-import-panel";
+import { ScrollableStage } from "./scrollable-stage";
 import { XImportPanel } from "./x-import-panel";
 import { YouTubeImportPanel } from "./youtube-import-panel";
 
@@ -581,7 +582,11 @@ export function ImportWorkspace({
         </div>
       </header>
 
-      <div className="viewer-stage import-stage">
+      <ScrollableStage
+        className="viewer-stage import-stage"
+        resetKey={`${selectedPlatform}:${stage}`}
+        hintLabel="Scroll down for upload options and export guide"
+      >
         <div className="import-workbench">
           <section className="import-section" aria-labelledby="import-platform-heading">
             <div className="import-section-header">
@@ -1075,7 +1080,7 @@ export function ImportWorkspace({
             </section>
           )}
         </div>
-      </div>
+      </ScrollableStage>
 
       <footer className="library-footer">
         <span>{IMPORT_FOOTER_COPY[selectedPlatform].left}</span>

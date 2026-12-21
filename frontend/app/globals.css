@@ -8119,3 +8119,114 @@ main:focus-visible {
     font-size: 11.5px;
   }
 }
+
+/* Scroll-down overflow cue for tall workspace stages (Import, Settings) */
+.scrollable-stage-wrap {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.scroll-down-cue-bar {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  justify-content: center;
+  padding: 28px 16px 14px;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 253, 248, 0) 0%,
+    rgba(255, 253, 248, 0.86) 68%,
+    rgba(255, 253, 248, 0.98) 100%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.scroll-down-cue-bar.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.scroll-down-cue-button {
+  display: inline-flex;
+  width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 6px 18px rgba(5, 4, 6, 0.09);
+  cursor: pointer;
+  pointer-events: none;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    transform 140ms ease;
+}
+
+.scroll-down-cue-bar.is-visible .scroll-down-cue-button {
+  pointer-events: auto;
+}
+
+.scroll-down-cue-button:hover {
+  border-color: var(--foreground);
+  background: var(--surface-subtle);
+  box-shadow: 0 8px 22px rgba(5, 4, 6, 0.13);
+  transform: translateY(2px);
+}
+
+.scroll-down-cue-button:active {
+  transform: translateY(3px) scale(0.96);
+}
+
+.scroll-down-cue-button:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.scroll-down-cue-button svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  animation: scroll-cue-bob 2.2s ease-in-out infinite;
+}
+
+@keyframes scroll-cue-bob {
+  0%,
+  100% {
+    transform: translateY(-1px);
+  }
+  50% {
+    transform: translateY(2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-down-cue-button svg {
+    animation: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .scroll-down-cue-bar {
+    padding: 24px 12px 12px;
+  }
+
+  .scroll-down-cue-button {
+    width: 38px;
+    height: 38px;
+  }
+}
