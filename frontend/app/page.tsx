@@ -89,22 +89,109 @@ const PLATFORM_STATUS: readonly {
   },
 ];
 
-async function LandingAuthNavItem() {
+function SignedOutNavActions() {
+  return (
+    <>
+      <Link
+        href="/guides"
+        data-slot="button"
+        data-variant="ghost"
+        className="landing-nav-link landing-nav-import"
+      >
+        Guides
+      </Link>
+      <Link
+        href="/login"
+        data-slot="button"
+        data-variant="ghost"
+        className="landing-nav-link"
+      >
+        Sign in
+      </Link>
+      <Link
+        href="/signup"
+        data-slot="button"
+        className="landing-btn-primary landing-btn-sm"
+      >
+        Get started
+      </Link>
+    </>
+  );
+}
+
+async function LandingAuthNavActions() {
   const session = await getServerSession();
   if (session.status === "authenticated") {
-    return <LandingSignOutButton />;
+    return (
+      <>
+        <Link
+          href="/guides"
+          data-slot="button"
+          data-variant="ghost"
+          className="landing-nav-link landing-nav-import"
+        >
+          Guides
+        </Link>
+        <Link
+          href="/library?view=import"
+          data-slot="button"
+          data-variant="ghost"
+          className="landing-nav-link landing-nav-import"
+        >
+          Import
+        </Link>
+        <LandingSignOutButton />
+        <Link
+          href="/library"
+          data-slot="button"
+          className="landing-btn-primary landing-btn-sm"
+        >
+          Open library
+        </Link>
+      </>
+    );
   }
 
+  return <SignedOutNavActions />;
+}
+
+function SignedOutPrimaryCtas() {
   return (
-    <Link
-      href="/login"
-      data-slot="button"
-      data-variant="ghost"
-      className="landing-nav-link"
-    >
-      Sign in
-    </Link>
+    <div className="landing-hero-actions">
+      <Link href="/signup" data-slot="button" className="landing-btn-primary">
+        Get started
+      </Link>
+      <Link href="/login" data-slot="button" className="landing-btn-secondary">
+        Sign in
+      </Link>
+    </div>
   );
+}
+
+async function LandingPrimaryCtas() {
+  const session = await getServerSession();
+  if (session.status === "authenticated") {
+    return (
+      <div className="landing-hero-actions">
+        <Link
+          href="/library"
+          data-slot="button"
+          className="landing-btn-primary"
+        >
+          Open your library
+        </Link>
+        <Link
+          href="/library?view=import"
+          data-slot="button"
+          className="landing-btn-secondary"
+        >
+          Import &amp; sync
+        </Link>
+      </div>
+    );
+  }
+
+  return <SignedOutPrimaryCtas />;
 }
 
 export default function LandingPage() {
@@ -145,32 +232,9 @@ export default function LandingPage() {
               className="sound-toggle"
               title="Toggle interface sounds"
             />
-            <Suspense fallback={null}>
-              <LandingAuthNavItem />
+            <Suspense fallback={<SignedOutNavActions />}>
+              <LandingAuthNavActions />
             </Suspense>
-            <Link
-              href="/guides"
-              data-slot="button"
-              data-variant="ghost"
-              className="landing-nav-link landing-nav-import"
-            >
-              Guides
-            </Link>
-            <Link
-              href="/library?view=import"
-              data-slot="button"
-              data-variant="ghost"
-              className="landing-nav-link landing-nav-import"
-            >
-              Import
-            </Link>
-            <Link
-              href="/library"
-              data-slot="button"
-              className="landing-btn-primary landing-btn-sm"
-            >
-              Open library
-            </Link>
           </nav>
         </div>
       </header>
@@ -192,22 +256,9 @@ export default function LandingPage() {
                 catch up, and browse every collection out of the feed.
               </p>
 
-              <div className="landing-hero-actions">
-                <Link
-                  href="/library"
-                  data-slot="button"
-                  className="landing-btn-primary"
-                >
-                  Open your library
-                </Link>
-                <Link
-                  href="/library?view=import"
-                  data-slot="button"
-                  className="landing-btn-secondary"
-                >
-                  Import &amp; sync
-                </Link>
-              </div>
+              <Suspense fallback={<SignedOutPrimaryCtas />}>
+                <LandingPrimaryCtas />
+              </Suspense>
             </div>
 
             <div className="landing-hero-stage">
@@ -372,29 +423,16 @@ export default function LandingPage() {
             <div className="landing-closing-copy">
               <h2>Your saved posts, out of the feed.</h2>
               <p>
-                Open your library to browse what you already have, connect{" "}
-                <SketchPlatformMark platform="x" /> to sync your bookmarks, or
-                upload a fresh <SketchPlatformMark platform="instagram" />,{" "}
-                <SketchPlatformMark platform="youtube" />, or{" "}
-                <SketchPlatformMark platform="pinterest" /> export.
+                Create a free account to sync your{" "}
+                <SketchPlatformMark platform="x" /> bookmarks or drop in your{" "}
+                <SketchPlatformMark platform="instagram" />,{" "}
+                <SketchPlatformMark platform="youtube" />, and{" "}
+                <SketchPlatformMark platform="pinterest" /> exports in minutes.
               </p>
             </div>
-            <div className="landing-hero-actions">
-              <Link
-                href="/library"
-                data-slot="button"
-                className="landing-btn-primary"
-              >
-                Open your library
-              </Link>
-              <Link
-                href="/library?view=import"
-                data-slot="button"
-                className="landing-btn-secondary"
-              >
-                Import &amp; sync
-              </Link>
-            </div>
+            <Suspense fallback={<SignedOutPrimaryCtas />}>
+              <LandingPrimaryCtas />
+            </Suspense>
           </div>
         </section>
       </main>

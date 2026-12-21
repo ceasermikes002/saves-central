@@ -588,7 +588,12 @@ export function ImportWorkspace({
               <h2 id="import-platform-heading" className="import-section-title">
                 Platform
               </h2>
-              <span className="import-section-hint">{profile.subtitle}</span>
+              <span
+                className="import-section-hint"
+                data-platform={selectedPlatform}
+              >
+                {profile.label} · {profile.subtitle}
+              </span>
             </div>
 
             <div

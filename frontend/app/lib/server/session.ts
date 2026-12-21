@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { connection } from "next/server";
 import type { AuthUser } from "../auth-api";
@@ -18,7 +19,7 @@ export type ServerSessionResult =
  * defers live session verification to the dynamic request stage instead of executing `fetch()`
  * (and its internal `Date.now()` instrumentation) inside a runtime prerender shell.
  */
-export async function getServerSession(): Promise<ServerSessionResult> {
+export const getServerSession = cache(async (): Promise<ServerSessionResult> => {
   await connection();
   const cookieStore = await cookies();
   const sessionCookie = cookieStore.get(SESSION_COOKIE_NAME);
@@ -78,4 +79,4 @@ export async function getServerSession(): Promise<ServerSessionResult> {
       message: "Could not reach the backend server. Make sure it is running and try again.",
     };
   }
-}
+});

@@ -195,6 +195,16 @@ export function LeftNavigation({
             <ImportIcon />
             <span>Import</span>
           </button>
+          <Link
+            href="/guides"
+            data-slot="guides-link"
+            aria-label="Export & setup guides"
+            title={sidebarCollapsed ? "Guides" : undefined}
+            className="platform-link"
+          >
+            <GuidesIcon />
+            <span>Guides</span>
+          </Link>
           <button
             type="button"
             data-slot="settings-link"
@@ -311,6 +321,15 @@ function ImportIcon() {
       <path d="M12 4v10" />
       <path d="m8.25 7.75 3.75-3.75 3.75 3.75" />
       <path d="M4.5 14.5v2.75A2.75 2.75 0 0 0 7.25 20h9.5a2.75 2.75 0 0 0 2.75-2.75V14.5" />
+    </svg>
+  );
+}
+
+function GuidesIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v16H7a2.5 2.5 0 0 0-2.5 2.5V5.5Z" />
+      <path d="M4.5 19a2.5 2.5 0 0 1 2.5-2.5h12.5" />
     </svg>
   );
 }
