@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { BackNavButton } from "./back-nav-button";
 
 interface AuthLayoutProps {
   navActionHref: string;
@@ -82,6 +83,11 @@ export function AuthLayout({
           </aside>
 
           <section className="auth-card" aria-labelledby={headingId}>
+            <BackNavButton
+              fallbackHref="/"
+              label="Back"
+              className="auth-back-button"
+            />
             {children}
           </section>
         </div>

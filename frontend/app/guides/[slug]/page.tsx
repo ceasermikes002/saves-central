@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { BackNavButton } from "../../components/back-nav-button";
 import { GuideVideoPlayer } from "../../components/guide-video-player";
 import {
   PUBLIC_GUIDES,
@@ -80,13 +81,16 @@ async function GuideDetailContent({
         dangerouslySetInnerHTML={{ __html: jsonLd }}
       />
       <article className="landing-container guide-article">
-        <nav className="guides-breadcrumbs" aria-label="Breadcrumb">
-          <Link href="/">Home</Link>
-          <span aria-hidden="true">/</span>
-          <Link href="/guides">Guides</Link>
-          <span aria-hidden="true">/</span>
-          <span aria-current="page">{guide.shortTitle}</span>
-        </nav>
+        <div className="guides-top-bar">
+          <BackNavButton fallbackHref="/guides" label="Back" />
+          <nav className="guides-breadcrumbs" aria-label="Breadcrumb">
+            <Link href="/">Home</Link>
+            <span aria-hidden="true">/</span>
+            <Link href="/guides">Guides</Link>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">{guide.shortTitle}</span>
+          </nav>
+        </div>
 
         <header className="guide-article-head">
           <div className="guide-card-meta">

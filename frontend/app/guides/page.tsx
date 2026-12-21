@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
+import { BackNavButton } from "../components/back-nav-button";
 import {
   PUBLIC_GUIDES,
   SITE_NAME,
@@ -104,11 +105,14 @@ export default function GuidesIndexPage() {
 
       <main id="main-content" className="guides-main" tabIndex={-1}>
         <div className="landing-container guides-container">
-          <nav className="guides-breadcrumbs" aria-label="Breadcrumb">
-            <Link href="/">Home</Link>
-            <span aria-hidden="true">/</span>
-            <span aria-current="page">Guides</span>
-          </nav>
+          <div className="guides-top-bar">
+            <BackNavButton fallbackHref="/" label="Back" />
+            <nav className="guides-breadcrumbs" aria-label="Breadcrumb">
+              <Link href="/">Home</Link>
+              <span aria-hidden="true">/</span>
+              <span aria-current="page">Guides</span>
+            </nav>
+          </div>
 
           <header className="guides-hero">
             <h1 className="guides-title">

@@ -3439,12 +3439,70 @@ main:focus-visible {
   max-width: 760px;
 }
 
+.guides-top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 24px;
+}
+
+.back-nav-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.back-nav-button:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-subtle);
+}
+
+.back-nav-button:active {
+  transform: scale(0.98);
+}
+
+.back-nav-button:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.back-nav-button svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 140ms ease;
+}
+
+.back-nav-button:hover svg {
+  transform: translateX(-2px);
+}
+
+.auth-back-button {
+  align-self: flex-start;
+  margin-bottom: 18px;
+}
+
 .guides-breadcrumbs {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-bottom: 24px;
   color: var(--muted);
   font-size: 13px;
 }
