@@ -24,7 +24,9 @@ import {
   importPinterestExport,
   type PinterestImportBatch,
 } from "../lib/platforms/pinterest-api";
+import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
 import type { PlatformId } from "../platforms/platform-registry";
+import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
 
 const HTML_EXTENSIONS = new Set([".html", ".htm"]);
@@ -542,10 +544,17 @@ export function PinterestImportPanel({
         </div>
       )}
 
-      <details className="import-guide">
+      <details className="import-guide" open>
         <summary className="import-guide-summary">
           How to export your pins from Pinterest
         </summary>
+        <div className="import-guide-video-wrap">
+          <GuideVideoPlayer
+            video={PLATFORM_GUIDE_VIDEOS.pinterest}
+            variant="compact"
+            showCaption={false}
+          />
+        </div>
         <ol className="import-guide-steps">
           {PINTEREST_EXPORT_STEPS.map((step) => (
             <li key={step}>{step}</li>

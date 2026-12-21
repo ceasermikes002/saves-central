@@ -24,7 +24,9 @@ import {
   importYouTubeExport,
   type YouTubeImportBatch,
 } from "../lib/platforms/youtube-api";
+import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
 import type { PlatformId } from "../platforms/platform-registry";
+import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
 
 const CSV_EXTENSION = ".csv";
@@ -601,10 +603,17 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
         </div>
       </div>
 
-      <details className="import-guide">
+      <details className="import-guide" open>
         <summary className="import-guide-summary">
           How to export your YouTube playlists from Google Takeout
         </summary>
+        <div className="import-guide-video-wrap">
+          <GuideVideoPlayer
+            video={PLATFORM_GUIDE_VIDEOS.youtube}
+            variant="compact"
+            showCaption={false}
+          />
+        </div>
         <div className="import-guide-body">
           <ol className="import-guide-steps">
             {YOUTUBE_EXPORT_STEPS.map((step) => (
@@ -612,7 +621,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
             ))}
           </ol>
           <p className="import-discrepancy-note">
-            Need detailed screenshots and tips? Read the{" "}
+            Need step-by-step details? Read the{" "}
             <Link
               href="/guides/export-youtube-playlists"
               className="library-heading-note-link"

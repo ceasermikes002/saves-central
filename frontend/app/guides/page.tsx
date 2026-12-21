@@ -129,6 +129,11 @@ export default function GuidesIndexPage() {
                 <div className="guide-card-meta">
                   <span>{guide.category}</span>
                   <span>{guide.readingTime}</span>
+                  {guide.video && (
+                    <span className="guide-card-video-badge">
+                      Video · {guide.video.durationLabel}
+                    </span>
+                  )}
                 </div>
                 <h2 className="guide-card-title">
                   <Link href={`/guides/${guide.slug}`}>{guide.title}</Link>

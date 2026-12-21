@@ -24,7 +24,9 @@ import {
   importInstagramExport,
   type InstagramImportBatch,
 } from "../lib/platforms/instagram-api";
+import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
 import { platforms, type PlatformId } from "../platforms/platform-registry";
+import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { PinterestImportPanel } from "./pinterest-import-panel";
@@ -656,6 +658,26 @@ export function ImportWorkspace({
                   </Button>
                 </div>
               </div>
+
+              {selectedPlatform === "tiktok" && (
+                <details className="import-guide">
+                  <summary className="import-guide-summary">
+                    Preview: how to request your TikTok JSON export
+                  </summary>
+                  <div className="import-guide-video-wrap">
+                    <GuideVideoPlayer
+                      video={PLATFORM_GUIDE_VIDEOS.tiktok}
+                      variant="compact"
+                      showCaption={false}
+                    />
+                  </div>
+                  <ol className="import-guide-steps">
+                    {profile.exportSteps.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ol>
+                </details>
+              )}
             </section>
           ) : stage === "complete" && result ? (
             <section
@@ -1022,6 +1044,13 @@ export function ImportWorkspace({
                 <summary className="import-guide-summary">
                   Where to find both Instagram export files
                 </summary>
+                <div className="import-guide-video-wrap">
+                  <GuideVideoPlayer
+                    video={PLATFORM_GUIDE_VIDEOS.instagram}
+                    variant="compact"
+                    showCaption={false}
+                  />
+                </div>
                 <ol className="import-guide-steps">
                   {profile.exportSteps.map((step) => (
                     <li key={step}>{step}</li>

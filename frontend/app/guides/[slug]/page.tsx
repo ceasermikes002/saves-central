@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { GuideVideoPlayer } from "../../components/guide-video-player";
 import {
   PUBLIC_GUIDES,
   SITE_NAME,
@@ -91,11 +92,26 @@ async function GuideDetailContent({
           <div className="guide-card-meta">
             <span>{guide.category}</span>
             <span>{guide.readingTime}</span>
+            {guide.video && (
+              <span className="guide-card-video-badge">
+                Video · {guide.video.durationLabel}
+              </span>
+            )}
             <time dateTime={guide.updatedAt}>Updated {guide.updatedAt}</time>
           </div>
           <h1 className="guides-title">{guide.title}</h1>
           <p className="guides-lead">{guide.summary}</p>
         </header>
+
+        {guide.video && (
+          <section
+            className="guide-section guide-video-section"
+            aria-labelledby="video-walkthrough-heading"
+          >
+            <h2 id="video-walkthrough-heading">Video walkthrough</h2>
+            <GuideVideoPlayer video={guide.video} variant="article" />
+          </section>
+        )}
 
         {guide.steps && guide.steps.length > 0 && (
           <section className="guide-section" aria-labelledby="steps-heading">

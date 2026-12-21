@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PLATFORM_GUIDE_VIDEOS, type GuideVideoSpec } from "./guide-videos";
 
 function resolveSiteUrl(): string {
   const fallback =
@@ -77,6 +78,7 @@ export interface GuideEntry {
   publishedAt: string;
   updatedAt: string;
   keywords: readonly string[];
+  video?: GuideVideoSpec;
   steps?: readonly GuideStep[];
   sections: readonly GuideSection[];
   faqs: readonly FaqEntry[];
@@ -155,6 +157,7 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
       "browse Instagram saved Reels on desktop",
       "search Instagram saved posts",
     ],
+    video: PLATFORM_GUIDE_VIDEOS.instagram,
     steps: [
       {
         title: "Open Instagram Accounts Center export settings",
@@ -300,6 +303,7 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
       "search YouTube Watch Later playlist",
       "organize YouTube playlists",
     ],
+    video: PLATFORM_GUIDE_VIDEOS.youtube,
     steps: [
       {
         title: "Open Google Takeout and select only YouTube",
@@ -375,6 +379,7 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
       "import Pinterest boards",
       "search Pinterest pins across platforms",
     ],
+    video: PLATFORM_GUIDE_VIDEOS.pinterest,
     steps: [
       {
         title: "Request your data archive from Pinterest",
@@ -643,6 +648,21 @@ export function buildGuideJsonLd(guide: GuideEntry): Record<string, unknown> {
       mainEntityOfPage: { "@type": "WebPage", "@id": url },
     },
   ];
+
+  if (guide.video) {
+    graph.push({
+      "@type": "VideoObject",
+      "@id": `${url}#video`,
+      name: guide.video.title,
+      description: guide.video.caption,
+      contentUrl: `${SITE_URL}${guide.video.src}`,
+      uploadDate: guide.updatedAt,
+      duration: guide.video.isoDuration,
+      thumbnailUrl: `${SITE_URL}/opengraph-image`,
+      inLanguage: "en-US",
+      publisher: { "@id": `${SITE_URL}/#organization` },
+    });
+  }
 
   if (guide.steps && guide.steps.length > 0) {
     graph.push({
