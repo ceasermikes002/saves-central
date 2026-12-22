@@ -27,12 +27,26 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: "*",
-        allow: ["/", "/guides", "/guides/", "/llms.txt", "/llms-full.txt"],
+        allow: [
+          "/",
+          "/guides",
+          "/guides/",
+          "/privacy-policy",
+          "/llms.txt",
+          "/llms-full.txt",
+        ],
         disallow: PRIVATE_PATHS,
       },
       ...AI_CRAWLERS.map((userAgent) => ({
         userAgent,
-        allow: ["/", "/guides", "/guides/", "/llms.txt", "/llms-full.txt"],
+        allow: [
+          "/",
+          "/guides",
+          "/guides/",
+          "/privacy-policy",
+          "/llms.txt",
+          "/llms-full.txt",
+        ],
         disallow: PRIVATE_PATHS,
       })),
     ],

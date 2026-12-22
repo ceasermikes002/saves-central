@@ -467,6 +467,7 @@ export default function LandingPage() {
                 <Link href="/library?view=import">Import &amp; sync</Link>
                 <a href="#platforms">Platforms</a>
                 <a href="#faq">FAQ</a>
+                <Link href="/privacy-policy">Privacy Policy</Link>
               </div>
               <div>
                 <span className="landing-footer-heading">Guides</span>
