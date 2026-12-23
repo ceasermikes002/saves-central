@@ -12,11 +12,14 @@ import {
   toXPost,
   toYouTubeVideo,
   type AiSearchResult,
-  type AllSavesItem,
   type AllSavesPage,
   type PlatformFilter,
 } from "../lib/all-saves-api";
 import type { LibraryPlatform } from "../lib/saved-library-types";
+import {
+  AllSavesCardPreview,
+  hasInlineTikTokPreview,
+} from "./all-saves-card-preview";
 import { ManualImportFreshness } from "./manual-import-freshness";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PinterestPost } from "./platforms/pinterest-post";
@@ -62,34 +65,6 @@ function formatSavedDate(iso: string | null): string | null {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
     parsed,
   );
-}
-
-function getPreviewThumbnail(item: AllSavesItem): {
-  src: string;
-  alt: string;
-  badge: string | null;
-} | null {
-  const firstWithImage = item.media.find(
-    (entry) => entry.url || entry.previewImageUrl,
-  );
-  if (!firstWithImage) return null;
-  const src = firstWithImage.url || firstWithImage.previewImageUrl;
-  if (!src) return null;
-
-  let badge: string | null = null;
-  if (firstWithImage.type === "video") {
-    badge = "Video";
-  } else if (firstWithImage.type === "animated_gif") {
-    badge = "GIF";
-  } else if (item.media.length > 1) {
-    badge = `+${item.media.length - 1}`;
-  }
-
-  return {
-    src,
-    alt: firstWithImage.altText || "Saved post preview",
-    badge,
-  };
 }
 
 function SearchIcon() {
@@ -994,7 +969,7 @@ export function AllSavesLibrary({
             aria-busy={(isFetching && !isShowingAiResults) || aiLoading}
           >
             {activeItems.map((item, index) => {
-              const thumbnail = getPreviewThumbnail(item);
+              const hasTikTokPreview = hasInlineTikTokPreview(item);
               const savedDate = formatSavedDate(item.saved_at);
               const authorLabel =
                 item.owner_name ||
@@ -1058,22 +1033,7 @@ export function AllSavesLibrary({
                     </div>
                   </div>
 
-                  {thumbnail ? (
-                    <div className="all-saves-card-thumb">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={thumbnail.src}
-                        alt={thumbnail.alt}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                      />
-                      {thumbnail.badge ? (
-                        <span className="all-saves-card-thumb-badge">
-                          {thumbnail.badge}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
+                  <AllSavesCardPreview item={item} />
 
                   <button
                     type="button"
@@ -1097,11 +1057,11 @@ export function AllSavesLibrary({
 
                     {excerpt ? (
                       <p className="all-saves-card-caption">{excerpt}</p>
-                    ) : (
+                    ) : !hasTikTokPreview ? (
                       <p className="all-saves-card-caption is-empty">
                         No caption stored — open to view post.
                       </p>
-                    )}
+                    ) : null}
 
                     {aiReason ? (
                       <p className="all-saves-card-ai-reason">
