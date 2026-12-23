@@ -17,6 +17,7 @@ import {
   listAllSavedItems,
   toInstagramPost,
   toPinterestPin,
+  toTikTokVideo,
   toXPost,
   toYouTubeVideo,
   type AiSearchResult,
@@ -27,6 +28,7 @@ import type { LibraryPlatform } from "../lib/saved-library-types";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PinterestPost } from "./platforms/pinterest-post";
 import { PlatformIcon } from "./platforms/platform-icon";
+import { TikTokPost } from "./platforms/tiktok-post";
 import { XPost } from "./platforms/x-post";
 import { YouTubePost } from "./platforms/youtube-post";
 
@@ -69,9 +71,9 @@ const PLATFORM_COPY: Record<LibraryPlatform, PlatformCopy> = {
   },
   tiktok: {
     label: "TikTok",
-    itemPlural: "TikTok saves",
-    keywordPlaceholder: "Search TikTok saves…",
-    aiPlaceholder: "Ask AI about your TikTok saves…",
+    itemPlural: "TikTok favorites",
+    keywordPlaceholder: "Search TikTok captions, creators, #tags, collections…",
+    aiPlaceholder: "Ask AI about your TikTok favorites…",
   },
 };
 
@@ -1146,6 +1148,11 @@ export function PlatformSearchResults({
                 <PinterestPost
                   key={previewItem.id}
                   post={toPinterestPin(previewItem)}
+                />
+              ) : previewItem.platform === "tiktok" ? (
+                <TikTokPost
+                  key={previewItem.id}
+                  post={toTikTokVideo(previewItem)}
                 />
               ) : (
                 <InstagramPost

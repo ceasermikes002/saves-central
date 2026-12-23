@@ -1,2 +1,4 @@
 /.agents/skills/
 /skills-lock.json
+/backend/src/data/
+

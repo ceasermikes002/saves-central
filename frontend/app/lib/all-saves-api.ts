@@ -9,6 +9,10 @@ import {
   extractYouTubeVideoId,
   type YouTubeSavedVideo,
 } from "./platforms/youtube-api";
+import {
+  extractTikTokVideoId,
+  type TikTokSavedVideo,
+} from "./platforms/tiktok-api";
 import type { PinterestSavedPin } from "./platforms/pinterest-api";
 import {
   ApiRequestError,
@@ -524,5 +528,28 @@ export function toPinterestPin(item: AllSavesItem): PinterestSavedPin {
     is_private: raw ? raw.is_private === true : false,
     alive: raw && typeof raw.alive === "boolean" ? raw.alive : true,
     media: mediaList,
+  };
+}
+
+/** Adapts a cross-platform `AllSavesItem` into the shape expected by `<TikTokPost />`. */
+export function toTikTokVideo(item: AllSavesItem): TikTokSavedVideo {
+  const videoId = extractTikTokVideoId(item.external_id, item.canonical_url);
+  const firstThumb = item.media.find(
+    (entry) => entry.previewImageUrl || entry.url,
+  );
+  return {
+    id: item.id,
+    external_id: videoId ?? item.external_id,
+    url: item.url,
+    canonical_url: item.canonical_url,
+    caption: item.caption,
+    title: item.title,
+    hashtags: item.hashtags,
+    owner_name: item.owner_name,
+    owner_username: item.owner_username,
+    owner_url: item.owner_url,
+    saved_at: item.saved_at,
+    membership_source: null,
+    thumbnail_url: firstThumb?.previewImageUrl ?? firstThumb?.url ?? null,
   };
 }

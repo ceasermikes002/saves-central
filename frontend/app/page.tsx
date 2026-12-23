@@ -83,9 +83,9 @@ const PLATFORM_STATUS: readonly {
   {
     id: "tiktok",
     name: "TikTok",
-    detail: "JSON export importer and dedicated post viewer",
-    status: "Planned",
-    available: false,
+    detail: "JSON favorites export with pre-imported collections and embedded video viewer",
+    status: "Available",
+    available: true,
   },
 ];
 

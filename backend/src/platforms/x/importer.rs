@@ -26,6 +26,95 @@ const CONSECUTIVE_KNOWN_STOP_THRESHOLD: usize = 5;
 const ITEM_UPSERT_CHUNK_SIZE: usize = 250;
 const SCHEDULED_ERROR_RETRY_HOURS: i64 = 6;
 
+/// Default custom-scheme callback URI used when mobile initiates X OAuth without an override.
+pub const DEFAULT_MOBILE_X_REDIRECT_URI: &str = "savescentral://x-callback";
+
+/// Allowed URL scheme for native mobile OAuth callback redirects (prevents open redirects).
+const ALLOWED_MOBILE_REDIRECT_SCHEME: &str = "savescentral";
+
+/// Target client that initiated an X OAuth 2.0 PKCE handshake.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OAuthClientTarget {
+    Web,
+    Mobile { redirect_uri: String },
+}
+
+impl OAuthClientTarget {
+    /// Builds a validated target from optional request fields, defaulting to `Web`.
+    pub fn from_request(
+        client: Option<&str>,
+        redirect_uri: Option<&str>,
+    ) -> Result<Self, String> {
+        match client.map(str::trim).filter(|value| !value.is_empty()) {
+            None | Some("web") => Ok(Self::Web),
+            Some("mobile") => {
+                let candidate = redirect_uri
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(DEFAULT_MOBILE_X_REDIRECT_URI);
+                validate_mobile_redirect_uri(candidate)?;
+                Ok(Self::Mobile {
+                    redirect_uri: candidate.to_owned(),
+                })
+            }
+            Some(other) => Err(format!(
+                "Unsupported OAuth client '{other}'. Expected 'web' or 'mobile'."
+            )),
+        }
+    }
+
+    fn from_db_columns(client_type: &str, redirect_uri: Option<String>) -> Self {
+        if client_type == "mobile" {
+            let uri = redirect_uri
+                .filter(|value| validate_mobile_redirect_uri(value).is_ok())
+                .unwrap_or_else(|| DEFAULT_MOBILE_X_REDIRECT_URI.to_owned());
+            Self::Mobile { redirect_uri: uri }
+        } else {
+            Self::Web
+        }
+    }
+
+    fn client_type_str(&self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Mobile { .. } => "mobile",
+        }
+    }
+
+    fn redirect_uri_str(&self) -> Option<&str> {
+        match self {
+            Self::Web => None,
+            Self::Mobile { redirect_uri } => Some(redirect_uri.as_str()),
+        }
+    }
+}
+
+/// Validates that a mobile OAuth redirect URI uses the app's registered custom scheme and has no
+/// embedded credentials.
+pub fn validate_mobile_redirect_uri(candidate: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(candidate)
+        .map_err(|_| "Mobile redirect_uri must be a valid URL.".to_owned())?;
+    if !parsed
+        .scheme()
+        .eq_ignore_ascii_case(ALLOWED_MOBILE_REDIRECT_SCHEME)
+    {
+        return Err(format!(
+            "Mobile redirect_uri must use the '{ALLOWED_MOBILE_REDIRECT_SCHEME}://' scheme."
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Mobile redirect_uri must not include credentials.".to_owned());
+    }
+    Ok(())
+}
+
+/// Output of a completed X OAuth 2.0 callback containing the resolved user and initiating client.
+#[derive(Debug, Clone)]
+pub struct CompletedOAuthCallback {
+    pub user_id: i64,
+    pub target: OAuthClientTarget,
+}
+
 /// Reason a bookmark sync run was initiated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncTrigger {
@@ -119,11 +208,20 @@ struct ConnectionRow {
     updated_at: DateTime<Utc>,
 }
 
+#[derive(sqlx::FromRow)]
+struct ConsumedOAuthStateRow {
+    user_id: i64,
+    pkce_verifier: String,
+    client_type: String,
+    redirect_uri: Option<String>,
+}
+
 /// Starts an X OAuth 2.0 PKCE handshake for `user_id` and returns the X authorization URL.
 pub async fn start_oauth_connect(
     pool: &PgPool,
     client: &XApiClient,
     user_id: i64,
+    target: &OAuthClientTarget,
 ) -> Result<String, XSyncError> {
     let state = generate_oauth_state();
     let (pkce_verifier, code_challenge) = generate_pkce_pair();
@@ -136,14 +234,18 @@ pub async fn start_oauth_connect(
 
     sqlx::query(
         r#"
-        INSERT INTO platform_oauth_states (state, user_id, platform, pkce_verifier, expires_at)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO platform_oauth_states (
+            state, user_id, platform, pkce_verifier, client_type, redirect_uri, expires_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         "#,
     )
     .bind(&state)
     .bind(user_id)
     .bind(PLATFORM_X)
     .bind(&pkce_verifier)
+    .bind(target.client_type_str())
+    .bind(target.redirect_uri_str())
     .bind(expires_at)
     .execute(pool)
     .await?;
@@ -153,51 +255,80 @@ pub async fn start_oauth_connect(
         .map_err(XSyncError::Api)
 }
 
-/// Completes the X OAuth 2.0 callback, stores encrypted tokens, and prepares for initial sync.
-pub async fn complete_oauth_callback(
+/// Consumes an in-flight OAuth state row (e.g. when X returns `error=access_denied`) so error
+/// redirects still return to the originating web or mobile client.
+pub async fn consume_oauth_state_target(
     pool: &PgPool,
-    client: &XApiClient,
-    cipher: &TokenCipher,
-    user_id: i64,
-    code: &str,
     state: &str,
-) -> Result<(), XSyncError> {
-    let pkce_verifier: Option<String> = sqlx::query_scalar(
+) -> Result<Option<OAuthClientTarget>, XSyncError> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
         r#"
         DELETE FROM platform_oauth_states
         WHERE state = $1
-          AND user_id = $2
-          AND platform = $3
-          AND expires_at > NOW()
-        RETURNING pkce_verifier
+          AND platform = $2
+        RETURNING client_type, redirect_uri
         "#,
     )
     .bind(state)
-    .bind(user_id)
     .bind(PLATFORM_X)
     .fetch_optional(pool)
     .await?;
 
-    let pkce_verifier = pkce_verifier.ok_or(XSyncError::InvalidOAuthState)?;
+    Ok(row.map(|(client_type, redirect_uri)| {
+        OAuthClientTarget::from_db_columns(&client_type, redirect_uri)
+    }))
+}
+
+/// Completes the X OAuth 2.0 callback using the single-use PKCE `state` token to identify the
+/// user and originating client without requiring browser cookies (supporting mobile
+/// `ASWebAuthenticationSession` / Chrome Custom Tabs alongside web).
+///
+/// Returns `(error, resolved_target)` on failure so the callback handler redirects errors back
+/// to the originating client.
+pub async fn complete_oauth_callback(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+    code: &str,
+    state: &str,
+) -> Result<CompletedOAuthCallback, (XSyncError, OAuthClientTarget)> {
+    let row: Option<ConsumedOAuthStateRow> = sqlx::query_as(
+        r#"
+        DELETE FROM platform_oauth_states
+        WHERE state = $1
+          AND platform = $2
+          AND expires_at > NOW()
+        RETURNING user_id, pkce_verifier, client_type, redirect_uri
+        "#,
+    )
+    .bind(state)
+    .bind(PLATFORM_X)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| (XSyncError::Database(error), OAuthClientTarget::Web))?;
+
+    let row = row.ok_or((XSyncError::InvalidOAuthState, OAuthClientTarget::Web))?;
+    let user_id = row.user_id;
+    let target = OAuthClientTarget::from_db_columns(&row.client_type, row.redirect_uri);
 
     let tokens = client
-        .exchange_code(code, &pkce_verifier)
+        .exchange_code(code, &row.pkce_verifier)
         .await
-        .map_err(XSyncError::Api)?;
+        .map_err(|error| (XSyncError::Api(error), target.clone()))?;
     let me = client
         .fetch_me(&tokens.access_token)
         .await
-        .map_err(XSyncError::Api)?;
+        .map_err(|error| (XSyncError::Api(error), target.clone()))?;
 
     let encrypted_access = cipher
         .encrypt(&tokens.access_token)
-        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
+        .map_err(|error| (XSyncError::Crypto(error.to_string()), target.clone()))?;
     let encrypted_refresh = tokens
         .refresh_token
         .as_deref()
         .map(|raw| cipher.encrypt(raw))
         .transpose()
-        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
+        .map_err(|error| (XSyncError::Crypto(error.to_string()), target.clone()))?;
 
     let token_expires_at = tokens
         .expires_in
@@ -244,16 +375,18 @@ pub async fn complete_oauth_callback(
     .bind(tokens.scope.as_deref())
     .bind(next_scheduled_sync_at)
     .execute(pool)
-    .await?;
+    .await
+    .map_err(|error| (XSyncError::Database(error), target.clone()))?;
 
     tracing::info!(
         user_id,
         x_user_id = %me.id,
         x_username = ?me.username,
+        client_type = target.client_type_str(),
         "Connected X account via OAuth 2.0 PKCE"
     );
 
-    Ok(())
+    Ok(CompletedOAuthCallback { user_id, target })
 }
 
 /// Returns the user's current X connection status, saved-item count, and sync cooldown windows.

@@ -5,16 +5,23 @@ use crate::{
     platforms::instagram::collections::{
         ItemCursor, decode_cursor, encode_cursor, escape_like_pattern,
     },
-    repositories::collections::{OTHER_COLLECTION_ID, PageInfo, RepoError},
+    repositories::collections::{
+        OTHER_COLLECTION_ID, PageInfo, RepoError, platform_collections_lock_key,
+    },
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{PgPool, types::Json};
+use url::Url;
 use uuid::Uuid;
 
 /// Default page size for the multi-column "All saves" grid.
 pub const DEFAULT_ALL_SAVES_PER_PAGE: i64 = 24;
+
+const MAX_MANUAL_URL_CHARS: usize = 2048;
+const MAX_MANUAL_CAPTION_CHARS: usize = 4000;
+const MAX_MANUAL_TITLE_CHARS: usize = 500;
 
 /// Parses an optional platform filter where `None`, `""`, or `"all"` means every platform.
 pub fn parse_optional_platform(raw: Option<&str>) -> Result<Option<&'static str>, RepoError> {
@@ -697,6 +704,512 @@ pub async fn fetch_saved_items_by_ids(
         .collect())
 }
 
+/// Normalized platform identity and canonical URL derived from a manually shared link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedPlatformUrl {
+    pub platform: &'static str,
+    pub identity_key: String,
+    pub external_id: Option<String>,
+    pub canonical_url: String,
+    pub owner_username: Option<String>,
+    pub owner_url: Option<String>,
+}
+
+/// Parameters for manually saving a URL via `POST /api/v1/items`.
+pub struct CreateManualSavedItemParams {
+    pub url: String,
+    pub collection_id: Option<String>,
+    pub caption: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Outcome of `POST /api/v1/items`, distinguishing newly inserted rows from idempotent upserts.
+#[derive(Serialize)]
+pub struct CreateManualSavedItemResult {
+    pub item: LibraryItemResponse,
+    pub created: bool,
+}
+
+fn is_valid_youtube_video_id(value: &str) -> bool {
+    let len = value.len();
+    (6..=32).contains(&len)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn is_pinterest_host(host: &str) -> bool {
+    if host == "pin.it" || host == "www.pin.it" || host == "pinterest.com" {
+        return true;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    // Matches `www.pinterest.com`, `m.pinterest.com`, `uk.pinterest.com`,
+    // `pinterest.co.uk`, `www.pinterest.de`, `pinterest.com.au`, etc.
+    let Some(pin_index) = labels.iter().position(|label| *label == "pinterest") else {
+        return false;
+    };
+    let trailing_count = labels.len() - pin_index - 1;
+    let valid_prefix = match pin_index {
+        0 => true,
+        1 => {
+            let sub = labels[0];
+            sub == "www" || sub == "m" || (sub.len() == 2 && sub.bytes().all(|b| b.is_ascii_lowercase()))
+        }
+        _ => false,
+    };
+    valid_prefix
+        && (1..=2).contains(&trailing_count)
+        && labels[pin_index + 1..]
+            .iter()
+            .all(|part| (2..=4).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+fn extract_pinterest_pin_id(segments: &[&str]) -> Option<String> {
+    let raw = segments
+        .windows(2)
+        .find(|pair| pair[0] == "pin")
+        .map(|pair| pair[1])?;
+    let trimmed = raw.trim_end_matches('/');
+    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(trimmed.to_owned());
+    }
+    // Pinterest SEO URLs sometimes format pin paths as `/pin/my-title--123456789/`.
+    if let Some((_, digits)) = trimmed.rsplit_once("--")
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Some(digits.to_owned());
+    }
+    None
+}
+
+/// Detects the supported platform for `raw_url` and produces a deterministic canonical URL and
+/// `identity_key` matching each platform importer so manual quick-saves deduplicate cleanly
+/// against archive imports and OAuth syncs.
+pub fn detect_and_canonicalize_url(raw_url: &str) -> Result<DetectedPlatformUrl, RepoError> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(RepoError::BadRequest("Enter a URL to save.".to_owned()));
+    }
+    if trimmed.chars().count() > MAX_MANUAL_URL_CHARS {
+        return Err(RepoError::BadRequest(format!(
+            "URL must be {MAX_MANUAL_URL_CHARS} characters or fewer."
+        )));
+    }
+
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| RepoError::BadRequest("Enter a valid http:// or https:// URL.".to_owned()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(RepoError::BadRequest(
+            "Only http:// and https:// URLs can be saved.".to_owned(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(RepoError::BadRequest(
+            "URLs with embedded credentials are not allowed.".to_owned(),
+        ));
+    }
+
+    let host = parsed
+        .host_str()
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| RepoError::BadRequest("URL must include a valid host.".to_owned()))?;
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|iter| iter.filter(|seg| !seg.is_empty()).collect())
+        .unwrap_or_default();
+
+    if matches!(
+        host.as_str(),
+        "instagram.com" | "www.instagram.com" | "m.instagram.com" | "instagr.am" | "www.instagr.am"
+    ) {
+        let mut canonical = parsed.clone();
+        let _ = canonical.set_scheme("https");
+        let _ = canonical.set_host(Some("www.instagram.com"));
+        canonical.set_query(None);
+        canonical.set_fragment(None);
+        let clean_path = canonical.path().trim_end_matches('/');
+        canonical.set_path(&format!("{clean_path}/"));
+        let canonical_url = canonical.to_string();
+
+        let shortcode = segments
+            .windows(2)
+            .find(|pair| matches!(pair[0], "p" | "reel" | "reels" | "tv"))
+            .map(|pair| pair[1].to_owned());
+        let identity_key = shortcode
+            .as_ref()
+            .map(|code| format!("instagram:{code}"))
+            .unwrap_or_else(|| format!("url:{canonical_url}"));
+
+        return Ok(DetectedPlatformUrl {
+            platform: "instagram",
+            identity_key,
+            external_id: shortcode,
+            canonical_url,
+            owner_username: None,
+            owner_url: None,
+        });
+    }
+
+    if matches!(
+        host.as_str(),
+        "x.com"
+            | "www.x.com"
+            | "mobile.x.com"
+            | "twitter.com"
+            | "www.twitter.com"
+            | "mobile.twitter.com"
+            | "fxtwitter.com"
+            | "www.fxtwitter.com"
+            | "vxtwitter.com"
+            | "www.vxtwitter.com"
+    ) {
+        let status_pos = segments.iter().position(|seg| *seg == "status" || *seg == "statuses");
+        let tweet_id = status_pos
+            .and_then(|idx| segments.get(idx + 1))
+            .copied()
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_owned);
+
+        let owner_username = status_pos.and_then(|idx| {
+            if idx == 1 && !matches!(segments[0], "i" | "web" | "home") {
+                Some(segments[0].to_owned())
+            } else {
+                None
+            }
+        });
+        let owner_url = owner_username
+            .as_ref()
+            .map(|username| format!("https://x.com/{username}"));
+
+        let (identity_key, canonical_url) = if let Some(ref id) = tweet_id {
+            let url = match owner_username.as_deref() {
+                Some(username) => format!("https://x.com/{username}/status/{id}"),
+                None => format!("https://x.com/i/web/status/{id}"),
+            };
+            // Matches X bookmark sync (`platforms/x/importer.rs`), which keys on raw tweet ID.
+            (id.clone(), url)
+        } else {
+            let mut canonical = parsed.clone();
+            let _ = canonical.set_scheme("https");
+            let _ = canonical.set_host(Some("x.com"));
+            canonical.set_query(None);
+            canonical.set_fragment(None);
+            let url = canonical.to_string();
+            (format!("url:{url}"), url)
+        };
+
+        return Ok(DetectedPlatformUrl {
+            platform: "x",
+            identity_key,
+            external_id: tweet_id,
+            canonical_url,
+            owner_username,
+            owner_url,
+        });
+    }
+
+    if matches!(
+        host.as_str(),
+        "youtube.com"
+            | "www.youtube.com"
+            | "m.youtube.com"
+            | "music.youtube.com"
+            | "youtu.be"
+            | "www.youtu.be"
+    ) {
+        let video_id = parsed
+            .query_pairs()
+            .find(|(key, _)| key == "v")
+            .map(|(_, value)| value.into_owned())
+            .filter(|id| is_valid_youtube_video_id(id))
+            .or_else(|| {
+                if matches!(host.as_str(), "youtu.be" | "www.youtu.be") {
+                    segments
+                        .first()
+                        .copied()
+                        .filter(|id| is_valid_youtube_video_id(id))
+                        .map(str::to_owned)
+                } else {
+                    segments
+                        .windows(2)
+                        .find(|pair| matches!(pair[0], "shorts" | "embed" | "live" | "v"))
+                        .map(|pair| pair[1])
+                        .filter(|id| is_valid_youtube_video_id(id))
+                        .map(str::to_owned)
+                }
+            });
+
+        let (identity_key, canonical_url) = if let Some(ref id) = video_id {
+            // Matches YouTube Takeout import (`platforms/youtube/model.rs`), which keys on video ID.
+            (id.clone(), format!("https://www.youtube.com/watch?v={id}"))
+        } else {
+            let mut canonical = parsed.clone();
+            let _ = canonical.set_scheme("https");
+            if matches!(host.as_str(), "youtube.com" | "m.youtube.com") {
+                let _ = canonical.set_host(Some("www.youtube.com"));
+            }
+            canonical.set_fragment(None);
+            let url = canonical.to_string();
+            (format!("url:{url}"), url)
+        };
+
+        return Ok(DetectedPlatformUrl {
+            platform: "youtube",
+            identity_key,
+            external_id: video_id,
+            canonical_url,
+            owner_username: None,
+            owner_url: None,
+        });
+    }
+
+    if is_pinterest_host(&host) {
+        let pin_id = extract_pinterest_pin_id(&segments);
+        let (identity_key, canonical_url) = if let Some(ref id) = pin_id {
+            // Matches Pinterest SAR import (`platforms/pinterest/model.rs`).
+            (
+                format!("pinterest:pin:{id}"),
+                format!("https://www.pinterest.com/pin/{id}/"),
+            )
+        } else {
+            let mut canonical = parsed.clone();
+            let _ = canonical.set_scheme("https");
+            canonical.set_query(None);
+            canonical.set_fragment(None);
+            let url = canonical.to_string();
+            (format!("url:{url}"), url)
+        };
+
+        return Ok(DetectedPlatformUrl {
+            platform: "pinterest",
+            identity_key,
+            external_id: pin_id,
+            canonical_url,
+            owner_username: None,
+            owner_url: None,
+        });
+    }
+
+    if matches!(
+        host.as_str(),
+        "tiktok.com"
+            | "www.tiktok.com"
+            | "m.tiktok.com"
+            | "vm.tiktok.com"
+            | "vt.tiktok.com"
+            | "tiktokv.com"
+            | "www.tiktokv.com"
+    ) {
+        let video_id = segments
+            .windows(2)
+            .find(|pair| matches!(pair[0], "video" | "photo" | "v"))
+            .map(|pair| pair[1].trim_end_matches(".html"))
+            .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            .map(str::to_owned);
+        let owner_username = segments
+            .first()
+            .copied()
+            .and_then(|seg| seg.strip_prefix('@'))
+            .filter(|handle| !handle.is_empty())
+            .map(str::to_owned);
+        let owner_url = owner_username
+            .as_ref()
+            .map(|username| format!("https://www.tiktok.com/@{username}"));
+
+        let canonical_url = match (&video_id, &owner_username) {
+            (Some(id), Some(username)) => {
+                format!("https://www.tiktok.com/@{username}/video/{id}")
+            }
+            (Some(id), None) => format!("https://www.tiktok.com/video/{id}"),
+            _ => {
+                let mut canonical = parsed.clone();
+                let _ = canonical.set_scheme("https");
+                canonical.set_query(None);
+                canonical.set_fragment(None);
+                canonical.to_string()
+            }
+        };
+        let identity_key = video_id
+            .as_ref()
+            .map(|id| format!("tiktok:{id}"))
+            .unwrap_or_else(|| format!("url:{canonical_url}"));
+
+        return Ok(DetectedPlatformUrl {
+            platform: "tiktok",
+            identity_key,
+            external_id: video_id,
+            canonical_url,
+            owner_username,
+            owner_url,
+        });
+    }
+
+    Err(RepoError::BadRequest(
+        "Unsupported platform URL. Supported links include Instagram, X, YouTube, Pinterest, and TikTok."
+            .to_owned(),
+    ))
+}
+
+fn clean_optional_text(
+    raw: Option<String>,
+    max_chars: usize,
+    field_name: &str,
+) -> Result<Option<String>, RepoError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(RepoError::BadRequest(format!(
+            "{field_name} must be {max_chars} characters or fewer."
+        )));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Inserts or idempotently updates a manually shared item for `user_id`, optionally assigning
+/// it to an existing collection on the same platform.
+pub async fn create_manual_saved_item(
+    pool: &PgPool,
+    user_id: i64,
+    params: CreateManualSavedItemParams,
+) -> Result<CreateManualSavedItemResult, RepoError> {
+    let detected = detect_and_canonicalize_url(&params.url)?;
+    let caption = clean_optional_text(params.caption, MAX_MANUAL_CAPTION_CHARS, "caption")?;
+    let title = clean_optional_text(params.title, MAX_MANUAL_TITLE_CHARS, "title")?;
+
+    let target_collection_id: Option<Uuid> = match params.collection_id.as_deref().map(str::trim) {
+        None | Some("") | Some(OTHER_COLLECTION_ID) => None,
+        Some(raw) => Some(Uuid::parse_str(raw).map_err(|_| {
+            RepoError::BadRequest("collection_id must be a valid UUID or 'other'.".to_owned())
+        })?),
+    };
+
+    let mut transaction = pool.begin().await?;
+    let lock_key = platform_collections_lock_key(detected.platform, user_id);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&lock_key)
+        .execute(&mut *transaction)
+        .await?;
+
+    if let Some(collection_id) = target_collection_id {
+        let collection_platform: Option<String> = sqlx::query_scalar(
+            "SELECT platform FROM collections WHERE id = $1 AND user_id = $2",
+        )
+        .bind(collection_id)
+        .bind(user_id)
+        .fetch_optional(&mut *transaction)
+        .await?;
+
+        match collection_platform.as_deref() {
+            None => {
+                return Err(RepoError::NotFound("Collection not found.".to_owned()));
+            }
+            Some(found_platform) if found_platform != detected.platform => {
+                return Err(RepoError::BadRequest(format!(
+                    "Collection belongs to '{found_platform}', not '{}'.",
+                    detected.platform
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+
+    let raw_data = if detected.platform == "youtube"
+        && let Some(ref video_id) = detected.external_id
+    {
+        let thumbnail = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+        json!({
+            "source": "manual_share",
+            "video_id": video_id,
+            "embed_url": format!("https://www.youtube.com/embed/{video_id}"),
+            "media": [{
+                "media_key": video_id,
+                "type": "video",
+                "url": null,
+                "preview_image_url": thumbnail,
+                "alt_text": null
+            }]
+        })
+    } else {
+        json!({
+            "source": "manual_share",
+            "submitted_url": params.url.trim(),
+        })
+    };
+
+    let candidate_id = Uuid::new_v4();
+    let (item_id, created): (Uuid, bool) = sqlx::query_as(
+        r#"
+        INSERT INTO saved_items (
+            id, user_id, platform, identity_key, external_id,
+            url, canonical_url, caption, title, hashtags,
+            owner_name, owner_username, owner_url, saved_at, raw_data
+        )
+        VALUES (
+            $1, $2, $3, $4, $5,
+            $6, $7, $8, $9, '{}'::text[],
+            NULL, $10, $11, NOW(), $12
+        )
+        ON CONFLICT (user_id, platform, identity_key) DO UPDATE SET
+            caption = COALESCE(EXCLUDED.caption, saved_items.caption),
+            title = COALESCE(EXCLUDED.title, saved_items.title),
+            updated_at = NOW()
+        RETURNING id, (xmax = 0) AS inserted
+        "#,
+    )
+    .bind(candidate_id)
+    .bind(user_id)
+    .bind(detected.platform)
+    .bind(&detected.identity_key)
+    .bind(&detected.external_id)
+    .bind(&detected.canonical_url)
+    .bind(&detected.canonical_url)
+    .bind(&caption)
+    .bind(&title)
+    .bind(&detected.owner_username)
+    .bind(&detected.owner_url)
+    .bind(&raw_data)
+    .fetch_one(&mut *transaction)
+    .await?;
+
+    if let Some(collection_id) = target_collection_id {
+        sqlx::query(
+            r#"
+            INSERT INTO saved_item_collections (saved_item_id, collection_id, source)
+            VALUES ($1, $2, 'manual')
+            ON CONFLICT (saved_item_id, collection_id) DO NOTHING
+            "#,
+        )
+        .bind(item_id)
+        .bind(collection_id)
+        .execute(&mut *transaction)
+        .await?;
+    }
+
+    transaction.commit().await?;
+
+    let hydrated = fetch_saved_items_by_ids(pool, user_id, &[item_id]).await?;
+    let item = hydrated.into_iter().next().ok_or_else(|| {
+        RepoError::NotFound("Saved item could not be reloaded after creation.".to_owned())
+    })?;
+
+    tracing::info!(
+        user_id,
+        platform = detected.platform,
+        %item_id,
+        created,
+        collection_id = ?target_collection_id,
+        "Saved manual item"
+    );
+
+    Ok(CreateManualSavedItemResult { item, created })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -738,5 +1251,145 @@ mod tests {
             Ok(CollectionFilter::Id(parsed)) if parsed == id
         ));
         assert!(parse_collection_filter(Some("not-a-uuid")).is_err());
+    }
+
+    #[test]
+    fn detects_and_canonicalizes_instagram_urls() {
+        let post = detect_and_canonicalize_url(
+            "https://instagram.com/p/C9abc123XYZ/?igsh=tracking123#frag",
+        )
+        .ok()
+        .expect("should parse Instagram post");
+        assert_eq!(post.platform, "instagram");
+        assert_eq!(post.identity_key, "instagram:C9abc123XYZ");
+        assert_eq!(post.external_id.as_deref(), Some("C9abc123XYZ"));
+        assert_eq!(
+            post.canonical_url,
+            "https://www.instagram.com/p/C9abc123XYZ/"
+        );
+
+        let reel =
+            detect_and_canonicalize_url("http://m.instagram.com/reels/D1reelID/?utm_source=ig")
+                .ok()
+                .expect("should parse Instagram reel");
+        assert_eq!(reel.platform, "instagram");
+        assert_eq!(reel.identity_key, "instagram:D1reelID");
+        assert_eq!(reel.canonical_url, "https://www.instagram.com/reels/D1reelID/");
+    }
+
+    #[test]
+    fn detects_and_canonicalizes_x_urls() {
+        let tweet = detect_and_canonicalize_url(
+            "https://twitter.com/rustlang/status/1890123456789012345?s=20&t=abc",
+        )
+        .ok()
+        .expect("should parse twitter status URL");
+        assert_eq!(tweet.platform, "x");
+        assert_eq!(tweet.identity_key, "1890123456789012345");
+        assert_eq!(tweet.external_id.as_deref(), Some("1890123456789012345"));
+        assert_eq!(
+            tweet.canonical_url,
+            "https://x.com/rustlang/status/1890123456789012345"
+        );
+        assert_eq!(tweet.owner_username.as_deref(), Some("rustlang"));
+        assert_eq!(tweet.owner_url.as_deref(), Some("https://x.com/rustlang"));
+
+        let web_status =
+            detect_and_canonicalize_url("https://mobile.x.com/i/web/status/999888777")
+                .ok()
+                .expect("should parse /i/web/status URL");
+        assert_eq!(web_status.identity_key, "999888777");
+        assert_eq!(web_status.owner_username, None);
+        assert_eq!(
+            web_status.canonical_url,
+            "https://x.com/i/web/status/999888777"
+        );
+    }
+
+    #[test]
+    fn detects_and_canonicalizes_youtube_urls() {
+        let watch = detect_and_canonicalize_url(
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=abc",
+        )
+        .ok()
+        .expect("should parse YouTube watch URL");
+        assert_eq!(watch.platform, "youtube");
+        assert_eq!(watch.identity_key, "dQw4w9WgXcQ");
+        assert_eq!(watch.external_id.as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(
+            watch.canonical_url,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+
+        let short = detect_and_canonicalize_url("https://youtu.be/dQw4w9WgXcQ?si=xyz")
+            .ok()
+            .expect("should parse youtu.be short URL");
+        assert_eq!(short.identity_key, "dQw4w9WgXcQ");
+        assert_eq!(
+            short.canonical_url,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        );
+
+        let shorts = detect_and_canonicalize_url("https://www.youtube.com/shorts/abcDEF12345")
+            .ok()
+            .expect("should parse YouTube Shorts URL");
+        assert_eq!(shorts.identity_key, "abcDEF12345");
+    }
+
+    #[test]
+    fn detects_and_canonicalizes_pinterest_and_tiktok_urls() {
+        let pin = detect_and_canonicalize_url(
+            "https://www.pinterest.co.uk/pin/123456789012/?invite_code=x",
+        )
+        .ok()
+        .expect("should parse regional Pinterest pin URL");
+        assert_eq!(pin.platform, "pinterest");
+        assert_eq!(pin.identity_key, "pinterest:pin:123456789012");
+        assert_eq!(
+            pin.canonical_url,
+            "https://www.pinterest.com/pin/123456789012/"
+        );
+
+        let pin_short = detect_and_canonicalize_url("https://pin.it/5abcXYZ")
+            .ok()
+            .expect("should parse pin.it short URL");
+        assert_eq!(pin_short.platform, "pinterest");
+        assert_eq!(pin_short.identity_key, "url:https://pin.it/5abcXYZ");
+
+        let tiktok = detect_and_canonicalize_url(
+            "https://www.tiktok.com/@designstudio/video/7321987654321098765?is_from_webapp=1",
+        )
+        .ok()
+        .expect("should parse TikTok video URL");
+        assert_eq!(tiktok.platform, "tiktok");
+        assert_eq!(tiktok.identity_key, "tiktok:7321987654321098765");
+        assert_eq!(tiktok.owner_username.as_deref(), Some("designstudio"));
+        assert_eq!(
+            tiktok.canonical_url,
+            "https://www.tiktok.com/@designstudio/video/7321987654321098765"
+        );
+
+        let tiktok_export = detect_and_canonicalize_url(
+            "https://www.tiktokv.com/share/video/7709277667589164310/",
+        )
+        .ok()
+        .expect("should parse TikTok export share URL");
+        assert_eq!(tiktok_export.platform, "tiktok");
+        assert_eq!(tiktok_export.identity_key, "tiktok:7709277667589164310");
+        assert_eq!(
+            tiktok_export.canonical_url,
+            "https://www.tiktok.com/video/7709277667589164310"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_and_unsupported_urls() {
+        assert!(detect_and_canonicalize_url("").is_err());
+        assert!(detect_and_canonicalize_url("not-a-url").is_err());
+        assert!(detect_and_canonicalize_url("javascript:alert(1)").is_err());
+        assert!(detect_and_canonicalize_url("ftp://instagram.com/p/abc").is_err());
+        assert!(detect_and_canonicalize_url("https://user:pass@x.com/a/status/1").is_err());
+        assert!(detect_and_canonicalize_url("https://example.com/post/1").is_err());
+        assert!(detect_and_canonicalize_url("https://evil-pinterest.com/pin/1").is_err());
     }
 }

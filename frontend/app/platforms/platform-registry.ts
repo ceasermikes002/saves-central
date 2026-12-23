@@ -1,7 +1,7 @@
 import type { ComponentType } from "react";
-import { TikTokPostUnavailable } from "../components/platforms/tiktok-post";
 import { InstagramLibrary } from "./instagram-library";
 import { PinterestLibrary } from "./pinterest-library";
+import { TikTokLibrary } from "./tiktok-library";
 import { XLibrary } from "./x-library";
 import { YouTubeLibrary } from "./youtube-library";
 
@@ -23,5 +23,5 @@ export const platforms = [
   { id: "x", label: "X", Library: XLibrary },
   { id: "youtube", label: "YouTube", Library: YouTubeLibrary },
   { id: "pinterest", label: "Pinterest", Library: PinterestLibrary },
-  { id: "tiktok", label: "TikTok", Library: TikTokPostUnavailable },
+  { id: "tiktok", label: "TikTok", Library: TikTokLibrary },
 ] as const satisfies readonly PlatformEntry[];

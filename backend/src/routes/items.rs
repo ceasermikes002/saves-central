@@ -6,8 +6,9 @@ use crate::{
     },
     error::ApiError,
     repositories::saved_items::{
-        self as saved_items_repo, LibraryItemResponse, LibraryItemsResponse, ListSavedItemsParams,
-        PlatformItemCounts, parse_optional_platform,
+        self as saved_items_repo, CreateManualSavedItemParams, CreateManualSavedItemResult,
+        LibraryItemResponse, LibraryItemsResponse, ListSavedItemsParams, PlatformItemCounts,
+        parse_optional_platform,
     },
     routes::{AppState, no_store_headers},
 };
@@ -30,6 +31,15 @@ pub(crate) struct ListItemsQuery {
     pub(crate) page: Option<i64>,
     pub(crate) per_page: Option<i64>,
     pub(crate) cursor: Option<String>,
+}
+
+/// Request payload for `POST /api/v1/items` (manual share/quick-save).
+#[derive(Deserialize)]
+pub(crate) struct CreateItemRequest {
+    pub(crate) url: String,
+    pub(crate) collection_id: Option<String>,
+    pub(crate) caption: Option<String>,
+    pub(crate) title: Option<String>,
 }
 
 /// Request payload for `POST /api/v1/items/ai-search`.
@@ -81,6 +91,35 @@ pub(crate) async fn list_items(
     .await?;
     response.ai_search_enabled = state.ai_search_client.is_some();
     Ok((no_store_headers(), Json(response)))
+}
+
+/// Manually saves a supported social post URL into the signed-in user's library.
+///
+/// Auto-detects the platform from the URL, canonicalizes its identity key for deduplication
+/// against archive imports and OAuth syncs, and optionally attaches the item to a collection.
+pub(crate) async fn create_item(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    Json(payload): Json<CreateItemRequest>,
+) -> Result<(StatusCode, HeaderMap, Json<CreateManualSavedItemResult>), ApiError> {
+    let result = saved_items_repo::create_manual_saved_item(
+        &state.pool,
+        user.id,
+        CreateManualSavedItemParams {
+            url: payload.url,
+            collection_id: payload.collection_id,
+            caption: payload.caption,
+            title: payload.title,
+        },
+    )
+    .await?;
+
+    let status = if result.created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, no_store_headers(), Json(result)))
 }
 
 /// Executes a natural-language, context-aware AI search over the signed-in user's saved library.

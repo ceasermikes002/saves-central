@@ -19,7 +19,7 @@ use axum::{
     middleware,
     routing::{delete, get, patch, post},
 };
-use rs_auth::axum::{auth_router, middleware::require_auth};
+use rs_auth::axum::auth_router;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -70,7 +70,14 @@ pub(crate) fn build_app(
     let auth_routes = auth_router(auth_state.clone())
         .route("/resend-verification", post(auth::resend_verification))
         .route("/forgot-password", post(auth::forgot_password))
+        .nest("/mobile", auth::mobile_auth_router(auth_state.clone()))
         .with_state(auth_state.clone());
+
+    // OAuth callbacks arrive from external browser/ASWebAuthenticationSession redirects and
+    // authenticate via their single-use PKCE `state` row rather than session cookies.
+    let public_api = Router::new()
+        .route("/integrations/x/callback", get(x::x_oauth_callback))
+        .with_state(app_state.clone());
 
     let protected_api = Router::new()
         .route(
@@ -82,10 +89,10 @@ pub(crate) fn build_app(
         .route("/imports/instagram", post(imports::import_instagram))
         .route("/imports/youtube", post(imports::import_youtube))
         .route("/imports/pinterest", post(imports::import_pinterest))
+        .route("/imports/tiktok", post(imports::import_tiktok))
         .route("/imports/{id}", get(imports::get_batch))
         .route("/integrations/x/status", get(x::get_x_status))
         .route("/integrations/x/connect", post(x::connect_x))
-        .route("/integrations/x/callback", get(x::x_oauth_callback))
         .route("/integrations/x/sync", post(x::sync_x_now))
         .route("/integrations/x/disconnect", delete(x::disconnect_x))
         .route(
@@ -104,16 +111,16 @@ pub(crate) fn build_app(
             "/collections/{id}/items/{item_id}",
             delete(collections::undo_collection_item),
         )
-        .route("/items", get(items::list_items))
+        .route("/items", get(items::list_items).post(items::create_item))
         .route("/items/ai-search", post(items::ai_search_items))
         .route("/items/{item_id}/move", post(collections::reassign_item))
-        .layer(middleware::from_fn_with_state(auth_state, require_auth))
+        .layer(middleware::from_fn_with_state(auth_state, auth::require_auth))
         .with_state(app_state);
 
     Router::new()
         .route("/health", get(health))
         .nest("/api/v1/auth", auth_routes)
-        .nest("/api/v1", protected_api)
+        .nest("/api/v1", public_api.merge(protected_api))
         .layer(middleware::from_fn(logging::log_http_request))
         .layer(DefaultBodyLimit::max(max_import_body_bytes))
 }

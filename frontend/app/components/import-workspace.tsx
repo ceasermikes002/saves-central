@@ -31,6 +31,7 @@ import { ManualImportFreshness } from "./manual-import-freshness";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { PinterestImportPanel } from "./pinterest-import-panel";
 import { ScrollableStage } from "./scrollable-stage";
+import { TikTokImportPanel } from "./tiktok-import-panel";
 import { XImportPanel } from "./x-import-panel";
 import { YouTubeImportPanel } from "./youtube-import-panel";
 
@@ -81,11 +82,12 @@ const IMPORT_PROFILES: Record<PlatformId, ImportPlatformProfile> = {
   tiktok: {
     id: "tiktok",
     label: "TikTok",
-    supported: false,
-    subtitle: "Coming soon",
+    supported: true,
+    subtitle: "JSON export",
     exportSteps: [
       "In TikTok Settings and privacy, open Account → Download your data and choose JSON format.",
-      "TikTok import support will be enabled once the backend importer is connected.",
+      "Select Likes and Favorites (or All data), download and unzip your export, and upload user_data_tiktok.json.",
+      "Imports Favorite Videos and empty Favorite Collections so you can organize them out of Other right away.",
     ],
   },
   x: {
@@ -154,8 +156,8 @@ const IMPORT_FOOTER_COPY: Record<PlatformId, { left: string; right: string }> = 
     right: "Max 50\u00A0MB combined · Strips export IP addresses automatically",
   },
   tiktok: {
-    left: "Accepted format: .json (TikTok coming soon)",
-    right: "Instagram, X, YouTube, and Pinterest imports are active",
+    left: "TikTok user_data_tiktok.json (Favorite Videos & Collection names)",
+    right: "Max 50\u00A0MB · Likes, sounds, and hashtags skipped · Keeps manual categories",
   },
 };
 
@@ -646,6 +648,8 @@ export function ImportWorkspace({
             <YouTubeImportPanel onOpenLibrary={onOpenLibrary} />
           ) : selectedPlatform === "pinterest" ? (
             <PinterestImportPanel onOpenLibrary={onOpenLibrary} />
+          ) : selectedPlatform === "tiktok" ? (
+            <TikTokImportPanel onOpenLibrary={onOpenLibrary} />
           ) : !profile.supported ? (
             <section className="import-section" aria-labelledby="import-unavailable-heading">
               <div className="import-card import-unavailable-card">
@@ -668,26 +672,6 @@ export function ImportWorkspace({
                   </Button>
                 </div>
               </div>
-
-              {selectedPlatform === "tiktok" && (
-                <details className="import-guide">
-                  <summary className="import-guide-summary">
-                    Preview: how to request your TikTok JSON export
-                  </summary>
-                  <div className="import-guide-video-wrap">
-                    <GuideVideoPlayer
-                      video={PLATFORM_GUIDE_VIDEOS.tiktok}
-                      variant="compact"
-                      showCaption={false}
-                    />
-                  </div>
-                  <ol className="import-guide-steps">
-                    {profile.exportSteps.map((step) => (
-                      <li key={step}>{step}</li>
-                    ))}
-                  </ol>
-                </details>
-              )}
             </section>
           ) : stage === "complete" && result ? (
             <section

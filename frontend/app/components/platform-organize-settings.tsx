@@ -24,6 +24,7 @@ import {
 } from "../lib/collections-api";
 import { instagramLibraryApi } from "../lib/platforms/instagram-api";
 import { pinterestLibraryApi } from "../lib/platforms/pinterest-api";
+import { tiktokLibraryApi } from "../lib/platforms/tiktok-api";
 import { xLibraryApi } from "../lib/platforms/x-api";
 import { youtubeLibraryApi } from "../lib/platforms/youtube-api";
 import type {
@@ -37,7 +38,7 @@ import type {
 const ORGANIZE_PAGE_SIZE = 20;
 const MAX_COLLECTION_NAME_LENGTH = 80;
 
-type OrganizePlatform = "instagram" | "x" | "youtube" | "pinterest";
+type OrganizePlatform = "instagram" | "x" | "youtube" | "pinterest" | "tiktok";
 
 interface OrganizablePost extends LibraryItemBase {
   id: string;
@@ -66,6 +67,8 @@ function getPlatformApi(
       return youtubeLibraryApi;
     case "pinterest":
       return pinterestLibraryApi;
+    case "tiktok":
+      return tiktokLibraryApi;
     case "x":
       return xLibraryApi;
   }
@@ -119,11 +122,13 @@ export function PlatformOrganizeSettings({
         ? "YouTube"
         : platform === "pinterest"
           ? "Pinterest"
-          : "X";
+          : platform === "tiktok"
+            ? "TikTok"
+            : "X";
   const itemNoun =
     platform === "instagram"
       ? "post"
-      : platform === "youtube"
+      : platform === "youtube" || platform === "tiktok"
         ? "video"
         : platform === "pinterest"
           ? "pin"
@@ -131,7 +136,7 @@ export function PlatformOrganizeSettings({
   const itemPlural =
     platform === "instagram"
       ? "posts"
-      : platform === "youtube"
+      : platform === "youtube" || platform === "tiktok"
         ? "videos"
         : platform === "pinterest"
           ? "pins"
@@ -156,6 +161,7 @@ export function PlatformOrganizeSettings({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [mutating, setMutating] = useState(false);
+  const mutatingRef = useRef(false);
   const [notice, setNotice] = useState<FeedbackNotice | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -479,10 +485,12 @@ export function PlatformOrganizeSettings({
     itemIds: string[],
     destinationId: string,
   ) => {
-    if (itemIds.length === 0 || !destinationId || mutating) return;
+    if (itemIds.length === 0 || !destinationId || mutatingRef.current || mutating)
+      return;
     const destName =
       collections.find((c) => c.id === destinationId)?.name ?? "collection";
 
+    mutatingRef.current = true;
     setMutating(true);
     setActionError(null);
     setNotice(null);
@@ -522,6 +530,7 @@ export function PlatformOrganizeSettings({
     } catch (caught) {
       setActionError(toErrorMessage(caught, `Could not move ${itemPlural}.`));
     } finally {
+      mutatingRef.current = false;
       setMutating(false);
     }
   };
@@ -529,7 +538,7 @@ export function PlatformOrganizeSettings({
   const handleCreateTargetAndMove = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = inlineTargetName.trim();
-    if (!trimmed || mutating) return;
+    if (!trimmed || mutatingRef.current || mutating) return;
     const idsToMove =
       selectedItemIds.length > 0
         ? selectedItemIds
@@ -538,6 +547,7 @@ export function PlatformOrganizeSettings({
           : [];
     if (idsToMove.length === 0) return;
 
+    mutatingRef.current = true;
     setMutating(true);
     setActionError(null);
     setNotice(null);
@@ -574,15 +584,24 @@ export function PlatformOrganizeSettings({
         toErrorMessage(caught, "Could not create collection and move items."),
       );
     } finally {
+      mutatingRef.current = false;
       setMutating(false);
     }
   };
 
   const handleReassignItem = async (itemId: string, toCollectionId: string) => {
-    if (!selectedCollectionId || !toCollectionId || mutating) return;
+    if (
+      !selectedCollectionId ||
+      !toCollectionId ||
+      mutatingRef.current ||
+      mutating
+    ) {
+      return;
+    }
     const destName =
       collections.find((c) => c.id === toCollectionId)?.name ?? "collection";
 
+    mutatingRef.current = true;
     setMutating(true);
     setActionError(null);
     setNotice(null);
@@ -607,13 +626,15 @@ export function PlatformOrganizeSettings({
     } catch (caught) {
       setActionError(toErrorMessage(caught, `Could not move ${itemNoun}.`));
     } finally {
+      mutatingRef.current = false;
       setMutating(false);
     }
   };
 
   const handleUndoMove = async (collectionId: string, itemId: string) => {
-    if (mutating) return;
+    if (mutatingRef.current || mutating) return;
 
+    mutatingRef.current = true;
     setMutating(true);
     setActionError(null);
     setNotice(null);
@@ -639,6 +660,7 @@ export function PlatformOrganizeSettings({
         toErrorMessage(caught, `Could not return ${itemNoun} to Other.`),
       );
     } finally {
+      mutatingRef.current = false;
       setMutating(false);
     }
   };
@@ -703,7 +725,9 @@ export function PlatformOrganizeSettings({
               ? "Import your YouTube Google Takeout playlist CSVs first, then come back here to organize videos and manage custom collections."
               : platform === "pinterest"
                 ? "Import your Pinterest pins HTML export first, then come back here to organize boards and manage custom collections."
-                : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
+                : platform === "tiktok"
+                  ? "Import your TikTok user_data_tiktok.json export first, then come back here to move favorites from Other into your collections."
+                  : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
         </p>
         <div className="import-actions">
           <Link
@@ -716,7 +740,9 @@ export function PlatformOrganizeSettings({
                 ? "Import YouTube playlists"
                 : platform === "pinterest"
                   ? "Import Pinterest pins"
-                  : "Connect X"}
+                  : platform === "tiktok"
+                    ? "Import TikTok favorites"
+                    : "Connect X"}
           </Link>
         </div>
       </div>
@@ -727,7 +753,8 @@ export function PlatformOrganizeSettings({
     <div className="organize-workbench">
       {(platform === "instagram" ||
         platform === "youtube" ||
-        platform === "pinterest") && (
+        platform === "pinterest" ||
+        platform === "tiktok") && (
         <ManualImportFreshness platform={platform} variant="strip" />
       )}
       {(actionError || notice) && (

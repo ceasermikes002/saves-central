@@ -2,21 +2,29 @@
 
 use crate::{config::AppConfig, email::AppEmailSender};
 use axum::{
-    Json,
-    extract::State,
-    http::{HeaderValue, StatusCode, header},
+    Json, Router,
+    extract::{Path, Request, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use rs_auth::{
     AuthConfig, AuthService,
-    axum::AuthState,
+    axum::{
+        AuthState,
+        error::ApiError as AuthApiError,
+        extract::CurrentUser,
+        middleware::require_auth as cookie_require_auth,
+    },
     config::{CookieConfig, EmailConfig},
     crypto::token::{generate_token, hash_token},
     email::EmailSender as _,
+    error::AuthError,
     events::AuthEvent,
     postgres::AuthDb,
     store::{UserStore as _, VerificationStore as _},
-    types::{NewVerification, User},
+    types::{NewUser, NewVerification, PublicUser, Session, User},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -419,9 +427,251 @@ fn is_valid_email_shape(email: &str) -> bool {
     !local.is_empty() && !domain.is_empty() && !domain.contains('@') && domain.contains('.')
 }
 
+/// Request body for mobile email/password sign-in.
+#[derive(Debug, Deserialize)]
+pub struct MobileLoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+/// Request body for mobile email/password registration.
+#[derive(Debug, Deserialize)]
+pub struct MobileSignupRequest {
+    pub email: String,
+    pub password: String,
+    pub name: Option<String>,
+}
+
+/// Response body returned by `POST /api/v1/auth/mobile/login`.
+#[derive(Debug, Serialize)]
+pub struct MobileLoginResponse {
+    pub user: PublicUser,
+    pub session: Session,
+    pub token: String,
+}
+
+/// Response body returned by `POST /api/v1/auth/mobile/signup`.
+#[derive(Debug, Serialize)]
+pub struct MobileSignupResponse {
+    pub user: PublicUser,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    pub requires_verification: bool,
+}
+
+/// Response body returned by `GET /api/v1/auth/mobile/verify/{token}`.
+#[derive(Debug, Serialize)]
+pub struct MobileVerifyResponse {
+    pub user: PublicUser,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+/// Response body returned by `GET /api/v1/auth/mobile/session`.
+#[derive(Debug, Serialize)]
+pub struct MobileSessionResponse {
+    pub user: PublicUser,
+    pub session: Session,
+}
+
+/// Response body returned by `POST /api/v1/auth/mobile/logout`.
+#[derive(Debug, Serialize)]
+pub struct MobileLogoutResponse {
+    pub ok: bool,
+}
+
+/// Authenticates requests using either an `Authorization: Bearer <token>` header (native mobile
+/// clients storing tokens in Keychain/Keystore) or the signed HTTP-only session cookie (web).
+///
+/// When an `Authorization: Bearer` header is explicitly supplied, validation fails closed on
+/// malformed or expired tokens instead of falling back to cookies.
+pub async fn require_auth(
+    State(state): State<PgAuthState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    match extract_bearer_token(request.headers()) {
+        Some(Ok(raw_token)) => match state.service.get_session(raw_token).await {
+            Ok(result) => {
+                request.extensions_mut().insert(CurrentUser {
+                    user: PublicUser::from(result.user),
+                    session: result.session,
+                });
+                next.run(request).await
+            }
+            Err(error) => AuthApiError(error).into_response(),
+        },
+        Some(Err(())) => AuthApiError(AuthError::SessionNotFound).into_response(),
+        None => cookie_require_auth(State(state), request, next).await,
+    }
+}
+
+/// Builds the mobile token-auth sub-router mounted at `/api/v1/auth/mobile`.
+///
+/// Kept separate from the web cookie routes in `rs_auth::axum::auth_router` so browser responses
+/// never expose raw session tokens in JSON bodies while native clients receive explicit tokens
+/// suitable for secure OS storage.
+pub fn mobile_auth_router(state: PgAuthState) -> Router<PgAuthState> {
+    let protected = Router::new()
+        .route("/session", get(mobile_get_session))
+        .route("/logout", post(mobile_logout))
+        .layer(middleware::from_fn_with_state(state, require_auth));
+
+    Router::new()
+        .route("/login", post(mobile_login))
+        .route("/signup", post(mobile_signup))
+        .route("/verify/{token}", get(mobile_verify_email))
+        .merge(protected)
+}
+
+async fn mobile_login(
+    State(state): State<PgAuthState>,
+    headers: HeaderMap,
+    Json(payload): Json<MobileLoginRequest>,
+) -> Result<(HeaderMap, Json<MobileLoginResponse>), AuthApiError> {
+    let result = state
+        .service
+        .login(
+            &payload.email,
+            &payload.password,
+            forwarded_ip(&headers),
+            user_agent(&headers),
+        )
+        .await?;
+
+    Ok((
+        no_store_auth_headers(),
+        Json(MobileLoginResponse {
+            user: PublicUser::from(result.user),
+            session: result.session,
+            token: result.session_token,
+        }),
+    ))
+}
+
+async fn mobile_signup(
+    State(state): State<PgAuthState>,
+    headers: HeaderMap,
+    Json(payload): Json<MobileSignupRequest>,
+) -> Result<(StatusCode, HeaderMap, Json<MobileSignupResponse>), AuthApiError> {
+    let result = state
+        .service
+        .signup(
+            NewUser {
+                email: payload.email,
+                name: payload.name,
+                password: payload.password,
+            },
+            forwarded_ip(&headers),
+            user_agent(&headers),
+        )
+        .await?;
+
+    let requires_verification = result.session_token.is_none();
+    Ok((
+        StatusCode::CREATED,
+        no_store_auth_headers(),
+        Json(MobileSignupResponse {
+            user: PublicUser::from(result.user),
+            session: result.session,
+            token: result.session_token,
+            requires_verification,
+        }),
+    ))
+}
+
+async fn mobile_verify_email(
+    State(state): State<PgAuthState>,
+    headers: HeaderMap,
+    Path(token): Path<String>,
+) -> Result<(HeaderMap, Json<MobileVerifyResponse>), AuthApiError> {
+    let result = state
+        .service
+        .verify_email(&token, forwarded_ip(&headers), user_agent(&headers))
+        .await?;
+
+    Ok((
+        no_store_auth_headers(),
+        Json(MobileVerifyResponse {
+            user: PublicUser::from(result.user),
+            session: result.session,
+            token: result.session_token,
+        }),
+    ))
+}
+
+async fn mobile_get_session(
+    CurrentUser { user, session }: CurrentUser,
+) -> (HeaderMap, Json<MobileSessionResponse>) {
+    (
+        no_store_auth_headers(),
+        Json(MobileSessionResponse { user, session }),
+    )
+}
+
+async fn mobile_logout(
+    State(state): State<PgAuthState>,
+    CurrentUser { session, .. }: CurrentUser,
+) -> Result<(HeaderMap, Json<MobileLogoutResponse>), AuthApiError> {
+    state.service.logout(session.id).await?;
+    Ok((no_store_auth_headers(), Json(MobileLogoutResponse { ok: true })))
+}
+
+fn no_store_auth_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    headers
+}
+
+fn forwarded_ip(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-forwarded-for")
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(',').next().unwrap_or(value).trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn user_agent(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// Extracts a raw session token from an `Authorization: Bearer <token>` header.
+///
+/// Returns `None` when no Bearer scheme is present (so callers can fall back to cookies),
+/// `Some(Ok(token))` when a non-empty token is present, and `Some(Err(()))` when the Bearer
+/// header is malformed or empty.
+fn extract_bearer_token(headers: &HeaderMap) -> Option<Result<&str, ()>> {
+    let raw_header = headers.get(header::AUTHORIZATION)?;
+    let Ok(header_str) = raw_header.to_str() else {
+        return Some(Err(()));
+    };
+    let mut parts = header_str.splitn(2, char::is_whitespace);
+    let scheme = parts.next()?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = parts.next().map(str::trim).unwrap_or("");
+    if token.is_empty() || token.chars().any(char::is_whitespace) {
+        return Some(Err(()));
+    }
+    Some(Ok(token))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_valid_email_shape;
+    use super::{extract_bearer_token, is_valid_email_shape};
+    use axum::http::{HeaderMap, HeaderValue, header};
 
     #[test]
     fn validates_basic_email_shape() {
@@ -431,5 +681,35 @@ mod tests {
         assert!(!is_valid_email_shape("alice@localhost"));
         assert!(!is_valid_email_shape("a b@example.com"));
         assert!(!is_valid_email_shape("a@b@example.com"));
+    }
+
+    #[test]
+    fn extracts_bearer_tokens_and_rejects_malformed_headers() {
+        let mut headers = HeaderMap::new();
+        assert!(extract_bearer_token(&headers).is_none());
+
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic abc"));
+        assert!(extract_bearer_token(&headers).is_none());
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer tok_12345"),
+        );
+        assert_eq!(extract_bearer_token(&headers), Some(Ok("tok_12345")));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("bearer   tok_lower "),
+        );
+        assert_eq!(extract_bearer_token(&headers), Some(Ok("tok_lower")));
+
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer "));
+        assert_eq!(extract_bearer_token(&headers), Some(Err(())));
+
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer tok_a tok_b"),
+        );
+        assert_eq!(extract_bearer_token(&headers), Some(Err(())));
     }
 }

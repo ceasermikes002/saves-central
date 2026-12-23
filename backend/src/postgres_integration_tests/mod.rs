@@ -6,6 +6,7 @@
 mod account;
 mod auth_email;
 mod collections;
+mod mobile_auth;
 
 use crate::{auth::PgAuthState, db};
 use rs_auth::{
@@ -89,6 +90,20 @@ pub(super) async fn send_http_request(
     cookie: Option<&str>,
     json_body: Option<&str>,
 ) -> (u16, Vec<(String, String)>, String) {
+    let mut extra = Vec::new();
+    if let Some(cookie) = cookie {
+        extra.push(("Cookie", cookie));
+    }
+    send_http_request_with_headers(addr, method, path, &extra, json_body).await
+}
+
+pub(super) async fn send_http_request_with_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    json_body: Option<&str>,
+) -> (u16, Vec<(String, String)>, String) {
     let mut stream = tokio::net::TcpStream::connect(addr)
         .await
         .expect("connect to test server");
@@ -96,8 +111,8 @@ pub(super) async fn send_http_request(
     let mut request = format!(
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
     );
-    if let Some(cookie) = cookie {
-        request.push_str(&format!("Cookie: {cookie}\r\n"));
+    for (name, value) in extra_headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
     }
     if json_body.is_some() {
         request.push_str("Content-Type: application/json\r\n");

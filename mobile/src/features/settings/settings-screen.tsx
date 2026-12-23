@@ -1,0 +1,523 @@
+import React, { useEffect, useState } from "react";
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import { useRouter } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { Ionicons } from "@expo/vector-icons";
+import { API_BASE_URL, SITE_BASE_URL } from "@/api";
+import { PlatformIcon } from "@/components/platforms";
+import { Button, Input, ScreenHeader, UserAvatar } from "@/components/ui";
+import { useAuth } from "@/state";
+import { colors, fonts, radii, spacing, typography } from "@/theme";
+import { PLATFORMS } from "@/types";
+import { AvatarCustomizerModal } from "./avatar-customizer-modal";
+
+export function SettingsScreen() {
+  const router = useRouter();
+  const {
+    user,
+    accountOverview,
+    isPreviewMode,
+    signOut,
+    updateName,
+    updateAvatar,
+    deleteUserAccount,
+  } = useAuth();
+
+  const [displayName, setDisplayName] = useState(user?.name ?? "");
+  const [savingName, setSavingName] = useState(false);
+  const [avatarModalOpen, setAvatarModalOpen] = useState(false);
+
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteKeyword, setDeleteKeyword] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDisplayName(user?.name ?? "");
+  }, [user?.name]);
+
+  const initials = (user?.name?.trim() || user?.email || "SC")
+    .slice(0, 2)
+    .toUpperCase();
+
+  const handleSaveName = async () => {
+    setSavingName(true);
+    try {
+      await updateName(displayName);
+      Alert.alert("Saved", "Your display name has been updated.");
+    } catch (caught) {
+      Alert.alert(
+        "Error",
+        caught instanceof Error ? caught.message : "Could not update profile.",
+      );
+    } finally {
+      setSavingName(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut();
+    router.replace("/(auth)/login");
+  };
+
+  const handleConfirmDelete = async () => {
+    if (deleteKeyword.trim() !== "DELETE") {
+      setDeleteError('Type "DELETE" to confirm permanent account removal.');
+      return;
+    }
+    if (accountOverview?.hasPassword && !isPreviewMode && !deletePassword) {
+      setDeleteError("Enter your current password to confirm.");
+      return;
+    }
+
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await deleteUserAccount(deletePassword || undefined);
+      setDeleteModalOpen(false);
+      router.replace("/(auth)/login");
+    } catch (caught) {
+      setDeleteError(
+        caught instanceof Error ? caught.message : "Could not delete account.",
+      );
+      setDeleting(false);
+    }
+  };
+
+  const stats = accountOverview?.stats;
+  const totalSaves = stats
+    ? stats.instagramItems +
+      stats.xItems +
+      stats.youtubeItems +
+      stats.pinterestItems +
+      stats.tiktokItems
+    : null;
+
+  const activePlatforms = PLATFORMS.filter((p) => p.importMode !== "soon");
+
+  return (
+    <SafeAreaView style={styles.safeArea} edges={["top"]}>
+      <ScreenHeader title="Settings" subtitle="Account & platform workspace" />
+
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.profileCard}>
+          <View style={styles.avatarRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Customize profile avatar"
+              onPress={() => setAvatarModalOpen(true)}
+              style={styles.avatarPressable}
+            >
+              {user ? (
+                <UserAvatar user={user} size={56} />
+              ) : (
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>{initials}</Text>
+                </View>
+              )}
+              <View style={styles.avatarEditBadge}>
+                <Ionicons name="pencil" size={11} color={colors.ink} />
+              </View>
+            </Pressable>
+            <View style={styles.avatarInfo}>
+              <Text style={styles.userName}>
+                {user?.name?.trim() || "Saves Central member"}
+              </Text>
+              <Text style={styles.userEmail}>{user?.email ?? ""}</Text>
+            </View>
+            {totalSaves !== null ? (
+              <View style={styles.totalPill}>
+                <Text style={styles.totalPillText}>{totalSaves} saves</Text>
+              </View>
+            ) : null}
+          </View>
+
+          <Input
+            label="Display name"
+            value={displayName}
+            onChangeText={setDisplayName}
+            placeholder="Your name"
+          />
+          <Button
+            label="Save profile"
+            variant="primary"
+            size="sm"
+            loading={savingName}
+            onPress={handleSaveName}
+          />
+        </View>
+
+        <Text style={styles.sectionTitle}>Platforms</Text>
+        <View style={styles.groupCard}>
+          {activePlatforms.map((platform, idx) => (
+            <Pressable
+              key={platform.id}
+              accessibilityRole="button"
+              onPress={() =>
+                router.push({
+                  pathname: "/settings/[platform]",
+                  params: { platform: platform.id },
+                })
+              }
+              style={({ pressed }) => [
+                styles.groupRow,
+                idx > 0 && styles.groupRowBorder,
+                pressed && styles.groupRowPressed,
+              ]}
+            >
+              <View style={styles.rowLeft}>
+                <View style={styles.platformIconBox}>
+                  <PlatformIcon
+                    platform={platform.id}
+                    size={16}
+                    color={colors.ink}
+                  />
+                </View>
+                <View>
+                  <Text style={styles.rowTitle}>{platform.label}</Text>
+                  <Text style={styles.rowSubtitle}>
+                    Organize collections & sync status
+                  </Text>
+                </View>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={colors.muted}
+              />
+            </Pressable>
+          ))}
+        </View>
+
+        <View style={styles.envCard}>
+          <Text style={styles.envLabel}>Connection</Text>
+          <Text style={styles.envValue}>
+            {isPreviewMode ? "Preview fixtures (offline UI)" : API_BASE_URL}
+          </Text>
+        </View>
+
+        <View style={styles.groupCard}>
+          <Pressable
+            accessibilityRole="link"
+            onPress={() => {
+              WebBrowser.openBrowserAsync(
+                `${SITE_BASE_URL}/privacy-policy`,
+              ).catch(() => {});
+            }}
+            style={({ pressed }) => [
+              styles.groupRow,
+              pressed && styles.groupRowPressed,
+            ]}
+          >
+            <View style={styles.rowLeft}>
+              <View style={styles.platformIconBox}>
+                <Ionicons
+                  name="shield-checkmark-outline"
+                  size={16}
+                  color={colors.ink}
+                />
+              </View>
+              <View>
+                <Text style={styles.rowTitle}>Privacy Policy</Text>
+                <Text style={styles.rowSubtitle}>
+                  How Saves Central stores your exports & tokens
+                </Text>
+              </View>
+            </View>
+            <Ionicons name="open-outline" size={17} color={colors.muted} />
+          </Pressable>
+        </View>
+
+        <Text style={styles.sectionTitle}>Session & data</Text>
+        <View style={styles.actionsStack}>
+          <Button
+            label="Sign out"
+            variant="secondary"
+            fullWidth
+            icon={
+              <Ionicons name="log-out-outline" size={17} color={colors.ink} />
+            }
+            onPress={handleSignOut}
+          />
+          <Button
+            label="Delete account"
+            variant="destructive"
+            fullWidth
+            icon={
+              <Ionicons
+                name="trash-outline"
+                size={17}
+                color={colors.destructive}
+              />
+            }
+            onPress={() => {
+              setDeleteKeyword("");
+              setDeletePassword("");
+              setDeleteError(null);
+              setDeleteModalOpen(true);
+            }}
+          />
+        </View>
+      </ScrollView>
+
+      {user ? (
+        <AvatarCustomizerModal
+          visible={avatarModalOpen}
+          user={user}
+          onSave={updateAvatar}
+          onClose={() => setAvatarModalOpen(false)}
+        />
+      ) : null}
+
+      <Modal
+        visible={deleteModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDeleteModalOpen(false)}
+      >
+        <Pressable
+          style={styles.backdrop}
+          onPress={() => setDeleteModalOpen(false)}
+        >
+          <Pressable style={styles.modalCard} onPress={() => {}}>
+            <Text style={styles.modalTitle}>Delete account permanently</Text>
+            <Text style={styles.modalSubtitle}>
+              This removes your profile, manual collections, and all saved
+              posts. This action cannot be undone.
+            </Text>
+            <Input
+              label='Type "DELETE" to confirm'
+              value={deleteKeyword}
+              onChangeText={setDeleteKeyword}
+              autoCapitalize="characters"
+              placeholder="DELETE"
+            />
+            {accountOverview?.hasPassword && !isPreviewMode ? (
+              <Input
+                label="Current password"
+                value={deletePassword}
+                onChangeText={setDeletePassword}
+                isPassword
+                placeholder="Enter your password"
+              />
+            ) : null}
+            {deleteError ? (
+              <Text style={styles.errorText}>{deleteError}</Text>
+            ) : null}
+            <View style={styles.modalActions}>
+              <Button
+                label="Cancel"
+                variant="secondary"
+                onPress={() => setDeleteModalOpen(false)}
+                style={styles.actionFlex}
+              />
+              <Button
+                label="Delete forever"
+                variant="destructive"
+                loading={deleting}
+                onPress={handleConfirmDelete}
+                style={styles.actionFlex}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  content: {
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.xxl,
+    gap: spacing.md,
+  },
+  profileCard: {
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: spacing.md,
+    gap: spacing.md,
+  },
+  avatarRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  avatarPressable: {
+    position: "relative",
+  },
+  avatarEditBadge: {
+    position: "absolute",
+    right: -3,
+    bottom: -3,
+    width: 22,
+    height: 22,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent,
+    borderWidth: 1.5,
+    borderColor: colors.surfaceElevated,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  avatar: {
+    width: 48,
+    height: 48,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accent,
+    borderWidth: 1,
+    borderColor: colors.ink,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  avatarText: {
+    fontFamily: fonts.bold,
+    fontSize: 16,
+    color: colors.ink,
+  },
+  avatarInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  userName: {
+    ...typography.cardTitle,
+    color: colors.ink,
+  },
+  userEmail: {
+    ...typography.caption,
+    color: colors.muted,
+  },
+  totalPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  totalPillText: {
+    fontFamily: fonts.semibold,
+    fontSize: 12,
+    color: colors.ink,
+    fontVariant: ["tabular-nums"],
+  },
+  sectionTitle: {
+    ...typography.sectionTitle,
+    color: colors.ink,
+    marginTop: spacing.xs,
+  },
+  groupCard: {
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.line,
+    overflow: "hidden",
+  },
+  groupRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+  },
+  groupRowBorder: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+  },
+  groupRowPressed: {
+    backgroundColor: colors.surfaceSubtle,
+  },
+  rowLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  platformIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.sm,
+    backgroundColor: colors.surfaceSubtle,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  rowTitle: {
+    ...typography.bodyMedium,
+    color: colors.ink,
+  },
+  rowSubtitle: {
+    ...typography.caption,
+    fontSize: 12,
+    color: colors.muted,
+  },
+  envCard: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surfaceSubtle,
+    gap: 2,
+  },
+  envLabel: {
+    ...typography.micro,
+    color: colors.muted,
+  },
+  envValue: {
+    ...typography.caption,
+    fontFamily: fonts.medium,
+    color: colors.ink,
+  },
+  actionsStack: {
+    gap: spacing.xs + 2,
+  },
+  backdrop: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    justifyContent: "center",
+    padding: spacing.lg,
+  },
+  modalCard: {
+    backgroundColor: colors.background,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: spacing.lg,
+    gap: spacing.md,
+  },
+  modalTitle: {
+    ...typography.sectionTitle,
+    color: colors.ink,
+  },
+  modalSubtitle: {
+    ...typography.caption,
+    color: colors.muted,
+  },
+  errorText: {
+    ...typography.caption,
+    color: colors.destructive,
+  },
+  modalActions: {
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  actionFlex: {
+    flex: 1,
+  },
+});

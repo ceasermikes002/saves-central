@@ -8,6 +8,7 @@ import {
   listAllSavedItems,
   toInstagramPost,
   toPinterestPin,
+  toTikTokVideo,
   toXPost,
   toYouTubeVideo,
   type AiSearchResult,
@@ -20,6 +21,7 @@ import { ManualImportFreshness } from "./manual-import-freshness";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PinterestPost } from "./platforms/pinterest-post";
 import { PlatformIcon } from "./platforms/platform-icon";
+import { TikTokPost } from "./platforms/tiktok-post";
 import { XPost } from "./platforms/x-post";
 import { YouTubePost } from "./platforms/youtube-post";
 
@@ -504,9 +506,6 @@ export function AllSavesLibrary({
     return id === "all" ? counts.total : counts[id];
   };
 
-  const showTikTokPill =
-    (pageData?.counts.tiktok ?? 0) > 0 || counts.tiktok > 0;
-
   const platformFilters: {
     id: PlatformFilter;
     label: string;
@@ -533,16 +532,12 @@ export function AllSavesLibrary({
       count: countForPill("pinterest"),
       icon: "pinterest",
     },
-    ...(showTikTokPill
-      ? [
-          {
-            id: "tiktok" as const,
-            label: "TikTok",
-            count: countForPill("tiktok"),
-            icon: "tiktok" as const,
-          },
-        ]
-      : []),
+    {
+      id: "tiktok",
+      label: "TikTok",
+      count: countForPill("tiktok"),
+      icon: "tiktok",
+    },
   ];
 
   const hasActiveFilter = debouncedQuery.length > 0 || platform !== "all";
@@ -586,6 +581,15 @@ export function AllSavesLibrary({
                 platformPrefix="Pinterest"
                 onlyWhenAging={platform === "all"}
                 onReimport={() => onOpenImport("pinterest")}
+              />
+            )}
+            {(platform === "all" || platform === "tiktok") && (
+              <ManualImportFreshness
+                platform="tiktok"
+                variant="inline"
+                platformPrefix="TikTok"
+                onlyWhenAging={platform === "all"}
+                onReimport={() => onOpenImport("tiktok")}
               />
             )}
           </div>
@@ -1281,6 +1285,11 @@ export function AllSavesLibrary({
                 <PinterestPost
                   key={previewItem.id}
                   post={toPinterestPin(previewItem)}
+                />
+              ) : previewItem.platform === "tiktok" ? (
+                <TikTokPost
+                  key={previewItem.id}
+                  post={toTikTokVideo(previewItem)}
                 />
               ) : (
                 <InstagramPost

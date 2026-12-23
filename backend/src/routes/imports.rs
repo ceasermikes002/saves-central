@@ -711,6 +711,191 @@ pub(crate) async fn import_pinterest(
     Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
 }
 
+/// Accepts one or more TikTok JSON data export files (`user_data_tiktok.json`) under the `file`
+/// or `files` multipart field and imports Favorite Videos and empty Favorite Collections.
+///
+/// Likes, Favorite Sounds, and Favorite Hashtags are intentionally skipped; imported videos start
+/// in `Other` ready to be organized into the pre-created Favorite Collections.
+pub(crate) async fn import_tiktok(
+    State(state): State<Arc<AppState>>,
+    CurrentUser { user, .. }: CurrentUser,
+    mut multipart: Multipart,
+) -> Result<Json<BatchResponse>, ApiError> {
+    const MAX_TIKTOK_FILES: usize = 8;
+
+    let user_id = user.id;
+    let batch_id = create_batch_for_platform(&state.pool, user_id, "tiktok")
+        .await
+        .map_err(|error| {
+            tracing::error!(user_id, error = %error, "Failed to create TikTok import batch");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not create import batch",
+            )
+        })?;
+    tracing::info!(user_id, %batch_id, "Started TikTok import batch");
+
+    let mut uploaded_files: Vec<platforms::tiktok::model::TikTokUploadedFile> = Vec::new();
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(error) => {
+                let message = format!("Invalid multipart upload: {error}");
+                fail_batch(&state.pool, user_id, batch_id, &message)
+                    .await
+                    .map_err(|failure| {
+                        ApiError::for_batch(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            batch_id,
+                            format!("{message}; could not record failure: {failure}"),
+                        )
+                    })?;
+                return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+            }
+        };
+
+        let field_name = field.name().unwrap_or_default().to_owned();
+        if field_name != "files" && field_name != "file" {
+            continue;
+        }
+        if uploaded_files.len() >= MAX_TIKTOK_FILES {
+            let message = format!(
+                "Too many JSON files uploaded (maximum {MAX_TIKTOK_FILES})."
+            );
+            fail_batch(&state.pool, user_id, batch_id, &message)
+                .await
+                .map_err(|failure| {
+                    ApiError::for_batch(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        batch_id,
+                        format!("{message}; could not record failure: {failure}"),
+                    )
+                })?;
+            return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+        }
+
+        let filename = field
+            .file_name()
+            .map(str::to_owned)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "user_data_tiktok.json".to_owned());
+
+        let bytes = match field.bytes().await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let message = format!("Could not read {filename}: {error}");
+                fail_batch(&state.pool, user_id, batch_id, &message)
+                    .await
+                    .map_err(|failure| {
+                        ApiError::for_batch(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            batch_id,
+                            format!("{message}; could not record failure: {failure}"),
+                        )
+                    })?;
+                return Err(ApiError::for_batch(StatusCode::BAD_REQUEST, batch_id, message));
+            }
+        };
+
+        uploaded_files.push(platforms::tiktok::model::TikTokUploadedFile {
+            filename,
+            bytes: bytes.to_vec(),
+        });
+    }
+
+    let parse_result = tokio::task::spawn_blocking(move || {
+        platforms::tiktok::model::parse(uploaded_files)
+    })
+    .await
+    .map_err(|error| {
+        tracing::error!(user_id, %batch_id, error = %error, "TikTok import parse task panicked");
+        ApiError::for_batch(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            batch_id,
+            "Failed to parse TikTok export",
+        )
+    })?;
+
+    let mut import = match parse_result {
+        Ok(import) => {
+            tracing::info!(
+                user_id,
+                %batch_id,
+                items = import.items.len(),
+                collections = import.collections.len(),
+                discrepancies = import.discrepancies.len(),
+                "Parsed TikTok JSON export"
+            );
+            import
+        }
+        Err(message) => {
+            fail_batch(&state.pool, user_id, batch_id, &message)
+                .await
+                .map_err(|error| {
+                    ApiError::for_batch(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        batch_id,
+                        format!("Could not record import failure: {error}"),
+                    )
+                })?;
+            return Err(ApiError::for_batch(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                batch_id,
+                message,
+            ));
+        }
+    };
+
+    // Best-effort keyless TikTok oEmbed lookup for newly imported favorites so captions,
+    // creator handles, and thumbnails are immediately searchable and renderable.
+    let identity_keys: Vec<String> = import
+        .items
+        .iter()
+        .map(|item| item.identity_key.clone())
+        .collect();
+    let already_enriched = platforms::tiktok::oembed::load_already_enriched_video_ids(
+        &state.pool,
+        user_id,
+        &identity_keys,
+    )
+    .await
+    .unwrap_or_default();
+    let enriched =
+        platforms::tiktok::oembed::enrich_missing_metadata(&mut import.items, &already_enriched)
+            .await;
+    tracing::info!(
+        user_id,
+        %batch_id,
+        enriched,
+        already_enriched = already_enriched.len(),
+        "Completed TikTok oEmbed metadata enrichment"
+    );
+
+    if let Err(error) =
+        platforms::tiktok::importer::persist(&state.pool, user_id, batch_id, import).await
+    {
+        tracing::error!(user_id, %batch_id, error = %error, "Failed to persist TikTok import");
+        let message = format!("Could not persist TikTok import: {error}");
+        fail_batch(&state.pool, user_id, batch_id, &message)
+            .await
+            .map_err(|failure| {
+                ApiError::for_batch(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    batch_id,
+                    format!("{message}; could not record failure: {failure}"),
+                )
+            })?;
+        return Err(ApiError::for_batch(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            batch_id,
+            message,
+        ));
+    }
+
+    Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
+}
+
 /// Retrieves the status and outcome of an import batch owned by the signed-in user.
 pub(crate) async fn get_batch(
     State(state): State<Arc<AppState>>,

@@ -1,0 +1,34 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "TEAM_ID.com.savescentral.app"
+        ],
+        "components": [
+          {
+            "/": "/verify-email",
+            "comment": "Opens email verification deep links in Saves Central"
+          },
+          {
+            "/": "/verify-email/*",
+            "comment": "Opens email verification links with path segments in Saves Central"
+          },
+          {
+            "/": "/reset-password",
+            "comment": "Opens password reset deep links in Saves Central"
+          },
+          {
+            "/": "/reset-password/*",
+            "comment": "Opens password reset links with path segments in Saves Central"
+          }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": [
+      "TEAM_ID.com.savescentral.app"
+    ]
+  }
+}

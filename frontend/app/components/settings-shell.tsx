@@ -52,6 +52,11 @@ const SETTINGS_TABS: readonly SettingsTab[] = [
     label: "Pinterest",
     heading: "Pinterest boards",
   },
+  {
+    href: "/settings/tiktok",
+    label: "TikTok",
+    heading: "TikTok collections",
+  },
 ] as const;
 
 interface SettingsShellProps {

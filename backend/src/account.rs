@@ -72,6 +72,8 @@ pub struct AccountLibraryStats {
     pub youtube_collections: i64,
     pub pinterest_items: i64,
     pub pinterest_collections: i64,
+    pub tiktok_items: i64,
+    pub tiktok_collections: i64,
     pub x_connected: bool,
     pub x_username: Option<String>,
 }
@@ -205,32 +207,40 @@ pub async fn get_account_overview(
     .await?
     .ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
 
-    let (instagram_items, x_items, youtube_items, pinterest_items): (i64, i64, i64, i64) =
-        sqlx::query_as(
-            r#"
-        SELECT COUNT(*) FILTER (WHERE platform = 'instagram') AS instagram_items,
-               COUNT(*) FILTER (WHERE platform = 'x') AS x_items,
-               COUNT(*) FILTER (WHERE platform = 'youtube') AS youtube_items,
-               COUNT(*) FILTER (WHERE platform = 'pinterest') AS pinterest_items
-        FROM saved_items
-        WHERE user_id = $1
-        "#,
-        )
-        .bind(user_id)
-        .fetch_one(pool)
-        .await?;
-
-    let (instagram_collections, x_collections, youtube_collections, pinterest_collections): (
+    let (instagram_items, x_items, youtube_items, pinterest_items, tiktok_items): (
+        i64,
         i64,
         i64,
         i64,
         i64,
     ) = sqlx::query_as(
         r#"
+        SELECT COUNT(*) FILTER (WHERE platform = 'instagram') AS instagram_items,
+               COUNT(*) FILTER (WHERE platform = 'x') AS x_items,
+               COUNT(*) FILTER (WHERE platform = 'youtube') AS youtube_items,
+               COUNT(*) FILTER (WHERE platform = 'pinterest') AS pinterest_items,
+               COUNT(*) FILTER (WHERE platform = 'tiktok') AS tiktok_items
+        FROM saved_items
+        WHERE user_id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+
+    let (
+        instagram_collections,
+        x_collections,
+        youtube_collections,
+        pinterest_collections,
+        tiktok_collections,
+    ): (i64, i64, i64, i64, i64) = sqlx::query_as(
+        r#"
         SELECT COUNT(*) FILTER (WHERE platform = 'instagram') AS instagram_collections,
                COUNT(*) FILTER (WHERE platform = 'x') AS x_collections,
                COUNT(*) FILTER (WHERE platform = 'youtube') AS youtube_collections,
-               COUNT(*) FILTER (WHERE platform = 'pinterest') AS pinterest_collections
+               COUNT(*) FILTER (WHERE platform = 'pinterest') AS pinterest_collections,
+               COUNT(*) FILTER (WHERE platform = 'tiktok') AS tiktok_collections
         FROM collections
         WHERE user_id = $1
         "#,
@@ -269,6 +279,8 @@ pub async fn get_account_overview(
             youtube_collections,
             pinterest_items,
             pinterest_collections,
+            tiktok_items,
+            tiktok_collections,
             x_connected: x_connection.is_some(),
             x_username: x_connection.and_then(|(username,)| username),
         },

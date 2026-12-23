@@ -493,6 +493,32 @@ export function ProfileSettingsView() {
                     : "boards"}
                 </p>
               </div>
+
+              <div className="profile-platform-tile">
+                <div className="profile-platform-tile-head">
+                  <strong>TikTok</strong>
+                  <Link
+                    href="/settings/tiktok"
+                    className="settings-inline-link"
+                  >
+                    Organize
+                  </Link>
+                </div>
+                <p className="profile-platform-tile-stats">
+                  {countFormatter.format(overview?.stats.tiktokItems ?? 0)}{" "}
+                  favorite{" "}
+                  {(overview?.stats.tiktokItems ?? 0) === 1
+                    ? "video"
+                    : "videos"}{" "}
+                  across{" "}
+                  {countFormatter.format(
+                    overview?.stats.tiktokCollections ?? 0,
+                  )}{" "}
+                  {(overview?.stats.tiktokCollections ?? 0) === 1
+                    ? "collection"
+                    : "collections"}
+                </p>
+              </div>
             </div>
           )}
         </div>

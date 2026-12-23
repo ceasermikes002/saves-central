@@ -19,6 +19,8 @@ export interface AccountLibraryStats {
   youtubeCollections: number;
   pinterestItems: number;
   pinterestCollections: number;
+  tiktokItems: number;
+  tiktokCollections: number;
   xConnected: boolean;
   xUsername: string | null;
 }
@@ -77,6 +79,12 @@ function parseStats(value: unknown): AccountLibraryStats {
     pinterestCollections:
       typeof value.pinterest_collections === "number"
         ? value.pinterest_collections
+        : 0,
+    tiktokItems:
+      typeof value.tiktok_items === "number" ? value.tiktok_items : 0,
+    tiktokCollections:
+      typeof value.tiktok_collections === "number"
+        ? value.tiktok_collections
         : 0,
     xConnected: value.x_connected === true,
     xUsername:

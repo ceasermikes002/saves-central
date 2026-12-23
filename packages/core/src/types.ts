@@ -1,0 +1,198 @@
+/**
+ * Shared platform-agnostic domain and API contract types for Saves Central.
+ *
+ * Mirrors the JSON contracts exposed by the Rust/Axum backend (`backend/src/`).
+ * Consumed directly by `mobile/` and kept runtime-dependency-free so `frontend/`
+ * can adopt it whenever the workspace root is unified.
+ */
+
+export type LibraryPlatform =
+  | "instagram"
+  | "x"
+  | "youtube"
+  | "pinterest"
+  | "tiktok";
+
+export type PlatformFilter = "all" | LibraryPlatform;
+
+export type CollectionSource = "import" | "manual" | "virtual";
+export type MembershipSource = "import" | "manual";
+
+export const OTHER_COLLECTION_ID = "other";
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string | null;
+  image: string | null;
+  emailVerifiedAt: string | null;
+}
+
+export interface MobileAuthResult {
+  user: AuthUser;
+  token: string | null;
+  requiresVerification: boolean;
+}
+
+export interface LibraryCollection {
+  id: string;
+  platform: LibraryPlatform;
+  name: string;
+  source: CollectionSource;
+  itemCount: number;
+  importedItemCount: number;
+  manualItemCount: number;
+}
+
+export interface AllSavesCollectionRef {
+  id: string;
+  name: string;
+  source: CollectionSource;
+}
+
+export interface PostMediaAttachment {
+  type: "photo" | "video" | "animated_gif";
+  url: string;
+  originalUrl: string | null;
+  previewImageUrl: string | null;
+  altText: string | null;
+}
+
+export interface XPublicMetrics {
+  likeCount: number | null;
+  retweetCount: number | null;
+  replyCount: number | null;
+  bookmarkCount: number | null;
+}
+
+export interface LibraryItem {
+  id: string;
+  platform: LibraryPlatform;
+  externalId: string | null;
+  url: string;
+  canonicalUrl: string;
+  caption: string | null;
+  title: string | null;
+  hashtags: string[];
+  ownerName: string | null;
+  ownerUsername: string | null;
+  ownerUrl: string | null;
+  savedAt: string | null;
+  createdAt: string | null;
+  collections: AllSavesCollectionRef[];
+  membershipSource: MembershipSource | null;
+  media: PostMediaAttachment[];
+  metrics: XPublicMetrics | null;
+  boardName: string | null;
+  isPrivate: boolean;
+  alive: boolean;
+  isVideo: boolean;
+}
+
+export interface PlatformItemCounts {
+  total: number;
+  instagram: number;
+  x: number;
+  youtube: number;
+  pinterest: number;
+  tiktok: number;
+}
+
+export interface AllSavesPage {
+  items: LibraryItem[];
+  counts: PlatformItemCounts;
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  hasMore: boolean;
+  aiSearchEnabled: boolean;
+}
+
+export interface AiSearchMatch {
+  item: LibraryItem;
+  reason: string;
+}
+
+export interface AiSearchResult {
+  query: string;
+  answer: string;
+  matches: AiSearchMatch[];
+  counts: PlatformItemCounts;
+  searchedCount: number;
+  totalCount: number;
+  model: string;
+}
+
+export interface XConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  status: string | null;
+  xUserId: string | null;
+  xUsername: string | null;
+  xDisplayName: string | null;
+  syncInProgress: boolean;
+  lastSyncedAt: string | null;
+  lastManualSyncAt: string | null;
+  nextManualSyncAt: string | null;
+  nextScheduledSyncAt: string | null;
+  canManualSync: boolean;
+  lastSyncError: string | null;
+  lastBatchId: string | null;
+  totalSavedItems: number;
+  autoSyncIntervalDays: number;
+  manualSyncCooldownHours: number;
+}
+
+export interface XSyncResult {
+  batchId: string;
+  status: string;
+  fetchedItems: number;
+  newItems: number;
+  importedCollections: number;
+}
+
+export interface AccountLibraryStats {
+  instagramItems: number;
+  instagramCollections: number;
+  xItems: number;
+  xCollections: number;
+  youtubeItems: number;
+  youtubeCollections: number;
+  pinterestItems: number;
+  pinterestCollections: number;
+  tiktokItems: number;
+  tiktokCollections: number;
+  xConnected: boolean;
+  xUsername: string | null;
+}
+
+export interface AccountOverview {
+  user: AuthUser;
+  hasPassword: boolean;
+  stats: AccountLibraryStats;
+}
+
+export interface DeleteCollectionResult {
+  deletedCollectionId: string;
+  returnedToOtherCount: number;
+}
+
+export interface CollectionItemsPage {
+  items: LibraryItem[];
+  page: number;
+  perPage: number;
+  totalItems: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+export interface ManualImportStatus {
+  platform: LibraryPlatform;
+  hasImport: boolean;
+  lastBatchId: string | null;
+  lastImportedAt: string | null;
+  importedItems: number | null;
+  importedCollections: number | null;
+  totalSavedItems: number;
+}
