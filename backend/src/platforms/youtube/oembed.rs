@@ -10,9 +10,11 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
+use uuid::Uuid;
 
 const DEFAULT_OEMBED_BASE_URL: &str = "https://www.youtube.com/oembed";
 const OEMBED_TIMEOUT: Duration = Duration::from_secs(4);
+const SINGLE_ITEM_OEMBED_TIMEOUT: Duration = Duration::from_secs(3);
 const OEMBED_CONCURRENCY: usize = 8;
 /// Cap synchronous oEmbed lookups per import so large multi-thousand-video Takeout uploads
 /// finish swiftly instead of timing out the HTTP upload request.
@@ -24,6 +26,122 @@ struct OEmbedResponse {
     author_name: Option<String>,
     author_url: Option<String>,
     thumbnail_url: Option<String>,
+}
+
+/// Cleaned YouTube video metadata returned by YouTube's public oEmbed endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YouTubeOEmbedMetadata {
+    pub title: Option<String>,
+    pub author_name: Option<String>,
+    pub author_url: Option<String>,
+    pub thumbnail_url: Option<String>,
+}
+
+impl From<OEmbedResponse> for YouTubeOEmbedMetadata {
+    fn from(raw: OEmbedResponse) -> Self {
+        let clean = |value: Option<String>| {
+            value
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        Self {
+            title: clean(raw.title),
+            author_name: clean(raw.author_name),
+            author_url: clean(raw.author_url),
+            thumbnail_url: clean(raw.thumbnail_url),
+        }
+    }
+}
+
+/// Fetches oEmbed metadata for a single YouTube video using a short bounded timeout.
+pub async fn fetch_video_metadata(video_id: &str) -> Option<YouTubeOEmbedMetadata> {
+    fetch_video_metadata_with_base(video_id, DEFAULT_OEMBED_BASE_URL).await
+}
+
+async fn fetch_video_metadata_with_base(
+    video_id: &str,
+    oembed_base_url: &str,
+) -> Option<YouTubeOEmbedMetadata> {
+    let client = reqwest::Client::builder()
+        .timeout(SINGLE_ITEM_OEMBED_TIMEOUT)
+        .user_agent("SavesCentral/1.0")
+        .build()
+        .ok()?;
+    let watch_url = youtube_watch_url(video_id);
+    let response = client
+        .get(oembed_base_url)
+        .query(&[("url", watch_url.as_str()), ("format", "json")])
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let parsed = response.json::<OEmbedResponse>().await.ok()?;
+    let meta = YouTubeOEmbedMetadata::from(parsed);
+    if meta.title.is_none() && meta.author_name.is_none() && meta.author_url.is_none() {
+        return None;
+    }
+    Some(meta)
+}
+
+/// Enriches a single manually quick-saved YouTube item in PostgreSQL via YouTube's public
+/// oEmbed endpoint and returns the resolved metadata so the caller can return it immediately.
+pub async fn enrich_single_item(
+    pool: &PgPool,
+    user_id: i64,
+    item_id: Uuid,
+    video_id: &str,
+) -> Option<YouTubeOEmbedMetadata> {
+    let meta = fetch_video_metadata(video_id).await?;
+
+    let update_result = sqlx::query(
+        r#"
+        UPDATE saved_items
+        SET title = COALESCE($3, title),
+            owner_name = COALESCE($4, owner_name),
+            owner_url = COALESCE($5, owner_url),
+            raw_data = CASE
+                WHEN jsonb_typeof(raw_data->'media') = 'array'
+                     AND jsonb_array_length(raw_data->'media') > 0
+                THEN jsonb_set(
+                    jsonb_set(
+                        raw_data,
+                        '{media,0,alt_text}',
+                        COALESCE(to_jsonb($3::text), raw_data->'media'->0->'alt_text', 'null'::jsonb),
+                        true
+                    ),
+                    '{media,0,preview_image_url}',
+                    COALESCE(to_jsonb($6::text), raw_data->'media'->0->'preview_image_url', 'null'::jsonb),
+                    true
+                )
+                ELSE raw_data
+            END,
+            updated_at = NOW()
+        WHERE id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(item_id)
+    .bind(user_id)
+    .bind(&meta.title)
+    .bind(&meta.author_name)
+    .bind(&meta.author_url)
+    .bind(&meta.thumbnail_url)
+    .execute(pool)
+    .await;
+
+    if let Err(error) = update_result {
+        tracing::warn!(
+            user_id,
+            %item_id,
+            video_id,
+            error = %error,
+            "Failed to persist YouTube oEmbed metadata for quick-saved item"
+        );
+        return None;
+    }
+
+    Some(meta)
 }
 
 /// Fetches existing YouTube `identity_key` values that already have a stored title for `user_id`
@@ -261,6 +379,25 @@ mod tests {
             "Building Fast Rust APIs"
         );
         assert!(items[1].title.is_none());
+
+        let single = fetch_video_metadata_with_base(
+            "psLc-46GqY0",
+            &format!("http://{addr}/oembed"),
+        )
+        .await
+        .expect("single video oEmbed metadata");
+        assert_eq!(single.title.as_deref(), Some("Building Fast Rust APIs"));
+        assert_eq!(single.author_name.as_deref(), Some("Systems Weekly"));
+        assert_eq!(
+            single.author_url.as_deref(),
+            Some("https://www.youtube.com/@systemsweekly")
+        );
+
+        assert!(
+            fetch_video_metadata_with_base("private_vid1", &format!("http://{addr}/oembed"))
+                .await
+                .is_none()
+        );
 
         server.abort();
     }

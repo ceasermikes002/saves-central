@@ -8,15 +8,74 @@ import {
   View,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { USE_PREVIEW_DATA, listCollectionItems } from "@/api";
-import { MoveCollectionModal } from "@/components/library";
-import { PlatformBadge, SavedPostCard } from "@/components/platforms";
+import {
+  DisplayModePicker,
+  MoveCollectionModal,
+  type DisplayModeOption,
+} from "@/components/library";
+import {
+  PlatformIcon,
+  SavedPostCard,
+  SavedPostCompactRow,
+  SavedPostGridTile,
+} from "@/components/platforms";
 import { Button, EmptyState } from "@/components/ui";
 import { useLibrary } from "@/state";
-import { colors, radii, spacing, typography } from "@/theme";
-import { toSavedPost, type LibraryPlatform, type SavedPost } from "@/types";
+import {
+  centeredFrameStyle,
+  colors,
+  fonts,
+  platformColors,
+  radii,
+  spacing,
+  typography,
+  useResponsiveLayout,
+} from "@/theme";
+import {
+  toSavedPost,
+  type LibraryCollection,
+  type LibraryPlatform,
+  type SavedPost,
+} from "@/types";
 
 const COLLECTION_PAGE_SIZE = 30;
+
+type DetailDisplayMode = "cards" | "grid" | "compact";
+
+const DETAIL_DISPLAY_OPTIONS: readonly DisplayModeOption<DetailDisplayMode>[] =
+  [
+    {
+      value: "cards",
+      label: "Cards",
+      description: "Full posts with previews, captions, and embeds",
+      icon: "albums-outline",
+    },
+    {
+      value: "grid",
+      label: "Grid",
+      description: "2-column visual gallery for quick scanning",
+      icon: "grid-outline",
+    },
+    {
+      value: "compact",
+      label: "List",
+      description: "Compact horizontal rows with thumbnails",
+      icon: "list-outline",
+    },
+  ];
+
+function formatSourceLabel(source: LibraryCollection["source"]): string {
+  switch (source) {
+    case "import":
+      return "Imported";
+    case "virtual":
+      return "Unassigned";
+    default:
+      return "Manual";
+  }
+}
 
 export function CollectionDetailScreen({
   collectionId,
@@ -26,6 +85,8 @@ export function CollectionDetailScreen({
   platform?: LibraryPlatform;
 }) {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const {
     posts,
     collections,
@@ -34,6 +95,8 @@ export function CollectionDetailScreen({
     movePostToCollection,
   } = useLibrary();
   const collection = getCollectionById(collectionId, platform);
+
+  const [displayMode, setDisplayMode] = useState<DetailDisplayMode>("cards");
   const [movingPost, setMovingPost] = useState<SavedPost | null>(null);
   const [viewableIds, setViewableIds] = useState<Set<string>>(() => new Set());
   const viewabilityConfigRef = useRef({
@@ -149,19 +212,49 @@ export function CollectionDetailScreen({
     );
   }
 
+  const palette = platformColors[collection.platform];
   const items = USE_PREVIEW_DATA ? previewItems : liveItems;
   const countLabel = USE_PREVIEW_DATA
     ? items.length
     : (totalItems ?? collection.itemCount);
+  const isGrid = displayMode === "grid";
+  const numColumns = isGrid
+    ? layout.gridColumns
+    : displayMode === "cards"
+      ? layout.cardColumns
+      : 1;
+  const isMultiColumn = numColumns > 1;
+  const multiColItemStyle = isMultiColumn
+    ? ({ flex: 1 / numColumns } as const)
+    : undefined;
+  const frameStyle = centeredFrameStyle(layout.feedMaxWidth);
+  const horizontalInsetLeft = Math.max(layout.horizontalPadding, insets.left);
+  const horizontalInsetRight = Math.max(layout.horizontalPadding, insets.right);
 
   return (
     <View style={styles.container}>
       <FlatList
+        key={`collection-detail-${displayMode}-${numColumns}`}
         data={items}
+        numColumns={numColumns}
+        columnWrapperStyle={isMultiColumn ? styles.gridRow : undefined}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[
+          isGrid
+            ? styles.gridListContent
+            : displayMode === "compact"
+              ? styles.compactListContent
+              : styles.listContent,
+          frameStyle,
+          {
+            paddingLeft: horizontalInsetLeft,
+            paddingRight: horizontalInsetRight,
+            paddingBottom: Math.max(insets.bottom, spacing.md) + spacing.lg,
+          },
+        ]}
+        showsVerticalScrollIndicator={false}
         windowSize={5}
-        maxToRenderPerBatch={4}
+        maxToRenderPerBatch={isGrid ? 8 : 4}
         viewabilityConfig={viewabilityConfigRef.current}
         onViewableItemsChanged={onViewableItemsChangedRef.current}
         onEndReachedThreshold={0.4}
@@ -175,16 +268,53 @@ export function CollectionDetailScreen({
             refreshing={refreshing}
             onRefresh={() => loadPage(1, "refresh").catch(() => {})}
             tintColor={colors.ink}
+            colors={[colors.ink]}
+            progressBackgroundColor={colors.surfaceElevated}
           />
         }
         ListHeaderComponent={
-          <View style={styles.header}>
-            <PlatformBadge platform={collection.platform} />
-            <Text style={styles.title}>{collection.name}</Text>
-            <Text style={styles.meta}>
-              {countLabel} {countLabel === 1 ? "save" : "saves"} ·{" "}
-              {collection.source}
-            </Text>
+          <View style={styles.heroCard}>
+            <View style={styles.heroTop}>
+              <View
+                style={[
+                  styles.platformTile,
+                  {
+                    backgroundColor: palette.bg,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <PlatformIcon
+                  platform={collection.platform}
+                  size={20}
+                  color={palette.fg}
+                />
+              </View>
+
+              <View style={styles.heroCopy}>
+                <Text style={styles.title} numberOfLines={2}>
+                  {collection.name}
+                </Text>
+                <View style={styles.heroMetaRow}>
+                  <Text style={styles.meta}>
+                    {countLabel} {countLabel === 1 ? "save" : "saves"}
+                  </Text>
+                  <View style={styles.sourcePill}>
+                    <Text style={styles.sourcePillText}>
+                      {formatSourceLabel(collection.source)}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              <DisplayModePicker
+                value={displayMode}
+                options={DETAIL_DISPLAY_OPTIONS}
+                onChange={setDisplayMode}
+                title="Collection display"
+              />
+            </View>
+
             {error ? (
               <View style={styles.errorBanner}>
                 <Text style={styles.errorText}>{error}</Text>
@@ -198,19 +328,50 @@ export function CollectionDetailScreen({
             ) : null}
           </View>
         }
-        renderItem={({ item, index }) => (
-          <SavedPostCard
-            post={item}
-            collectionName={collection.name}
-            embedActive={
-              viewableIds.size === 0 ? index < 2 : viewableIds.has(item.id)
-            }
-            onPress={() =>
-              router.push({ pathname: "/post/[id]", params: { id: item.id } })
-            }
-            onMovePress={() => setMovingPost(item)}
-          />
-        )}
+        renderItem={({ item, index }) =>
+          isGrid ? (
+            <View style={multiColItemStyle}>
+              <SavedPostGridTile
+                post={item}
+                onPress={() =>
+                  router.push({
+                    pathname: "/post/[id]",
+                    params: { id: item.id },
+                  })
+                }
+                onMovePress={() => setMovingPost(item)}
+              />
+            </View>
+          ) : displayMode === "compact" ? (
+            <SavedPostCompactRow
+              post={item}
+              onPress={() =>
+                router.push({
+                  pathname: "/post/[id]",
+                  params: { id: item.id },
+                })
+              }
+              onMovePress={() => setMovingPost(item)}
+            />
+          ) : (
+            <View style={multiColItemStyle}>
+              <SavedPostCard
+                post={item}
+                collectionName={collection.name}
+                embedActive={
+                  viewableIds.size === 0 ? index < 2 : viewableIds.has(item.id)
+                }
+                onPress={() =>
+                  router.push({
+                    pathname: "/post/[id]",
+                    params: { id: item.id },
+                  })
+                }
+                onMovePress={() => setMovingPost(item)}
+              />
+            </View>
+          )
+        }
         ListFooterComponent={
           loadingMore ? (
             <View style={styles.loader}>
@@ -267,30 +428,90 @@ const styles = StyleSheet.create({
   },
   listContent: {
     padding: spacing.md,
-    paddingBottom: spacing.xxl,
-    gap: spacing.sm,
+    paddingBottom: spacing.xxl + 8,
+    gap: spacing.sm + 2,
   },
-  header: {
-    gap: 6,
+  compactListContent: {
+    padding: spacing.md,
+    paddingBottom: spacing.xxl + 8,
+    gap: 8,
+  },
+  gridListContent: {
+    padding: spacing.md,
+    paddingBottom: spacing.xxl + 8,
+    gap: 10,
+  },
+  gridRow: {
+    gap: 10,
+  },
+  gridItemWrap: {
+    flex: 1,
+    maxWidth: "48.7%",
+  },
+  heroCard: {
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: 18,
+    borderCurve: "continuous",
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: spacing.md,
+    gap: spacing.sm,
     marginBottom: spacing.xs,
   },
+  heroTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  platformTile: {
+    width: 44,
+    height: 44,
+    borderRadius: 13,
+    borderCurve: "continuous",
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  heroCopy: {
+    flex: 1,
+    gap: 4,
+  },
   title: {
-    ...typography.screenTitle,
+    fontFamily: fonts.bold,
+    fontSize: 21,
+    lineHeight: 25,
+    letterSpacing: -0.45,
     color: colors.ink,
+  },
+  heroMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
   },
   meta: {
     ...typography.caption,
     color: colors.muted,
     fontVariant: ["tabular-nums"],
   },
+  sourcePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  sourcePillText: {
+    fontFamily: fonts.semibold,
+    fontSize: 11,
+    color: colors.inkSecondary,
+  },
   errorBanner: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: spacing.sm,
-    marginTop: spacing.xs,
     padding: spacing.sm,
-    borderRadius: radii.md,
+    borderRadius: 12,
+    borderCurve: "continuous",
     borderWidth: 1,
     borderColor: "#F5C2C0",
     backgroundColor: colors.destructiveTint,

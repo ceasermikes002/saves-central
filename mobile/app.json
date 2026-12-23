@@ -3,19 +3,17 @@
     "name": "Saves Central",
     "slug": "saves-central",
     "version": "0.1.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "savescentral",
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.savescentral.app",
-      "associatedDomains": [
-        "applinks:saves-central.xyz"
-      ]
+      "bundleIdentifier": "com.savescentral.app"
     },
     "android": {
       "package": "com.savescentral.app",
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#FFFDF8"
@@ -55,6 +53,20 @@
           "imageWidth": 96,
           "resizeMode": "contain",
           "backgroundColor": "#FFFDF8"
+        }
+      ],
+      [
+        "expo-share-intent",
+        {
+          "iosActivationRules": {
+            "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
+            "NSExtensionActivationSupportsWebPageWithMaxCount": 1,
+            "NSExtensionActivationSupportsText": true
+          },
+          "iosShareExtensionName": "Saves Central Share",
+          "iosShareExtensionBundleIdentifier": "com.savescentral.app.ShareExtension",
+          "iosAppGroupIdentifier": "group.com.savescentral.app",
+          "androidIntentFilters": ["text/*"]
         }
       ]
     ],

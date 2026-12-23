@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AvatarId, AvatarShape, PaletteName } from "@winkfold/avatars/core";
 import { Button, Chip, UserAvatar } from "@/components/ui";
 import {
@@ -24,7 +25,15 @@ import {
   type SupportedAvatarPack,
   type WinkfoldAvatarConfig,
 } from "@/lib/avatar";
-import { colors, fonts, radii, spacing, typography } from "@/theme";
+import {
+  centeredFrameStyle,
+  colors,
+  fonts,
+  radii,
+  spacing,
+  typography,
+  useResponsiveLayout,
+} from "@/theme";
 import type { AuthUser } from "@/types";
 
 export interface AvatarCustomizerModalProps {
@@ -40,6 +49,8 @@ export function AvatarCustomizerModal({
   onSave,
   onClose,
 }: AvatarCustomizerModalProps) {
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const [draft, setDraft] = useState<WinkfoldAvatarConfig>(() =>
     getEditableWinkfoldConfig(user.image),
   );
@@ -89,11 +100,20 @@ export function AvatarCustomizerModal({
     <Modal
       visible={visible}
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       animationType="slide"
       onRequestClose={onClose}
     >
       <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={() => {}}>
+        <Pressable
+          style={[
+            styles.sheet,
+            centeredFrameStyle(layout.modalMaxWidth),
+            { paddingBottom: Math.max(insets.bottom, spacing.md) + spacing.md },
+          ]}
+          onPress={() => {}}
+        >
           <View style={styles.handle} />
           <View style={styles.header}>
             <Text style={styles.title}>Customize avatar</Text>

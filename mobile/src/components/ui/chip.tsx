@@ -7,6 +7,7 @@ export interface ChipProps {
   label: string;
   active?: boolean;
   accent?: boolean;
+  disabled?: boolean;
   icon?: React.ReactNode;
   onPress?: () => void;
 }
@@ -15,10 +16,12 @@ export function Chip({
   label,
   active = false,
   accent = false,
+  disabled = false,
   icon,
   onPress,
 }: ChipProps) {
   const handlePress = () => {
+    if (disabled) return;
     Haptics.selectionAsync().catch(() => {});
     onPress?.();
   };
@@ -26,12 +29,14 @@ export function Chip({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: active }}
+      accessibilityState={{ selected: active, disabled }}
+      disabled={disabled}
       onPress={handlePress}
       style={({ pressed }) => [
         styles.chip,
         active && (accent ? styles.chipAccent : styles.chipActive),
-        pressed && styles.chipPressed,
+        disabled && styles.chipDisabled,
+        pressed && !disabled && styles.chipPressed,
       ]}
     >
       {icon}
@@ -70,6 +75,9 @@ const styles = StyleSheet.create({
   },
   chipPressed: {
     opacity: 0.84,
+  },
+  chipDisabled: {
+    opacity: 0.55,
   },
   label: {
     fontFamily: fonts.medium,

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from "react";
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,16 +14,25 @@ import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { API_BASE_URL, SITE_BASE_URL } from "@/api";
+import { SITE_BASE_URL } from "@/api";
 import { PlatformIcon } from "@/components/platforms";
 import { Button, Input, ScreenHeader, UserAvatar } from "@/components/ui";
 import { useAuth } from "@/state";
-import { colors, fonts, radii, spacing, typography } from "@/theme";
+import {
+  centeredFrameStyle,
+  colors,
+  fonts,
+  radii,
+  spacing,
+  typography,
+  useResponsiveLayout,
+} from "@/theme";
 import { PLATFORMS } from "@/types";
 import { AvatarCustomizerModal } from "./avatar-customizer-modal";
 
 export function SettingsScreen() {
   const router = useRouter();
+  const layout = useResponsiveLayout();
   const {
     user,
     accountOverview,
@@ -104,13 +115,23 @@ export function SettingsScreen() {
     : null;
 
   const activePlatforms = PLATFORMS.filter((p) => p.importMode !== "soon");
+  const frameStyle = centeredFrameStyle(layout.readingMaxWidth);
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenHeader title="Settings" subtitle="Account & platform workspace" />
+    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
+      <View style={frameStyle}>
+        <ScreenHeader
+          title="Settings"
+          subtitle="Account & platform workspace"
+        />
+      </View>
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          frameStyle,
+          { paddingHorizontal: layout.horizontalPadding },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         <View style={styles.profileCard}>
@@ -202,13 +223,6 @@ export function SettingsScreen() {
           ))}
         </View>
 
-        <View style={styles.envCard}>
-          <Text style={styles.envLabel}>Connection</Text>
-          <Text style={styles.envValue}>
-            {isPreviewMode ? "Preview fixtures (offline UI)" : API_BASE_URL}
-          </Text>
-        </View>
-
         <View style={styles.groupCard}>
           <Pressable
             accessibilityRole="link"
@@ -285,55 +299,73 @@ export function SettingsScreen() {
       <Modal
         visible={deleteModalOpen}
         transparent
+        statusBarTranslucent
+        navigationBarTranslucent
         animationType="fade"
         onRequestClose={() => setDeleteModalOpen(false)}
       >
-        <Pressable
+        <KeyboardAvoidingView
           style={styles.backdrop}
-          onPress={() => setDeleteModalOpen(false)}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
-          <Pressable style={styles.modalCard} onPress={() => {}}>
-            <Text style={styles.modalTitle}>Delete account permanently</Text>
-            <Text style={styles.modalSubtitle}>
-              This removes your profile, manual collections, and all saved
-              posts. This action cannot be undone.
-            </Text>
-            <Input
-              label='Type "DELETE" to confirm'
-              value={deleteKeyword}
-              onChangeText={setDeleteKeyword}
-              autoCapitalize="characters"
-              placeholder="DELETE"
-            />
-            {accountOverview?.hasPassword && !isPreviewMode ? (
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setDeleteModalOpen(false)}
+          />
+          <ScrollView
+            contentContainerStyle={styles.modalScrollContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            <Pressable
+              style={[
+                styles.modalCard,
+                centeredFrameStyle(layout.modalMaxWidth),
+              ]}
+              onPress={() => {}}
+            >
+              <Text style={styles.modalTitle}>Delete account permanently</Text>
+              <Text style={styles.modalSubtitle}>
+                This removes your profile, manual collections, and all saved
+                posts. This action cannot be undone.
+              </Text>
               <Input
-                label="Current password"
-                value={deletePassword}
-                onChangeText={setDeletePassword}
-                isPassword
-                placeholder="Enter your password"
+                label='Type "DELETE" to confirm'
+                value={deleteKeyword}
+                onChangeText={setDeleteKeyword}
+                autoCapitalize="characters"
+                placeholder="DELETE"
               />
-            ) : null}
-            {deleteError ? (
-              <Text style={styles.errorText}>{deleteError}</Text>
-            ) : null}
-            <View style={styles.modalActions}>
-              <Button
-                label="Cancel"
-                variant="secondary"
-                onPress={() => setDeleteModalOpen(false)}
-                style={styles.actionFlex}
-              />
-              <Button
-                label="Delete forever"
-                variant="destructive"
-                loading={deleting}
-                onPress={handleConfirmDelete}
-                style={styles.actionFlex}
-              />
-            </View>
-          </Pressable>
-        </Pressable>
+              {accountOverview?.hasPassword && !isPreviewMode ? (
+                <Input
+                  label="Current password"
+                  value={deletePassword}
+                  onChangeText={setDeletePassword}
+                  isPassword
+                  placeholder="Enter your password"
+                />
+              ) : null}
+              {deleteError ? (
+                <Text style={styles.errorText}>{deleteError}</Text>
+              ) : null}
+              <View style={styles.modalActions}>
+                <Button
+                  label="Cancel"
+                  variant="secondary"
+                  onPress={() => setDeleteModalOpen(false)}
+                  style={styles.actionFlex}
+                />
+                <Button
+                  label="Delete forever"
+                  variant="destructive"
+                  loading={deleting}
+                  onPress={handleConfirmDelete}
+                  style={styles.actionFlex}
+                />
+              </View>
+            </Pressable>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
@@ -466,24 +498,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.muted,
   },
-  envCard: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.surfaceSubtle,
-    gap: 2,
-  },
-  envLabel: {
-    ...typography.micro,
-    color: colors.muted,
-  },
-  envValue: {
-    ...typography.caption,
-    fontFamily: fonts.medium,
-    color: colors.ink,
-  },
   actionsStack: {
     gap: spacing.xs + 2,
   },
@@ -492,6 +506,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.overlay,
     justifyContent: "center",
     padding: spacing.lg,
+  },
+  modalScrollContent: {
+    flexGrow: 1,
+    justifyContent: "center",
   },
   modalCard: {
     backgroundColor: colors.background,

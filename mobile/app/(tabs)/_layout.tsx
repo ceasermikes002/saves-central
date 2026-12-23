@@ -2,10 +2,11 @@ import React from "react";
 import { Redirect, Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "@/state";
-import { colors, fonts } from "@/theme";
+import { colors, fonts, useResponsiveLayout } from "@/theme";
 
 export default function TabsLayout() {
   const { user, hydrated } = useAuth();
+  const layout = useResponsiveLayout();
 
   if (hydrated && !user) {
     return <Redirect href="/(auth)/login" />;
@@ -17,14 +18,16 @@ export default function TabsLayout() {
         headerShown: false,
         tabBarActiveTintColor: colors.ink,
         tabBarInactiveTintColor: colors.muted,
+        tabBarLabelPosition: layout.isTablet ? "beside-icon" : "below-icon",
         tabBarStyle: {
           backgroundColor: colors.background,
           borderTopColor: colors.line,
           borderTopWidth: 1,
+          paddingHorizontal: layout.isWide ? 180 : layout.isTablet ? 72 : 0,
         },
         tabBarLabelStyle: {
           fontFamily: fonts.medium,
-          fontSize: 11,
+          fontSize: layout.isTablet ? 13 : 11,
         },
       }}
     >

@@ -102,17 +102,78 @@ pub(crate) async fn create_item(
     CurrentUser { user, .. }: CurrentUser,
     Json(payload): Json<CreateItemRequest>,
 ) -> Result<(StatusCode, HeaderMap, Json<CreateManualSavedItemResult>), ApiError> {
-    let result = saved_items_repo::create_manual_saved_item(
+    let resolved_url = saved_items_repo::resolve_short_share_url(&payload.url).await;
+
+    let mut result = saved_items_repo::create_manual_saved_item(
         &state.pool,
         user.id,
         CreateManualSavedItemParams {
-            url: payload.url,
+            url: resolved_url,
             collection_id: payload.collection_id,
             caption: payload.caption,
             title: payload.title,
         },
     )
     .await?;
+
+    // Best-effort inline YouTube oEmbed lookup (~150-300ms, 3s timeout) so quick-saved
+    // YouTube links immediately return their real channel name and video title.
+    if result.item.platform == "youtube"
+        && (result.item.owner_name.is_none() || result.item.title.is_none())
+        && let Some(video_id) = result.item.external_id.clone()
+        && let Some(meta) = crate::platforms::youtube::oembed::enrich_single_item(
+            &state.pool,
+            user.id,
+            result.item.id,
+            &video_id,
+        )
+        .await
+    {
+        if let Some(title) = meta.title {
+            result.item.title = Some(title);
+        }
+        if let Some(author_name) = meta.author_name {
+            result.item.owner_name = Some(author_name);
+        }
+        if let Some(author_url) = meta.author_url {
+            result.item.owner_url = Some(author_url);
+        }
+        if let Some(media) = result
+            .item
+            .raw_data
+            .as_object_mut()
+            .and_then(|obj| obj.get_mut("media"))
+            .and_then(|v| v.as_array_mut())
+            .and_then(|arr| arr.first_mut())
+            .and_then(|v| v.as_object_mut())
+        {
+            if let Some(ref title) = result.item.title {
+                media.insert(
+                    "alt_text".to_owned(),
+                    serde_json::Value::String(title.clone()),
+                );
+            }
+            if let Some(thumb) = meta.thumbnail_url {
+                media.insert(
+                    "preview_image_url".to_owned(),
+                    serde_json::Value::String(thumb),
+                );
+            }
+        }
+    }
+
+    // Best-effort background metadata enrichment for quick-saved TikTok links so they
+    // gain searchable captions, creators, hashtags, and thumbnails automatically.
+    if result.item.platform == "tiktok"
+        && result.item.title.is_none()
+        && let Some(external_id) = result.item.external_id.clone()
+    {
+        crate::platforms::tiktok::oembed::spawn_single_item_enrichment(
+            state.pool.clone(),
+            user.id,
+            external_id,
+        );
+    }
 
     let status = if result.created {
         StatusCode::CREATED

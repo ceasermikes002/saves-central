@@ -141,6 +141,11 @@ export function AnimatedSplashScreen({
     () => Math.ceil(Math.hypot(width, height) / FLOOD_BASE_SIZE) + 1.5,
     [width, height],
   );
+  // Keep orbiting cards inside narrow cover screens (~300–340dp) and compact split panes.
+  const orbitScale = useMemo(
+    () => Math.min(1, Math.max(0.68, (Math.min(width, height) - 64) / 304)),
+    [width, height],
+  );
   const curtainExitYTarget = -(height + CURTAIN_LIP_RADIUS * 2 + 48);
 
   const [isExiting, setIsExiting] = useState(false);
@@ -706,11 +711,11 @@ export function AnimatedSplashScreen({
 
                   const translateX = pull.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [card.startX, 0],
+                    outputRange: [card.startX * orbitScale, 0],
                   });
                   const translateY = pull.interpolate({
                     inputRange: [0, 1],
-                    outputRange: [card.startY, 0],
+                    outputRange: [card.startY * orbitScale, 0],
                   });
                   const rotate = pull.interpolate({
                     inputRange: [0, 1],

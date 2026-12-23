@@ -8,23 +8,63 @@ import {
   Text,
   View,
 } from "react-native";
+import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import {
+  DisplayModePicker,
   LibrarySearchBar,
   MoveCollectionModal,
   PlatformFilterBar,
+  type DisplayModeOption,
 } from "@/components/library";
-import { SavedPostCard, SavedPostSkeletonList } from "@/components/platforms";
+import {
+  SavedPostCard,
+  SavedPostCompactRow,
+  SavedPostGridTile,
+  SavedPostSkeletonList,
+} from "@/components/platforms";
 import { Button, EmptyState, ScreenHeader, UserAvatar } from "@/components/ui";
 import { useAuth, useLibrary } from "@/state";
-import { colors, fonts, radii, spacing, typography } from "@/theme";
+import {
+  centeredFrameStyle,
+  colors,
+  fonts,
+  hitSlop,
+  radii,
+  spacing,
+  typography,
+  useResponsiveLayout,
+} from "@/theme";
 import {
   getCollectionKey,
   type ActivePlatformFilter,
   type SavedPost,
 } from "@/types";
+
+type SavesDisplayMode = "cards" | "grid" | "compact";
+
+const SAVES_DISPLAY_OPTIONS: readonly DisplayModeOption<SavesDisplayMode>[] = [
+  {
+    value: "cards",
+    label: "Cards",
+    description: "Full posts with previews, captions, and embeds",
+    icon: "albums-outline",
+  },
+  {
+    value: "grid",
+    label: "Grid",
+    description: "2-column visual gallery for quick scanning",
+    icon: "grid-outline",
+  },
+  {
+    value: "compact",
+    label: "List",
+    description: "Compact horizontal rows with thumbnails",
+    icon: "list-outline",
+  },
+];
 
 interface DisplayRow {
   post: SavedPost;
@@ -86,6 +126,7 @@ function getPlatformEmptyCopy(platform: ActivePlatformFilter): EmptyStateCopy {
 
 export function AllSavesScreen() {
   const router = useRouter();
+  const layout = useResponsiveLayout();
   const { user, isPreviewMode } = useAuth();
   const {
     posts,
@@ -109,6 +150,7 @@ export function AllSavesScreen() {
     movePostToCollection,
   } = useLibrary();
 
+  const [displayMode, setDisplayMode] = useState<SavesDisplayMode>("cards");
   const [platformFilter, setPlatformFilter] =
     useState<ActivePlatformFilter>("all");
   const [query, setQuery] = useState("");
@@ -165,10 +207,12 @@ export function AllSavesScreen() {
   }, [isPreviewMode, aiMode, query, queryFeed]);
 
   const handlePlatformChange = (next: ActivePlatformFilter) => {
-    if (next === platformFilter) return;
-    setPlatformFilter(next);
+    const resolved: ActivePlatformFilter =
+      next === platformFilter && next !== "all" ? "all" : next;
+    if (resolved === platformFilter) return;
+    setPlatformFilter(resolved);
     if (!isPreviewMode && !aiMode) {
-      queryFeed(next, query).catch(() => {});
+      queryFeed(resolved, query).catch(() => {});
     }
   };
 
@@ -257,96 +301,141 @@ export function AllSavesScreen() {
       ? totalItems
       : displayRows.length;
 
-  const subtitle = showFeedSkeleton
+  const countLabel = showFeedSkeleton
     ? "Loading saves…"
-    : `${countToShow} ${countToShow === 1 ? "saved item" : "saved items"}${aiMode ? " · AI search" : ""}`;
+    : `${countToShow} ${countToShow === 1 ? "save" : "saves"}${aiMode ? " in AI search" : ""}`;
 
   const emptyCopy = getPlatformEmptyCopy(platformFilter);
+  const effectiveMode: SavesDisplayMode = showingAiMatches
+    ? "cards"
+    : displayMode;
+  const isGrid = effectiveMode === "grid";
+  const numColumns = isGrid
+    ? layout.gridColumns
+    : effectiveMode === "cards"
+      ? layout.cardColumns
+      : 1;
+  const isMultiColumn = numColumns > 1;
+  const multiColItemStyle = isMultiColumn
+    ? ({ flex: 1 / numColumns } as const)
+    : undefined;
+  const frameStyle = centeredFrameStyle(layout.feedMaxWidth);
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenHeader
-        title="All saves"
-        subtitle={subtitle}
-        right={
-          <View style={styles.headerRight}>
-            {isPreviewMode ? (
-              <View style={styles.previewPill}>
-                <Text style={styles.previewPillText}>Preview</Text>
-              </View>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Quick save link"
-              onPress={() => router.push("/share" as never)}
-              style={({ pressed }) => [
-                styles.quickSaveBtn,
-                pressed && styles.quickSaveBtnPressed,
-              ]}
-            >
-              <Ionicons name="add" size={20} color={colors.ink} />
-            </Pressable>
-            {user ? (
+    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
+      <View style={frameStyle}>
+        <ScreenHeader
+          title="All saves"
+          right={
+            <View style={styles.headerRight}>
+              {isPreviewMode ? (
+                <View style={styles.previewPill}>
+                  <Text style={styles.previewPillText}>Preview</Text>
+                </View>
+              ) : null}
+
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Open profile settings"
-                onPress={() => router.push("/(tabs)/settings")}
+                accessibilityLabel="Quick save link"
+                hitSlop={hitSlop}
+                onPress={() => {
+                  Haptics.selectionAsync().catch(() => {});
+                  router.push("/share" as never);
+                }}
+                style={({ pressed }) => [
+                  styles.quickSaveBtn,
+                  pressed && styles.quickSaveBtnPressed,
+                ]}
               >
-                <UserAvatar user={user} size={34} />
+                <Ionicons name="add" size={20} color={colors.ink} />
               </Pressable>
+
+              {user ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open profile settings"
+                  onPress={() => router.push("/(tabs)/settings")}
+                >
+                  <UserAvatar user={user} size={34} />
+                </Pressable>
+              ) : null}
+            </View>
+          }
+        />
+
+        <LibrarySearchBar
+          value={query}
+          onChangeText={(next) => {
+            setQuery(next);
+            if (!next.trim() && aiResult) {
+              clearAiSearch();
+            }
+          }}
+          aiMode={aiMode}
+          aiDisabled={!aiSearchEnabled}
+          onToggleAiMode={handleToggleAiMode}
+          onSubmit={handleSubmitSearch}
+        />
+
+        {aiMode && query.trim().length > 0 ? (
+          <View style={styles.aiActionBar}>
+            <Button
+              label={aiLoading ? "Searching library…" : "Ask AI"}
+              variant="accent"
+              size="sm"
+              loading={aiLoading}
+              icon={<Ionicons name="sparkles" size={14} color={colors.ink} />}
+              onPress={handleSubmitSearch}
+              style={styles.aiActionBtn}
+            />
+            {aiResult ? (
+              <Button
+                label="Clear"
+                variant="secondary"
+                size="sm"
+                onPress={() => {
+                  setQuery("");
+                  clearAiSearch();
+                }}
+              />
             ) : null}
           </View>
-        }
-      />
+        ) : null}
 
-      <LibrarySearchBar
-        value={query}
-        onChangeText={(next) => {
-          setQuery(next);
-          if (!next.trim() && aiResult) {
-            clearAiSearch();
-          }
-        }}
-        aiMode={aiMode}
-        aiDisabled={!aiSearchEnabled}
-        onToggleAiMode={handleToggleAiMode}
-        onSubmit={handleSubmitSearch}
-      />
+        <PlatformFilterBar
+          value={platformFilter}
+          onChange={handlePlatformChange}
+        />
 
-      {aiMode && query.trim().length > 0 ? (
-        <View style={styles.aiActionBar}>
-          <Button
-            label={aiLoading ? "Searching library…" : "Ask AI"}
-            variant="accent"
-            size="sm"
-            loading={aiLoading}
-            icon={<Ionicons name="sparkles" size={14} color={colors.ink} />}
-            onPress={handleSubmitSearch}
-            style={styles.aiActionBtn}
+        <View style={styles.utilityBar}>
+          <Text style={styles.utilityCount}>{countLabel}</Text>
+          <DisplayModePicker
+            value={displayMode}
+            options={SAVES_DISPLAY_OPTIONS}
+            onChange={setDisplayMode}
+            title="Saves display"
           />
-          {aiResult ? (
-            <Button
-              label="Clear"
-              variant="secondary"
-              size="sm"
-              onPress={() => {
-                setQuery("");
-                clearAiSearch();
-              }}
-            />
-          ) : null}
         </View>
-      ) : null}
-
-      <PlatformFilterBar value={platformFilter} onChange={handlePlatformChange} />
+      </View>
 
       <FlatList
+        key={`all-saves-${effectiveMode}-${numColumns}`}
         data={showFeedSkeleton ? [] : displayRows}
+        numColumns={numColumns}
+        columnWrapperStyle={isMultiColumn ? styles.gridRow : undefined}
         keyExtractor={(row) => row.post.id}
-        contentContainerStyle={styles.listContent}
+        contentContainerStyle={[
+          isGrid
+            ? styles.gridListContent
+            : effectiveMode === "compact"
+              ? styles.compactListContent
+              : styles.listContent,
+          frameStyle,
+          { paddingHorizontal: layout.horizontalPadding },
+        ]}
         showsVerticalScrollIndicator={false}
         windowSize={5}
-        maxToRenderPerBatch={4}
+        maxToRenderPerBatch={isGrid ? 8 : 4}
         viewabilityConfig={viewabilityConfigRef.current}
         onViewableItemsChanged={onViewableItemsChangedRef.current}
         onEndReachedThreshold={0.4}
@@ -360,44 +449,48 @@ export function AllSavesScreen() {
             refreshing={refreshing}
             onRefresh={refreshLibrary}
             tintColor={colors.ink}
+            colors={[colors.ink]}
+            progressBackgroundColor={colors.surfaceElevated}
           />
         }
         ListHeaderComponent={
-          <View style={styles.bannerStack}>
-            {libraryError ? (
-              <View style={styles.errorBanner}>
-                <Text style={styles.errorText}>{libraryError}</Text>
-                <Button
-                  label="Retry"
-                  variant="secondary"
-                  size="sm"
-                  onPress={() => refreshLibrary().catch(() => {})}
-                />
-              </View>
-            ) : null}
-
-            {aiError ? (
-              <View style={styles.errorBanner}>
-                <Text style={styles.errorText}>{aiError}</Text>
-                <Button
-                  label="Retry"
-                  variant="secondary"
-                  size="sm"
-                  onPress={handleSubmitSearch}
-                />
-              </View>
-            ) : null}
-
-            {showingAiMatches && aiResult ? (
-              <View style={styles.aiAnswerCard}>
-                <View style={styles.aiAnswerHead}>
-                  <Ionicons name="sparkles" size={15} color={colors.ink} />
-                  <Text style={styles.aiAnswerHeading}>AI summary</Text>
+          libraryError || aiError || (showingAiMatches && aiResult) ? (
+            <View style={styles.bannerStack}>
+              {libraryError ? (
+                <View style={styles.errorBanner}>
+                  <Text style={styles.errorText}>{libraryError}</Text>
+                  <Button
+                    label="Retry"
+                    variant="secondary"
+                    size="sm"
+                    onPress={() => refreshLibrary().catch(() => {})}
+                  />
                 </View>
-                <Text style={styles.aiAnswerBody}>{aiResult.answer}</Text>
-              </View>
-            ) : null}
-          </View>
+              ) : null}
+
+              {aiError ? (
+                <View style={styles.errorBanner}>
+                  <Text style={styles.errorText}>{aiError}</Text>
+                  <Button
+                    label="Retry"
+                    variant="secondary"
+                    size="sm"
+                    onPress={handleSubmitSearch}
+                  />
+                </View>
+              ) : null}
+
+              {showingAiMatches && aiResult ? (
+                <View style={styles.aiAnswerCard}>
+                  <View style={styles.aiAnswerHead}>
+                    <Ionicons name="sparkles" size={15} color={colors.ink} />
+                    <Text style={styles.aiAnswerHeading}>AI summary</Text>
+                  </View>
+                  <Text style={styles.aiAnswerBody}>{aiResult.answer}</Text>
+                </View>
+              ) : null}
+            </View>
+          ) : undefined
         }
         renderItem={({ item, index }) => {
           const firstCollectionId = item.post.collectionIds[0];
@@ -406,10 +499,45 @@ export function AllSavesScreen() {
                 getCollectionKey(item.post.platform, firstCollectionId),
               )
             : null;
+
+          if (isGrid) {
+            return (
+              <View style={multiColItemStyle}>
+                <SavedPostGridTile
+                  post={item.post}
+                  collectionName={collectionName}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/post/[id]",
+                      params: { id: item.post.id },
+                    })
+                  }
+                  onMovePress={() => setMovingPost(item.post)}
+                />
+              </View>
+            );
+          }
+
+          if (effectiveMode === "compact") {
+            return (
+              <SavedPostCompactRow
+                post={item.post}
+                collectionName={collectionName}
+                onPress={() =>
+                  router.push({
+                    pathname: "/post/[id]",
+                    params: { id: item.post.id },
+                  })
+                }
+                onMovePress={() => setMovingPost(item.post)}
+              />
+            );
+          }
+
           const embedActive =
             viewableIds.size === 0 ? index < 2 : viewableIds.has(item.post.id);
           return (
-            <View style={styles.rowWrap}>
+            <View style={[styles.rowWrap, multiColItemStyle]}>
               {item.aiReason ? (
                 <View style={styles.aiReasonBar}>
                   <Ionicons
@@ -491,12 +619,13 @@ const styles = StyleSheet.create({
   headerRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.xs,
+    gap: 7,
   },
   quickSaveBtn: {
     width: 34,
     height: 34,
-    borderRadius: radii.pill,
+    borderRadius: 11,
+    borderCurve: "continuous",
     borderWidth: 1,
     borderColor: colors.ink,
     backgroundColor: colors.accent,
@@ -516,14 +645,47 @@ const styles = StyleSheet.create({
   aiActionBtn: {
     flex: 1,
   },
+  utilityBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.xs + 2,
+  },
+  utilityCount: {
+    ...typography.caption,
+    fontFamily: fonts.medium,
+    color: colors.muted,
+    fontVariant: ["tabular-nums"],
+  },
   listContent: {
     paddingHorizontal: spacing.md,
-    paddingTop: spacing.xs,
-    paddingBottom: spacing.xxl,
-    gap: spacing.sm,
+    paddingTop: 2,
+    paddingBottom: spacing.xxl + 8,
+    gap: spacing.sm + 2,
+  },
+  compactListContent: {
+    paddingHorizontal: spacing.md,
+    paddingTop: 2,
+    paddingBottom: spacing.xxl + 8,
+    gap: 8,
+  },
+  gridListContent: {
+    paddingHorizontal: spacing.md,
+    paddingTop: 2,
+    paddingBottom: spacing.xxl + 8,
+    gap: 10,
+  },
+  gridRow: {
+    gap: 10,
+  },
+  gridItemWrap: {
+    flex: 1,
+    maxWidth: "48.7%",
   },
   bannerStack: {
     gap: spacing.xs,
+    marginBottom: spacing.xs,
   },
   errorBanner: {
     flexDirection: "row",
@@ -531,7 +693,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: spacing.sm,
     padding: spacing.sm + 2,
-    borderRadius: radii.md,
+    borderRadius: 14,
+    borderCurve: "continuous",
     borderWidth: 1,
     borderColor: "#F5C2C0",
     backgroundColor: colors.destructiveTint,
@@ -543,7 +706,8 @@ const styles = StyleSheet.create({
   },
   aiAnswerCard: {
     padding: spacing.md,
-    borderRadius: radii.md,
+    borderRadius: 16,
+    borderCurve: "continuous",
     borderWidth: 1,
     borderColor: colors.ink,
     backgroundColor: colors.accentTint,
@@ -573,7 +737,8 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: radii.sm,
+    borderRadius: 10,
+    borderCurve: "continuous",
     backgroundColor: colors.accentTint,
   },
   aiReasonText: {
@@ -587,7 +752,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   previewPill: {
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: radii.pill,
     backgroundColor: colors.surfaceSubtle,

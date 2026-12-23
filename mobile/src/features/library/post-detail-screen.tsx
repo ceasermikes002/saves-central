@@ -1,15 +1,15 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
 } from "react-native";
 import { Image } from "expo-image";
 import * as WebBrowser from "expo-web-browser";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { extractTikTokVideoId, extractYouTubeVideoId } from "@saves-central/core";
 import { SITE_BASE_URL } from "@/api";
@@ -17,7 +17,15 @@ import { MoveCollectionModal } from "@/components/library";
 import { PlatformBadge } from "@/components/platforms";
 import { Button, EmptyState } from "@/components/ui";
 import { useLibrary } from "@/state";
-import { colors, fonts, radii, spacing, typography } from "@/theme";
+import {
+  centeredFrameStyle,
+  colors,
+  fonts,
+  radii,
+  spacing,
+  typography,
+  useResponsiveLayout,
+} from "@/theme";
 
 function getInstagramEmbedUrl(url: string): string {
   try {
@@ -31,7 +39,8 @@ function getInstagramEmbedUrl(url: string): string {
 }
 
 export function PostDetailScreen({ postId }: { postId: string }) {
-  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const { getPostById, collections, movePostToCollection } = useLibrary();
   const post = getPostById(postId);
 
@@ -40,6 +49,28 @@ export function PostDetailScreen({ postId }: { postId: string }) {
     () => post?.platform === "instagram" || post?.platform === "tiktok",
   );
   const [moveSheetOpen, setMoveSheetOpen] = useState(false);
+  const carouselRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+
+  const horizontalGutter = Math.max(
+    layout.horizontalPadding,
+    insets.left,
+    insets.right,
+  );
+  const effectiveContentWidth = Math.min(
+    layout.width,
+    layout.readingMaxWidth + horizontalGutter * 2,
+  );
+  const carouselWidth = Math.max(240, effectiveContentWidth - horizontalGutter * 2);
+
+  // Re-align paging carousel offset when rotating or folding/unfolding changes width.
+  useEffect(() => {
+    if (slideIndex > 0) {
+      carouselRef.current?.scrollTo({
+        x: slideIndex * carouselWidth,
+        animated: false,
+      });
+    }
+  }, [carouselWidth, slideIndex]);
 
   if (!post) {
     return (
@@ -68,7 +99,6 @@ export function PostDetailScreen({ postId }: { postId: string }) {
     (col) =>
       col.platform === post.platform && post.collectionIds.includes(col.id),
   );
-  const carouselWidth = Math.max(260, width - spacing.md * 2);
 
   const openOriginal = () => {
     WebBrowser.openBrowserAsync(permalink, {
@@ -78,7 +108,17 @@ export function PostDetailScreen({ postId }: { postId: string }) {
 
   return (
     <View style={styles.container}>
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          centeredFrameStyle(layout.readingMaxWidth),
+          {
+            paddingLeft: Math.max(layout.horizontalPadding, insets.left),
+            paddingRight: Math.max(layout.horizontalPadding, insets.right),
+            paddingBottom: Math.max(insets.bottom, spacing.md) + spacing.lg,
+          },
+        ]}
+      >
         <View style={styles.headerRow}>
           <View style={styles.authorBlock}>
             <Text style={styles.author}>{author}</Text>
@@ -93,6 +133,7 @@ export function PostDetailScreen({ postId }: { postId: string }) {
         post.media.length > 0 ? (
           <View style={styles.carouselWrap}>
             <ScrollView
+              ref={carouselRef}
               horizontal
               pagingEnabled
               showsHorizontalScrollIndicator={false}
@@ -137,6 +178,8 @@ export function PostDetailScreen({ postId }: { postId: string }) {
                   headers: { Referer: SITE_BASE_URL },
                 }}
                 style={styles.webview}
+                javaScriptEnabled
+                domStorageEnabled
                 allowsInlineMediaPlayback
                 allowsFullscreenVideo
               />
@@ -174,6 +217,8 @@ export function PostDetailScreen({ postId }: { postId: string }) {
                   uri: `https://www.tiktok.com/embed/v2/${encodeURIComponent(tiktokId)}`,
                 }}
                 style={styles.tiktokWebview}
+                javaScriptEnabled
+                domStorageEnabled
                 allowsInlineMediaPlayback
                 allowsFullscreenVideo
               />
@@ -218,6 +263,8 @@ export function PostDetailScreen({ postId }: { postId: string }) {
               <WebView
                 source={{ uri: getInstagramEmbedUrl(permalink) }}
                 style={styles.webview}
+                javaScriptEnabled
+                domStorageEnabled
                 allowsInlineMediaPlayback
               />
             ) : (

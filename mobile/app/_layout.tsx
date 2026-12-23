@@ -1,6 +1,10 @@
-import React, { useCallback, useState } from "react";
-import { StyleSheet, View } from "react-native";
-import { Stack } from "expo-router";
+import React, { useCallback, useEffect, useState } from "react";
+import { Platform, StyleSheet, View } from "react-native";
+import { router, Stack, usePathname } from "expo-router";
+import {
+  ShareIntentProvider,
+  useShareIntentContext,
+} from "expo-share-intent";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -11,6 +15,7 @@ import {
   Outfit_700Bold,
   useFonts,
 } from "@expo-google-fonts/outfit";
+import { extractSharePayload } from "@/api/share";
 import { AnimatedSplashScreen } from "@/features/splash";
 import { AuthProvider, LibraryProvider, useAuth } from "@/state";
 import { colors, fonts } from "@/theme";
@@ -21,11 +26,37 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 
 function RootNavigator() {
   const { hydrated } = useAuth();
+  const pathname = usePathname();
+  const { hasShareIntent, shareIntent, resetShareIntent } =
+    useShareIntentContext();
   const [splashFinished, setSplashFinished] = useState(false);
 
   const handleSplashFinish = useCallback(() => {
     setSplashFinished(true);
   }, []);
+
+  // Forward incoming OS shares (iOS Share Extension / Android ACTION_SEND)
+  // straight into the Quick Save modal with instant-save enabled.
+  useEffect(() => {
+    if (!hydrated || !hasShareIntent) return;
+
+    const payload = extractSharePayload(shareIntent);
+    resetShareIntent();
+
+    const params: Record<string, string> = {
+      autoSave: "1",
+      shareNonce: String(Date.now()),
+    };
+    if (payload.url) params.url = payload.url;
+    if (payload.title) params.title = payload.title;
+    if (payload.rawText) params.text = payload.rawText;
+
+    if (pathname === "/share" || pathname === "/") {
+      router.replace({ pathname: "/share", params });
+    } else {
+      router.push({ pathname: "/share", params });
+    }
+  }, [hydrated, hasShareIntent, shareIntent, resetShareIntent, pathname]);
 
   return (
     <View style={styles.root}>
@@ -53,8 +84,8 @@ function RootNavigator() {
           name="share"
           options={{
             title: "Quick save",
+            headerShown: false,
             presentation: "modal",
-            headerBackTitle: "Close",
           }}
         />
         <Stack.Screen
@@ -94,13 +125,21 @@ export default function RootLayout() {
   }
 
   return (
-    <SafeAreaProvider>
-      <AuthProvider>
-        <LibraryProvider>
-          <RootNavigator />
-        </LibraryProvider>
-      </AuthProvider>
-    </SafeAreaProvider>
+    <ShareIntentProvider
+      options={{
+        scheme: "savescentral",
+        resetOnBackground: true,
+        disabled: Platform.OS === "web",
+      }}
+    >
+      <SafeAreaProvider>
+        <AuthProvider>
+          <LibraryProvider>
+            <RootNavigator />
+          </LibraryProvider>
+        </AuthProvider>
+      </SafeAreaProvider>
+    </ShareIntentProvider>
   );
 }
 

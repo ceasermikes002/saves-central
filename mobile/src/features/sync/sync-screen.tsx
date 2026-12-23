@@ -16,6 +16,7 @@ import { PlatformIcon } from "@/components/platforms";
 import { Button, ScreenHeader } from "@/components/ui";
 import { useLibrary } from "@/state";
 import {
+  centeredFrameStyle,
   colors,
   fonts,
   hitSlop,
@@ -23,6 +24,7 @@ import {
   radii,
   spacing,
   typography,
+  useResponsiveLayout,
 } from "@/theme";
 import { PLATFORMS, type LibraryPlatform, type PlatformMeta } from "@/types";
 import { ArchiveImportSheet } from "./archive-import-sheet";
@@ -57,6 +59,7 @@ function formatShortDate(iso: string | null): string {
  */
 export function SyncScreen() {
   const router = useRouter();
+  const layout = useResponsiveLayout();
   const {
     xStatus,
     importSummaries,
@@ -140,15 +143,23 @@ export function SyncScreen() {
     refreshLibrary().catch(() => {});
   };
 
+  const frameStyle = centeredFrameStyle(layout.readingMaxWidth);
+
   return (
-    <SafeAreaView style={styles.safeArea} edges={["top"]}>
-      <ScreenHeader
-        title="Sync & import"
-        subtitle="Connect accounts, drop exports, or save a link"
-      />
+    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
+      <View style={frameStyle}>
+        <ScreenHeader
+          title="Sync & import"
+          subtitle="Connect accounts, drop exports, or save a link"
+        />
+      </View>
 
       <ScrollView
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[
+          styles.content,
+          frameStyle,
+          { paddingHorizontal: layout.horizontalPadding },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         {/* Fast single-link intake action bar */}

@@ -24,6 +24,7 @@ import {
 import { PlatformIcon } from "@/components/platforms";
 import { Button } from "@/components/ui";
 import {
+  centeredFrameStyle,
   colors,
   fonts,
   hitSlop,
@@ -31,6 +32,7 @@ import {
   radii,
   spacing,
   typography,
+  useResponsiveLayout,
 } from "@/theme";
 import type {
   LibraryPlatform,
@@ -112,6 +114,7 @@ export function ArchiveImportSheet({
   onImportComplete,
 }: ArchiveImportSheetProps): React.JSX.Element | null {
   const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
 
   const [selectedFiles, setSelectedFiles] = useState<ImportFileAsset[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -332,6 +335,8 @@ export function ArchiveImportSheet({
     <Modal
       visible={Boolean(platform)}
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       animationType="slide"
       onRequestClose={handleRequestClose}
     >
@@ -345,6 +350,7 @@ export function ArchiveImportSheet({
         <View
           style={[
             styles.sheet,
+            centeredFrameStyle(layout.modalMaxWidth),
             { paddingBottom: Math.max(insets.bottom, 16) + 8 },
           ]}
         >

@@ -18,6 +18,38 @@ export interface QuickSaveUrlResult {
   created: boolean;
 }
 
+export interface IncomingSharePayload {
+  url: string;
+  title: string;
+  rawText: string;
+}
+
+/**
+ * Extracts a normalized URL and optional title from an OS `ShareIntent` payload
+ * (iOS Share Extension or Android `ACTION_SEND`).
+ */
+export function extractSharePayload(shareIntent: {
+  webUrl?: string | null;
+  text?: string | null;
+  meta?: { title?: string } | null;
+}): IncomingSharePayload {
+  const rawText = shareIntent.text?.trim() ?? "";
+  const directWebUrl = shareIntent.webUrl?.trim() ?? "";
+  const url =
+    normalizeShareUrl(directWebUrl) ??
+    extractFirstUrl(rawText) ??
+    directWebUrl;
+
+  const rawTitle = shareIntent.meta?.title?.trim() ?? "";
+  // Ignore titles that are just a duplicate of the shared URL itself.
+  const title =
+    rawTitle && rawTitle !== url && !/^https?:\/\//i.test(rawTitle)
+      ? rawTitle
+      : "";
+
+  return { url, title, rawText };
+}
+
 const URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]]+/i;
 
 /**

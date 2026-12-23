@@ -52,6 +52,7 @@ pub async fn persist(
         let mut urls = Vec::with_capacity(len);
         let mut canonical_urls = Vec::with_capacity(len);
         let mut titles: Vec<Option<String>> = Vec::with_capacity(len);
+        let mut captions: Vec<Option<String>> = Vec::with_capacity(len);
         let mut hashtags_json: Vec<Value> = Vec::with_capacity(len);
         let mut owner_names: Vec<Option<String>> = Vec::with_capacity(len);
         let mut owner_usernames: Vec<Option<String>> = Vec::with_capacity(len);
@@ -66,6 +67,7 @@ pub async fn persist(
             urls.push(item.url);
             canonical_urls.push(item.canonical_url);
             titles.push(item.title);
+            captions.push(item.caption);
             hashtags_json.push(Value::Array(
                 item.hashtags.into_iter().map(Value::String).collect(),
             ));
@@ -80,7 +82,7 @@ pub async fn persist(
             r#"
             INSERT INTO saved_items (
                 id, user_id, platform, identity_key, external_id, url, canonical_url,
-                title, hashtags, owner_name, owner_username, owner_url, saved_at, raw_data
+                title, caption, hashtags, owner_name, owner_username, owner_url, saved_at, raw_data
             )
             SELECT
                 u.id,
@@ -91,6 +93,7 @@ pub async fn persist(
                 u.url,
                 u.canonical_url,
                 u.title,
+                u.caption,
                 COALESCE(ARRAY(SELECT jsonb_array_elements_text(u.hashtags_json)), '{}'::text[]),
                 u.owner_name,
                 u.owner_username,
@@ -104,15 +107,16 @@ pub async fn persist(
                 $5::text[],
                 $6::text[],
                 $7::text[],
-                $8::jsonb[],
-                $9::text[],
+                $8::text[],
+                $9::jsonb[],
                 $10::text[],
                 $11::text[],
-                $12::timestamptz[],
-                $13::jsonb[]
+                $12::text[],
+                $13::timestamptz[],
+                $14::jsonb[]
             ) AS u(
                 id, identity_key, external_id, url, canonical_url,
-                title, hashtags_json, owner_name, owner_username, owner_url, saved_at, raw_data
+                title, caption, hashtags_json, owner_name, owner_username, owner_url, saved_at, raw_data
             )
             ON CONFLICT (user_id, platform, identity_key) DO UPDATE SET
                 external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
@@ -127,6 +131,7 @@ pub async fn persist(
                     ELSE EXCLUDED.canonical_url
                 END,
                 title = COALESCE(EXCLUDED.title, saved_items.title),
+                caption = COALESCE(EXCLUDED.caption, saved_items.caption),
                 hashtags = CASE
                     WHEN cardinality(EXCLUDED.hashtags) > 0 THEN EXCLUDED.hashtags
                     ELSE saved_items.hashtags
@@ -150,6 +155,7 @@ pub async fn persist(
         .bind(&urls)
         .bind(&canonical_urls)
         .bind(&titles)
+        .bind(&captions)
         .bind(&hashtags_json)
         .bind(&owner_names)
         .bind(&owner_usernames)

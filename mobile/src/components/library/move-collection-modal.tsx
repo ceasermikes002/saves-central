@@ -9,8 +9,17 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { OTHER_COLLECTION_ID } from "@saves-central/core";
-import { colors, fonts, radii, spacing, typography } from "@/theme";
+import {
+  centeredFrameStyle,
+  colors,
+  fonts,
+  radii,
+  spacing,
+  typography,
+  useResponsiveLayout,
+} from "@/theme";
 import {
   getCollectionKey,
   type LibraryCollection,
@@ -32,6 +41,8 @@ export function MoveCollectionModal({
   onSelectCollection,
   onClose,
 }: MoveCollectionModalProps) {
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const [movingCollectionId, setMovingCollectionId] = useState<string | null>(
     null,
   );
@@ -84,11 +95,20 @@ export function MoveCollectionModal({
     <Modal
       visible={visible}
       transparent
+      statusBarTranslucent
+      navigationBarTranslucent
       animationType="slide"
       onRequestClose={handleRequestClose}
     >
       <Pressable style={styles.backdrop} onPress={handleRequestClose}>
-        <Pressable style={styles.sheet} onPress={() => {}}>
+        <Pressable
+          style={[
+            styles.sheet,
+            centeredFrameStyle(layout.modalMaxWidth),
+            { paddingBottom: Math.max(insets.bottom, spacing.md) + spacing.md },
+          ]}
+          onPress={() => {}}
+        >
           <View style={styles.handle} />
           <View style={styles.header}>
             <Text style={styles.title}>Move to collection</Text>

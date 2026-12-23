@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgPool, types::Json};
+use std::time::Duration;
 use url::Url;
 use uuid::Uuid;
 
@@ -22,6 +23,8 @@ pub const DEFAULT_ALL_SAVES_PER_PAGE: i64 = 24;
 const MAX_MANUAL_URL_CHARS: usize = 2048;
 const MAX_MANUAL_CAPTION_CHARS: usize = 4000;
 const MAX_MANUAL_TITLE_CHARS: usize = 500;
+const MAX_SHORT_URL_REDIRECT_HOPS: usize = 5;
+const SHORT_URL_RESOLVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Parses an optional platform filter where `None`, `""`, or `"all"` means every platform.
 pub fn parse_optional_platform(raw: Option<&str>) -> Result<Option<&'static str>, RepoError> {
@@ -832,10 +835,16 @@ pub fn detect_and_canonicalize_url(raw_url: &str) -> Result<DetectedPlatformUrl,
         canonical.set_path(&format!("{clean_path}/"));
         let canonical_url = canonical.to_string();
 
-        let shortcode = segments
-            .windows(2)
-            .find(|pair| matches!(pair[0], "p" | "reel" | "reels" | "tv"))
-            .map(|pair| pair[1].to_owned());
+        // `/share/...` URLs carry an opaque redirect token rather than the real shortcode;
+        // leave `external_id` empty so `resolve_short_share_url` expands them first.
+        let shortcode = if segments.first().copied() == Some("share") {
+            None
+        } else {
+            segments
+                .windows(2)
+                .find(|pair| matches!(pair[0], "p" | "reel" | "reels" | "tv"))
+                .map(|pair| pair[1].to_owned())
+        };
         let identity_key = shortcode
             .as_ref()
             .map(|code| format!("instagram:{code}"))
@@ -1049,6 +1058,163 @@ pub fn detect_and_canonicalize_url(raw_url: &str) -> Result<DetectedPlatformUrl,
         "Unsupported platform URL. Supported links include Instagram, X, YouTube, Pinterest, and TikTok."
             .to_owned(),
     ))
+}
+
+fn is_instagram_host(host: &str) -> bool {
+    matches!(
+        host,
+        "instagram.com" | "www.instagram.com" | "m.instagram.com" | "instagr.am" | "www.instagr.am"
+    )
+}
+
+fn is_tiktok_host(host: &str) -> bool {
+    matches!(
+        host,
+        "tiktok.com"
+            | "www.tiktok.com"
+            | "m.tiktok.com"
+            | "vm.tiktok.com"
+            | "vt.tiktok.com"
+            | "tiktokv.com"
+            | "www.tiktokv.com"
+    )
+}
+
+fn is_allowed_redirect_host(platform: &str, host: &str) -> bool {
+    match platform {
+        "instagram" => is_instagram_host(host),
+        "pinterest" => is_pinterest_host(host),
+        "tiktok" => is_tiktok_host(host),
+        _ => false,
+    }
+}
+
+/// Returns the platform name and normalized HTTPS URL when `raw_url` is a known native-app
+/// short redirect link (such as `vm.tiktok.com/...`, `tiktok.com/t/...`, `pin.it/...`,
+/// `instagram.com/share/...`, or `instagr.am/...`) that lacks a canonical post/video ID.
+fn detect_resolvable_short_url(raw_url: &str) -> Option<(&'static str, Url)> {
+    let detected = detect_and_canonicalize_url(raw_url).ok()?;
+    if detected.external_id.is_some() {
+        return None;
+    }
+
+    let mut parsed = Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let first_segment = parsed
+        .path_segments()
+        .and_then(|mut iter| iter.find(|seg| !seg.is_empty()))
+        .map(str::to_owned);
+
+    let is_short = match detected.platform {
+        "tiktok" => {
+            matches!(
+                host.as_str(),
+                "vm.tiktok.com" | "vt.tiktok.com" | "tiktokv.com" | "www.tiktokv.com"
+            ) || (matches!(host.as_str(), "tiktok.com" | "www.tiktok.com" | "m.tiktok.com")
+                && first_segment.as_deref() == Some("t"))
+        }
+        "pinterest" => matches!(host.as_str(), "pin.it" | "www.pin.it"),
+        "instagram" => {
+            matches!(host.as_str(), "instagr.am" | "www.instagr.am")
+                || first_segment.as_deref() == Some("share")
+        }
+        _ => false,
+    };
+
+    if !is_short {
+        return None;
+    }
+
+    let _ = parsed.set_scheme("https");
+    Some((detected.platform, parsed))
+}
+
+/// Best-effort, SSRF-safe redirect expansion for known native mobile share short-links
+/// (`vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/...`, `pin.it`, `instagram.com/share/...`).
+///
+/// Follows redirects manually with `Policy::none()`, validating on every hop that the target
+/// remains `https://` and stays within the same platform's trusted host allowlist. Stops as
+/// soon as a canonical `external_id` is discovered, and falls back to `raw_url` on any error.
+pub async fn resolve_short_share_url(raw_url: &str) -> String {
+    let Some((platform, start_url)) = detect_resolvable_short_url(raw_url) else {
+        return raw_url.to_owned();
+    };
+
+    resolve_short_url_hops(
+        start_url,
+        |url| {
+            url.scheme() == "https"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url
+                    .host_str()
+                    .map(|host| is_allowed_redirect_host(platform, &host.to_ascii_lowercase()))
+                    .unwrap_or(false)
+        },
+        platform,
+    )
+    .await
+    .unwrap_or_else(|| raw_url.to_owned())
+}
+
+async fn resolve_short_url_hops<F>(
+    mut current: Url,
+    is_allowed_url: F,
+    expected_platform: &str,
+) -> Option<String>
+where
+    F: Fn(&Url) -> bool,
+{
+    if !is_allowed_url(&current) {
+        return None;
+    }
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(SHORT_URL_RESOLVE_TIMEOUT)
+        .user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
+        .build()
+        .ok()?;
+
+    for _ in 0..MAX_SHORT_URL_REDIRECT_HOPS {
+        let response = client.get(current.clone()).send().await.ok()?;
+        if !response.status().is_redirection() {
+            break;
+        }
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|val| val.to_str().ok())
+            .map(str::trim)
+            .filter(|val| !val.is_empty())?;
+        let next = current.join(location).ok()?;
+
+        if !is_allowed_url(&next) {
+            tracing::warn!(
+                platform = expected_platform,
+                "Blocked redirect hop outside trusted platform host allowlist"
+            );
+            return None;
+        }
+
+        if let Ok(detected) = detect_and_canonicalize_url(next.as_str())
+            && detected.platform == expected_platform
+            && detected.external_id.is_some()
+        {
+            return Some(next.to_string());
+        }
+
+        current = next;
+    }
+
+    if let Ok(detected) = detect_and_canonicalize_url(current.as_str())
+        && detected.platform == expected_platform
+        && detected.external_id.is_some()
+    {
+        return Some(current.to_string());
+    }
+
+    None
 }
 
 fn clean_optional_text(
@@ -1391,5 +1557,119 @@ mod tests {
         assert!(detect_and_canonicalize_url("https://user:pass@x.com/a/status/1").is_err());
         assert!(detect_and_canonicalize_url("https://example.com/post/1").is_err());
         assert!(detect_and_canonicalize_url("https://evil-pinterest.com/pin/1").is_err());
+    }
+
+    #[test]
+    fn identifies_only_short_redirect_urls_lacking_external_id() {
+        assert_eq!(
+            detect_resolvable_short_url("https://vm.tiktok.com/ZM8abc123/").map(|(p, _)| p),
+            Some("tiktok")
+        );
+        assert_eq!(
+            detect_resolvable_short_url("https://www.tiktok.com/t/ZP8abc123/").map(|(p, _)| p),
+            Some("tiktok")
+        );
+        assert_eq!(
+            detect_resolvable_short_url("https://pin.it/5AbCdEf").map(|(p, _)| p),
+            Some("pinterest")
+        );
+        assert_eq!(
+            detect_resolvable_short_url("https://www.instagram.com/share/reel/BAxyz123/")
+                .map(|(p, _)| p),
+            Some("instagram")
+        );
+        assert_eq!(
+            detect_resolvable_short_url("https://instagr.am/short/123").map(|(p, _)| p),
+            Some("instagram")
+        );
+
+        // Already-canonical URLs with an external ID skip redirect resolution.
+        assert!(
+            detect_resolvable_short_url(
+                "https://www.tiktok.com/@user/video/7106594312292453675"
+            )
+            .is_none()
+        );
+        assert!(detect_resolvable_short_url("https://www.instagram.com/reel/ABC123/").is_none());
+        assert!(detect_resolvable_short_url("https://www.pinterest.com/pin/123456789/").is_none());
+        assert!(detect_resolvable_short_url("https://youtu.be/dQw4w9WgXcQ").is_none());
+    }
+
+    #[tokio::test]
+    async fn resolves_short_redirects_and_blocks_untrusted_hops() {
+        use axum::{
+            Router,
+            http::{StatusCode, header},
+            routing::get,
+        };
+
+        let mock_app = Router::new()
+            .route(
+                "/hop1",
+                get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/hop2")]) }),
+            )
+            .route(
+                "/hop2",
+                get(|| async {
+                    (
+                        StatusCode::MOVED_PERMANENTLY,
+                        [(
+                            header::LOCATION,
+                            "https://www.tiktok.com/@creator/video/7106594312292453675?is_from_webapp=1",
+                        )],
+                    )
+                }),
+            )
+            .route(
+                "/ssrf",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "http://169.254.169.254/latest/meta-data/")],
+                    )
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock redirect server");
+        let addr = listener.local_addr().expect("mock addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let allow_mock_or_tiktok = move |url: &Url| {
+            let is_mock = url.scheme() == "http"
+                && url.host_str() == Some("127.0.0.1")
+                && url.port() == Some(addr.port());
+            let is_tiktok = url.scheme() == "https"
+                && url
+                    .host_str()
+                    .map(|h| is_tiktok_host(&h.to_ascii_lowercase()))
+                    .unwrap_or(false);
+            is_mock || is_tiktok
+        };
+
+        let resolved = resolve_short_url_hops(
+            Url::parse(&format!("http://{addr}/hop1")).unwrap(),
+            allow_mock_or_tiktok,
+            "tiktok",
+        )
+        .await;
+        assert_eq!(
+            resolved.as_deref(),
+            Some("https://www.tiktok.com/@creator/video/7106594312292453675?is_from_webapp=1")
+        );
+
+        // Redirects pointing to untrusted/internal hosts must be blocked.
+        let blocked = resolve_short_url_hops(
+            Url::parse(&format!("http://{addr}/ssrf")).unwrap(),
+            allow_mock_or_tiktok,
+            "tiktok",
+        )
+        .await;
+        assert!(blocked.is_none());
+
+        server.abort();
     }
 }

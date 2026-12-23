@@ -1,15 +1,17 @@
 import React from "react";
 import { StyleSheet, View } from "react-native";
 import { Redirect } from "expo-router";
+import { useShareIntentContext } from "expo-share-intent";
 import { useAuth } from "@/state";
 import { colors } from "@/theme";
 
 export default function IndexRoute() {
   const { user, hydrated } = useAuth();
+  const { hasShareIntent } = useShareIntentContext();
 
-  if (!hydrated) {
+  if (!hydrated || hasShareIntent) {
     // Keep the warm ivory canvas underneath while AnimatedSplashScreen owns
-    // the hydration state so no duplicate spinner flashes during launch.
+    // hydration or RootNavigator hands an incoming OS share off to `/share`.
     return <View style={styles.backdrop} />;
   }
 

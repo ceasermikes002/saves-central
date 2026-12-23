@@ -17,7 +17,16 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PlatformIcon } from "@/components/platforms";
 import { BrandMark } from "@/components/ui";
-import { colors, fonts, hitSlop, motion, platformColors, spacing } from "@/theme";
+import {
+  centeredFrameStyle,
+  colors,
+  fonts,
+  hitSlop,
+  motion,
+  platformColors,
+  spacing,
+  useResponsiveLayout,
+} from "@/theme";
 
 const OUT_EXPO = Easing.bezier(...motion.easing.outExpo);
 
@@ -63,6 +72,7 @@ export function AuthScreenShell({
 }: AuthScreenShellProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
 
   const sheetOpacity = useRef(new Animated.Value(0)).current;
   const sheetY = useRef(new Animated.Value(12)).current;
@@ -146,7 +156,11 @@ export function AuthScreenShell({
           <View
             style={[
               styles.heroStage,
-              { paddingTop: Math.max(insets.top, 16) + 12 },
+              {
+                paddingTop: Math.max(insets.top, 16) + 12,
+                paddingLeft: Math.max(layout.horizontalPadding, insets.left),
+                paddingRight: Math.max(layout.horizontalPadding, insets.right),
+              },
             ]}
           >
             {/* Subtle top-right archival corner tick */}
@@ -158,65 +172,61 @@ export function AuthScreenShell({
               ]}
             />
 
-            <View style={styles.topBar}>
-              {showBackButton ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Back"
-                  hitSlop={hitSlop}
-                  onPress={handleBack}
-                  style={({ pressed }) => [
-                    styles.backButton,
-                    pressed && styles.backButtonPressed,
-                  ]}
-                >
-                  <Ionicons name="arrow-back" size={20} color={colors.ink} />
-                </Pressable>
-              ) : (
-                <View style={styles.brandRow}>
-                  <BrandMark size={34} />
-                  <Text style={styles.brandName}>Saves Central</Text>
-                </View>
-              )}
+            <View style={centeredFrameStyle(layout.authMaxWidth)}>
+              <View style={styles.topBar}>
+                {showBackButton ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Back"
+                    hitSlop={hitSlop}
+                    onPress={handleBack}
+                    style={({ pressed }) => [
+                      styles.backButton,
+                      pressed && styles.backButtonPressed,
+                    ]}
+                  >
+                    <Ionicons name="arrow-back" size={20} color={colors.ink} />
+                  </Pressable>
+                ) : (
+                  <View style={styles.brandRow}>
+                    <BrandMark size={34} />
+                    <Text style={styles.brandName}>Saves Central</Text>
+                  </View>
+                )}
 
-              {showBackButton ? (
-                <View style={styles.brandCompact}>
-                  <BrandMark size={28} />
-                </View>
-              ) : (
-                <View style={styles.platformCluster} accessible={false}>
-                  {CLUSTER_PLATFORMS.map((platform, index) => (
-                    <View
-                      key={platform}
-                      style={[
-                        styles.clusterChip,
-                        index > 0 && styles.clusterChipOverlap,
-                      ]}
-                    >
-                      <PlatformIcon
-                        platform={platform}
-                        size={12}
-                        color={platformColors[platform].fg}
-                      />
-                    </View>
-                  ))}
-                </View>
-              )}
-            </View>
+                {showBackButton ? (
+                  <View style={styles.brandCompact}>
+                    <BrandMark size={28} />
+                  </View>
+                ) : (
+                  <View style={styles.platformCluster} accessible={false}>
+                    {CLUSTER_PLATFORMS.map((platform, index) => (
+                      <View
+                        key={platform}
+                        style={[
+                          styles.clusterChip,
+                          index > 0 && styles.clusterChipOverlap,
+                        ]}
+                      >
+                        <PlatformIcon
+                          platform={platform}
+                          size={12}
+                          color={platformColors[platform].fg}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
 
-            <View style={styles.heroCopy}>
-              <Text
-                maxFontSizeMultiplier={1.25}
-                style={styles.heroTitle}
-              >
-                {title}
-              </Text>
-              <Text
-                maxFontSizeMultiplier={1.25}
-                style={styles.heroSubtitle}
-              >
-                {subtitle}
-              </Text>
+              <View style={styles.heroCopy}>
+                <Text maxFontSizeMultiplier={1.25} style={styles.heroTitle}>
+                  {title}
+                </Text>
+                <Text maxFontSizeMultiplier={1.25} style={styles.heroSubtitle}>
+                  {subtitle}
+                </Text>
+              </View>
             </View>
           </View>
 
@@ -224,67 +234,73 @@ export function AuthScreenShell({
           <View
             style={[
               styles.sheet,
-              { paddingBottom: Math.max(insets.bottom, 20) + 16 },
+              {
+                paddingLeft: Math.max(layout.horizontalPadding, insets.left),
+                paddingRight: Math.max(layout.horizontalPadding, insets.right),
+                paddingBottom: Math.max(insets.bottom, 20) + 16,
+              },
             ]}
           >
-            {activeMode ? (
-              <View
-                style={styles.segmentedTrack}
-                accessibilityRole="tablist"
+            <View style={centeredFrameStyle(layout.authMaxWidth)}>
+              {activeMode ? (
+                <View
+                  style={styles.segmentedTrack}
+                  accessibilityRole="tablist"
+                >
+                  <Pressable
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: activeMode === "login" }}
+                    onPress={() => handleModeSwitch("login")}
+                    style={[
+                      styles.segmentedTab,
+                      activeMode === "login" && styles.segmentedTabActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentedLabel,
+                        activeMode === "login" && styles.segmentedLabelActive,
+                      ]}
+                    >
+                      Sign in
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: activeMode === "signup" }}
+                    onPress={() => handleModeSwitch("signup")}
+                    style={[
+                      styles.segmentedTab,
+                      activeMode === "signup" && styles.segmentedTabActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentedLabel,
+                        activeMode === "signup" && styles.segmentedLabelActive,
+                      ]}
+                    >
+                      Create account
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              <Animated.View
+                style={[
+                  styles.formBody,
+                  {
+                    opacity: sheetOpacity,
+                    transform: [{ translateY: sheetY }],
+                  },
+                ]}
               >
-                <Pressable
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: activeMode === "login" }}
-                  onPress={() => handleModeSwitch("login")}
-                  style={[
-                    styles.segmentedTab,
-                    activeMode === "login" && styles.segmentedTabActive,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.segmentedLabel,
-                      activeMode === "login" && styles.segmentedLabelActive,
-                    ]}
-                  >
-                    Sign in
-                  </Text>
-                </Pressable>
+                {children}
+              </Animated.View>
 
-                <Pressable
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: activeMode === "signup" }}
-                  onPress={() => handleModeSwitch("signup")}
-                  style={[
-                    styles.segmentedTab,
-                    activeMode === "signup" && styles.segmentedTabActive,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.segmentedLabel,
-                      activeMode === "signup" && styles.segmentedLabelActive,
-                    ]}
-                  >
-                    Create account
-                  </Text>
-                </Pressable>
-              </View>
-            ) : null}
-
-            <Animated.View
-              style={[
-                styles.formBody,
-                {
-                  opacity: sheetOpacity,
-                  transform: [{ translateY: sheetY }],
-                },
-              ]}
-            >
-              {children}
-            </Animated.View>
-
-            {footer ? <View style={styles.footer}>{footer}</View> : null}
+              {footer ? <View style={styles.footer}>{footer}</View> : null}
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

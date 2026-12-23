@@ -847,8 +847,9 @@ pub(crate) async fn import_tiktok(
         }
     };
 
-    // Best-effort keyless TikTok oEmbed lookup for newly imported favorites so captions,
-    // creator handles, and thumbnails are immediately searchable and renderable.
+    // Best-effort TikTok watch-page metadata extraction: enrich the newest unenriched items
+    // inline so the top of the library is immediately searchable, then backfill all remaining
+    // unenriched favorites politely in the background after persisting.
     let identity_keys: Vec<String> = import
         .items
         .iter()
@@ -861,7 +862,7 @@ pub(crate) async fn import_tiktok(
     )
     .await
     .unwrap_or_default();
-    let enriched =
+    let (enriched, remaining_enrichment_targets) =
         platforms::tiktok::oembed::enrich_missing_metadata(&mut import.items, &already_enriched)
             .await;
     tracing::info!(
@@ -869,7 +870,8 @@ pub(crate) async fn import_tiktok(
         %batch_id,
         enriched,
         already_enriched = already_enriched.len(),
-        "Completed TikTok oEmbed metadata enrichment"
+        queued_background = remaining_enrichment_targets.len(),
+        "Completed inline TikTok metadata enrichment"
     );
 
     if let Err(error) =
@@ -892,6 +894,12 @@ pub(crate) async fn import_tiktok(
             message,
         ));
     }
+
+    platforms::tiktok::oembed::spawn_background_enrichment(
+        state.pool.clone(),
+        user_id,
+        remaining_enrichment_targets,
+    );
 
     Ok(Json(fetch_batch(&state.pool, user_id, batch_id).await?))
 }

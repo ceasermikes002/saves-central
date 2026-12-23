@@ -6,13 +6,8 @@ Saves Central mobile supports Universal Links (iOS), Android App Links, custom-s
 
 ## 1. iOS Universal Links (Associated Domains)
 
-1. **Confirm bundle ID & entitlement** in `mobile/app.json`:
-   ```json
-   "ios": {
-     "bundleIdentifier": "com.savescentral.app",
-     "associatedDomains": ["applinks:saves-central.xyz"]
-   }
-   ```
+1. **Confirm bundle ID & entitlement** in `mobile/app.json` and `mobile/app.config.ts`:
+   `app.config.ts` automatically attaches `"associatedDomains": ["applinks:saves-central.xyz"]` during EAS builds (`EAS_BUILD=true`) or when `EXPO_ENABLE_ASSOCIATED_DOMAINS=1` is set locally, keeping local iOS Simulator builds free of code-signing certificate requirements.
 2. **Replace `TEAM_ID`** in `frontend/public/.well-known/apple-app-site-association` with your 10-character Apple Developer Team ID (for example `AB12CD34EF.com.savescentral.app`).
 3. **Deploy `frontend/`** so `https://saves-central.xyz/.well-known/apple-app-site-association` returns HTTP `200` with `Content-Type: application/json` and zero redirects.
 4. **Verify Apple's CDN cache**:
@@ -60,47 +55,44 @@ Saves Central mobile supports Universal Links (iOS), Android App Links, custom-s
 
 ---
 
-## 4. Native OS Share Sheet (`expo-share-intent` via EAS Prebuild)
+## 4. Native OS Share Sheet (`expo-share-intent` + EAS Dev Build)
 
-Expo Go cannot register an iOS Share Extension target or Android `ACTION_SEND` manifest filter. Activate native Share Sheet integration once you switch to an **EAS Development Build** (`expo-dev-client`):
+Native "Share with Saves Central" is pre-configured for both **iOS** and **Android** via `expo-share-intent` and `expo-dev-client`:
 
-1. **Install `expo-share-intent`**:
+- **`mobile/app.json`**: configures the `expo-share-intent` plugin with iOS URL/webpage/text activation rules, Share Extension name (`Saves Central Share`), bundle ID (`com.savescentral.app.ShareExtension`), App Group (`group.com.savescentral.app`), and Android `text/*` `ACTION_SEND` intent filters.
+- **`mobile/app/+native-intent.tsx`**: intercepts iOS Share Extension `savescentral://dataUrl=...` wakes and routes them cleanly to `/share?pendingShare=1`.
+- **`mobile/app/_layout.tsx` & `mobile/app/index.tsx`**: wraps the app in `ShareIntentProvider` and forwards incoming OS shares straight into `/share` with `autoSave=1`.
+- **`mobile/src/features/share/share-intake-screen.tsx`**: immediately saves incoming OS shares into `Other` (`POST /api/v1/items`) and presents an instant confirmation screen with optional one-tap collection filing (including inline `+ New` collection creation) and an optional note editor.
+- **`mobile/eas.json`**: defines `development`, `development-simulator`, `preview`, and `production` EAS build profiles.
+
+> Expo Go cannot register an iOS Share Extension target or Android `ACTION_SEND` intent filter (the JS module disables cleanly in Expo Go). Use a native development build to test the OS share sheet:
+
+### Local native dev build
+
+```bash
+cd mobile
+npx expo prebuild --clean
+npx expo run:ios      # iOS Simulator / device
+npx expo run:android  # Android Emulator / device
+```
+
+### EAS cloud dev build (real devices)
+
+1. Provision the iOS App Group `group.com.savescentral.app` in Apple Developer Portal and attach it to `com.savescentral.app` and `com.savescentral.app.ShareExtension` (EAS CLI can manage this automatically during `eas build`).
+2. Run:
    ```bash
    cd mobile
-   npx expo install expo-share-intent expo-dev-client
+   eas build --profile development --platform all
    ```
-2. **Add the config plugin to `mobile/app.json`**:
-   ```json
-   "plugins": [
-     [
-       "expo-share-intent",
-       {
-         "iosActivationRules": {
-           "NSExtensionActivationSupportsWebURLWithMaxCount": 1,
-           "NSExtensionActivationSupportsText": true
-         },
-         "androidIntentFilters": ["text/*"]
-       }
-     ]
-   ]
-   ```
-3. **Provision an iOS App Group**: create `group.com.savescentral.app` in Apple Developer Portal and attach it to both the main app identifier (`com.savescentral.app`) and the Share Extension identifier (`com.savescentral.app.ShareExtension`). EAS Build configures this automatically during `eas build`.
-4. **Forward incoming OS shares to `/share`**: in `mobile/app/_layout.tsx`, mount `useShareIntent()` from `expo-share-intent` and navigate whenever a share arrives:
-   ```tsx
-   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntent();
 
-   useEffect(() => {
-     if (!hasShareIntent) return;
-     const sharedUrl = shareIntent.webUrl ?? shareIntent.text ?? "";
-     if (sharedUrl) {
-       router.push({ pathname: "/share", params: { url: sharedUrl } });
-     }
-     resetShareIntent();
-   }, [hasShareIntent, shareIntent, resetShareIntent]);
-   ```
-5. **Prebuild & run native dev client**:
-   ```bash
-   cd mobile
-   npx expo prebuild --clean
-   npx expo run:ios   # or npx expo run:android
-   ```
+### Quick deep-link smoke test
+
+```bash
+# iOS Simulator (simulates instant-save share handoff)
+xcrun simctl openurl booted "savescentral://share?url=https%3A%2F%2Fx.com%2Frustlang%2Fstatus%2F1890123456789012345&autoSave=1"
+
+# Android Emulator
+adb shell am start -W -a android.intent.action.SEND -t text/plain \
+  --es android.intent.extra.TEXT "https://www.tiktok.com/@tiktok/video/7106594312292453675" \
+  com.savescentral.app
+```

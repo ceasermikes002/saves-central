@@ -1,12 +1,21 @@
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
 import { Ionicons } from "@expo/vector-icons";
 import { WebView } from "react-native-webview";
 import { extractTikTokVideoId } from "@saves-central/core";
-import { colors, fonts, hitSlop, radii, spacing, typography } from "@/theme";
+import {
+  colors,
+  fonts,
+  hitSlop,
+  platformColors,
+  radii,
+  spacing,
+  typography,
+} from "@/theme";
 import type { SavedPost } from "@/types";
-import { PlatformBadge } from "./platform-badge";
+import { PlatformIcon } from "./platform-badge";
 
 export interface SavedPostCardProps {
   post: SavedPost;
@@ -19,6 +28,21 @@ export interface SavedPostCardProps {
   embedActive?: boolean;
   onPress: () => void;
   onMovePress?: () => void;
+}
+
+function fallbackAuthorLabel(platform: SavedPost["platform"]): string {
+  switch (platform) {
+    case "youtube":
+      return "YouTube video";
+    case "tiktok":
+      return "TikTok video";
+    case "instagram":
+      return "Instagram post";
+    case "pinterest":
+      return "Pinterest pin";
+    case "x":
+      return "X post";
+  }
 }
 
 function getInstagramEmbedUrl(url: string): string | null {
@@ -51,12 +75,11 @@ function formatCompact(value: number | null | undefined): string | null {
 }
 
 /**
- * Native saved-post card used in All Saves and Collection feeds.
+ * Editorial saved-post feed card used in All Saves and Collection stream views.
  *
- * - Pinterest & X render native images and structured text directly.
- * - YouTube renders a cached thumbnail with a play affordance.
- * - Instagram & TikTok open their embedded post viewer directly inside the card
- *   while visible on screen (guarded by `embedActive` to keep list memory bounded).
+ * - Pinterest & X render native images and structured copy directly.
+ * - YouTube renders a cached widescreen thumbnail with an electric-lime play badge.
+ * - Instagram & TikTok mount live embeds only while visible (`embedActive`).
  */
 export const SavedPostCard = React.memo(function SavedPostCard({
   post,
@@ -77,9 +100,10 @@ export const SavedPostCard = React.memo(function SavedPostCard({
   const author =
     post.platform === "pinterest"
       ? post.boardName || post.ownerName || "Pinterest pin"
-      : post.ownerName || post.ownerUsername || `${post.platform} post`;
+      : post.ownerName || post.ownerUsername || fallbackAuthorLabel(post.platform);
   const savedLabel = formatSavedDate(post.savedAt);
   const firstMedia = post.media[0] ?? null;
+  const palette = platformColors[post.platform];
 
   const embedUrl =
     post.platform === "instagram"
@@ -99,7 +123,16 @@ export const SavedPostCard = React.memo(function SavedPostCard({
       onPress={onPress}
       style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
     >
+      {/* Compact editorial source & author header */}
       <View style={styles.headerRow}>
+        <View
+          style={[
+            styles.platformIconTile,
+            { backgroundColor: palette.bg, borderColor: palette.border },
+          ]}
+        >
+          <PlatformIcon platform={post.platform} size={14} color={palette.fg} />
+        </View>
         <View style={styles.authorBlock}>
           <Text style={styles.author} numberOfLines={1}>
             {author}
@@ -110,7 +143,7 @@ export const SavedPostCard = React.memo(function SavedPostCard({
             </Text>
           ) : null}
         </View>
-        <PlatformBadge platform={post.platform} />
+        {savedLabel ? <Text style={styles.dateText}>{savedLabel}</Text> : null}
       </View>
 
       {(post.platform === "pinterest" || post.platform === "x") && firstMedia ? (
@@ -123,25 +156,39 @@ export const SavedPostCard = React.memo(function SavedPostCard({
           />
           {post.media.length > 1 ? (
             <View style={styles.overlayPill}>
-              <Ionicons name="albums-outline" size={12} color={colors.background} />
-              <Text style={styles.overlayPillText}>
-                1/{post.media.length}
-              </Text>
+              <Ionicons
+                name="albums-outline"
+                size={12}
+                color={colors.background}
+              />
+              <Text style={styles.overlayPillText}>1/{post.media.length}</Text>
             </View>
           ) : null}
           {post.platform === "pinterest" && post.isPrivate ? (
             <View style={[styles.overlayPill, styles.overlayPillLeft]}>
-              <Ionicons name="lock-closed" size={11} color={colors.background} />
+              <Ionicons
+                name="lock-closed"
+                size={11}
+                color={colors.background}
+              />
               <Text style={styles.overlayPillText}>Secret</Text>
             </View>
           ) : post.platform === "pinterest" && !post.alive ? (
             <View style={[styles.overlayPill, styles.overlayPillLeft]}>
-              <Ionicons name="alert-circle-outline" size={12} color={colors.background} />
+              <Ionicons
+                name="alert-circle-outline"
+                size={12}
+                color={colors.background}
+              />
               <Text style={styles.overlayPillText}>Unavailable</Text>
             </View>
           ) : post.platform === "x" && firstMedia.type !== "photo" ? (
             <View style={[styles.overlayPill, styles.overlayPillLeft]}>
-              <Ionicons name="videocam-outline" size={12} color={colors.background} />
+              <Ionicons
+                name="videocam-outline"
+                size={12}
+                color={colors.background}
+              />
               <Text style={styles.overlayPillText}>
                 {firstMedia.type === "animated_gif" ? "GIF" : "Video"}
               </Text>
@@ -203,9 +250,7 @@ export const SavedPostCard = React.memo(function SavedPostCard({
                   ) : null}
                   <ActivityIndicator
                     color={
-                      post.platform === "tiktok"
-                        ? colors.accent
-                        : colors.ink
+                      post.platform === "tiktok" ? colors.accent : colors.ink
                     }
                   />
                 </View>
@@ -222,15 +267,13 @@ export const SavedPostCard = React.memo(function SavedPostCard({
                   contentFit="cover"
                 />
               ) : (
-                <Ionicons
-                  name={
-                    post.platform === "tiktok"
-                      ? "logo-tiktok"
-                      : "logo-instagram"
-                  }
+                <PlatformIcon
+                  platform={post.platform}
                   size={24}
                   color={
-                    post.platform === "tiktok" ? colors.background : colors.muted
+                    post.platform === "tiktok"
+                      ? colors.background
+                      : colors.muted
                   }
                 />
               )}
@@ -265,10 +308,16 @@ export const SavedPostCard = React.memo(function SavedPostCard({
 
       {post.platform === "x" && post.metrics ? (
         <View style={styles.metricsRow}>
-          <MetricItem icon="chatbubble-outline" value={post.metrics.replyCount} />
+          <MetricItem
+            icon="chatbubble-outline"
+            value={post.metrics.replyCount}
+          />
           <MetricItem icon="repeat-outline" value={post.metrics.retweetCount} />
           <MetricItem icon="heart-outline" value={post.metrics.likeCount} />
-          <MetricItem icon="bookmark-outline" value={post.metrics.bookmarkCount} />
+          <MetricItem
+            icon="bookmark-outline"
+            value={post.metrics.bookmarkCount}
+          />
         </View>
       ) : null}
 
@@ -282,37 +331,48 @@ export const SavedPostCard = React.memo(function SavedPostCard({
         </View>
       ) : null}
 
-      <View style={styles.footerRow}>
-        <View style={styles.metaLeft}>
-          {collectionName ? (
-            <View style={styles.collectionPill}>
-              <Ionicons name="folder-outline" size={12} color={colors.muted} />
-              <Text style={styles.collectionText} numberOfLines={1}>
-                {collectionName}
-              </Text>
-            </View>
-          ) : null}
-          {savedLabel ? (
-            <Text style={styles.dateText}>Saved {savedLabel}</Text>
+      {collectionName || onMovePress ? (
+        <View style={styles.footerRow}>
+          <View style={styles.metaLeft}>
+            {collectionName ? (
+              <View style={styles.collectionPill}>
+                <Ionicons
+                  name="folder-outline"
+                  size={12}
+                  color={colors.muted}
+                />
+                <Text style={styles.collectionText} numberOfLines={1}>
+                  {collectionName}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+
+          {onMovePress ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Move post to collection"
+              hitSlop={hitSlop}
+              onPress={(event) => {
+                event.stopPropagation();
+                Haptics.selectionAsync().catch(() => {});
+                onMovePress();
+              }}
+              style={({ pressed }) => [
+                styles.moveButton,
+                pressed && styles.moveButtonPressed,
+              ]}
+            >
+              <Ionicons
+                name="folder-open-outline"
+                size={13}
+                color={colors.ink}
+              />
+              <Text style={styles.moveButtonText}>Move</Text>
+            </Pressable>
           ) : null}
         </View>
-
-        {onMovePress ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Move post to collection"
-            hitSlop={hitSlop}
-            onPress={(event) => {
-              event.stopPropagation();
-              onMovePress();
-            }}
-            style={styles.moveButton}
-          >
-            <Ionicons name="swap-horizontal-outline" size={15} color={colors.ink} />
-            <Text style={styles.moveButtonText}>Move</Text>
-          </Pressable>
-        ) : null}
-      </View>
+      ) : null}
     </Pressable>
   );
 });
@@ -337,7 +397,8 @@ function MetricItem({
 const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.surfaceElevated,
-    borderRadius: radii.lg,
+    borderRadius: 18,
+    borderCurve: "continuous",
     borderWidth: 1,
     borderColor: colors.line,
     padding: spacing.md,
@@ -350,8 +411,16 @@ const styles = StyleSheet.create({
   headerRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: spacing.xs,
+    gap: 10,
+  },
+  platformIconTile: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    borderCurve: "continuous",
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   authorBlock: {
     flex: 1,
@@ -367,17 +436,25 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.muted,
   },
+  dateText: {
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    color: colors.mutedSoft,
+    fontVariant: ["tabular-nums"],
+  },
   mediaBox: {
     width: "100%",
     aspectRatio: 4 / 3,
-    borderRadius: radii.md,
+    borderRadius: 14,
+    borderCurve: "continuous",
     overflow: "hidden",
     backgroundColor: colors.surfaceSubtle,
   },
   videoBox: {
     width: "100%",
     aspectRatio: 16 / 9,
-    borderRadius: radii.md,
+    borderRadius: 14,
+    borderCurve: "continuous",
     overflow: "hidden",
     backgroundColor: colors.ink,
     alignItems: "center",
@@ -386,7 +463,8 @@ const styles = StyleSheet.create({
   embedBox: {
     width: "100%",
     height: 460,
-    borderRadius: radii.md,
+    borderRadius: 14,
+    borderCurve: "continuous",
     overflow: "hidden",
     borderWidth: 1,
     borderColor: colors.line,
@@ -462,7 +540,8 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    borderRadius: radii.sm,
+    borderRadius: 10,
+    borderCurve: "continuous",
     backgroundColor: colors.surfaceSubtle,
   },
   igPreviewText: {
@@ -494,7 +573,8 @@ const styles = StyleSheet.create({
   tagPill: {
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: radii.sm,
+    borderRadius: 8,
+    borderCurve: "continuous",
     backgroundColor: colors.surfaceSubtle,
   },
   tagText: {
@@ -507,7 +587,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: spacing.xs,
-    paddingTop: spacing.xs,
+    paddingTop: spacing.xs + 2,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.line,
   },
@@ -516,34 +596,34 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.xs,
-    flexWrap: "wrap",
   },
   collectionPill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    maxWidth: 160,
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderCurve: "continuous",
+    backgroundColor: colors.surfaceSubtle,
+    maxWidth: 180,
   },
   collectionText: {
     fontFamily: fonts.medium,
     fontSize: 12,
-    color: colors.muted,
-  },
-  dateText: {
-    fontFamily: fonts.regular,
-    fontSize: 12,
-    color: colors.mutedSoft,
+    color: colors.inkSecondary,
   },
   moveButton: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: colors.lineStrong,
-    backgroundColor: colors.background,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  moveButtonPressed: {
+    backgroundColor: colors.accentTint,
   },
   moveButtonText: {
     fontFamily: fonts.semibold,

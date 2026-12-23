@@ -2,10 +2,18 @@ import React from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PlatformBadge } from "@/components/platforms";
 import { Button, EmptyState } from "@/components/ui";
 import { useAuth, useLibrary } from "@/state";
-import { colors, radii, spacing, typography } from "@/theme";
+import {
+  centeredFrameStyle,
+  colors,
+  radii,
+  spacing,
+  typography,
+  useResponsiveLayout,
+} from "@/theme";
 import { getCollectionKey, PLATFORMS, type LibraryPlatform } from "@/types";
 
 export function PlatformSettingsScreen({
@@ -14,6 +22,8 @@ export function PlatformSettingsScreen({
   platform: LibraryPlatform;
 }) {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const { accountOverview } = useAuth();
   const { collections, posts, importSummaries } = useLibrary();
   const meta = PLATFORMS.find((entry) => entry.id === platform);
@@ -53,7 +63,15 @@ export function PlatformSettingsScreen({
   return (
     <ScrollView
       style={styles.container}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[
+        styles.content,
+        centeredFrameStyle(layout.readingMaxWidth),
+        {
+          paddingLeft: Math.max(layout.horizontalPadding, insets.left),
+          paddingRight: Math.max(layout.horizontalPadding, insets.right),
+          paddingBottom: Math.max(insets.bottom, spacing.md) + spacing.lg,
+        },
+      ]}
     >
       <View style={styles.summaryCard}>
         <PlatformBadge platform={platform} />

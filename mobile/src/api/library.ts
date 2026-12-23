@@ -13,7 +13,7 @@ import type {
   XSyncResult,
 } from "@saves-central/core";
 import { OTHER_COLLECTION_ID } from "@saves-central/core";
-import { savesCentralApi } from "./client";
+import { apiRequest, savesCentralApi } from "./client";
 
 export const MOBILE_X_REDIRECT_URI = "savescentral://x-callback";
 
@@ -92,6 +92,18 @@ export async function moveItemToCollection(
     itemId,
     fromCollectionId,
     targetCollectionId,
+  );
+}
+
+/** Removes a manually assigned item from a collection, returning it to `Other`. */
+export async function removeItemFromCollection(
+  platform: LibraryPlatform,
+  collectionId: string,
+  itemId: string,
+): Promise<void> {
+  await apiRequest(
+    `/api/v1/collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(itemId)}?platform=${encodeURIComponent(platform)}`,
+    { method: "DELETE" },
   );
 }
 
