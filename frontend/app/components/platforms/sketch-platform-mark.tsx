@@ -1,7 +1,10 @@
 import type { PlatformId } from "../../platforms/platform-registry";
 
 interface SketchPlatformMarkProps {
-  platform: Extract<PlatformId, "x" | "instagram" | "youtube" | "pinterest">;
+  platform: Extract<
+    PlatformId,
+    "x" | "instagram" | "youtube" | "pinterest" | "tiktok"
+  >;
 }
 
 const PLATFORM_NAMES: Record<SketchPlatformMarkProps["platform"], string> = {
@@ -9,6 +12,7 @@ const PLATFORM_NAMES: Record<SketchPlatformMarkProps["platform"], string> = {
   instagram: "Instagram",
   youtube: "YouTube",
   pinterest: "Pinterest",
+  tiktok: "TikTok",
 };
 
 /**
@@ -175,6 +179,39 @@ export function SketchPlatformMark({ platform }: SketchPlatformMarkProps) {
             d="M11.3 19.6c.6-2.4 1.3-5.1 1.9-7.5"
             className="sketch-mark-ink-fine"
             strokeWidth="0.9"
+          />
+        </svg>
+      )}
+
+      {platform === "tiktok" && (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 26 26"
+          fill="none"
+          className="sketch-platform-svg is-tiktok"
+        >
+          {/* Felt-tip lime highlighter wash echoing TikTok's iconic offset note silhouette */}
+          <path
+            d="M15.1 4.1v12.3a4.5 4.5 0 1 1-4.2-4.4M15.4 5.2c1 2.2 2.7 3.7 5.2 4.3"
+            className="sketch-mark-wash"
+            strokeWidth="4.6"
+          />
+          {/* Hand-inked closed TikTok musical note outline */}
+          <path
+            d="M17.2 3.2c.4 2.4 1.7 4.1 4.1 4.9v3.7a10.2 10.2 0 0 1-4.1-1.4v6.1a6.2 6.2 0 1 1-6.2-6.2c.45 0 .9.05 1.35.15v3.8a2.6 2.6 0 1 0 1.25 2.25V3.3c1.2-.1 2.4-.1 3.6-.1Z"
+            className="sketch-mark-ink"
+            strokeWidth="1.6"
+          />
+          {/* Light sketchbook echo pass along the stem, top flag, and lower bowl */}
+          <path
+            d="M17.7 4.1c.5 2 1.7 3.4 3.4 4.1"
+            className="sketch-mark-ink-fine"
+            strokeWidth="0.85"
+          />
+          <path
+            d="M13.2 4.1v12.1a3.2 3.2 0 0 1-3.1 3.4c-1.4 0-2.5-.9-2.8-2.2"
+            className="sketch-mark-ink-fine"
+            strokeWidth="0.85"
           />
         </svg>
       )}

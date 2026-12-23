@@ -28,9 +28,9 @@ export const SITE_URL = resolveSiteUrl();
 
 export const SITE_NAME = "Saves Central";
 export const SITE_TITLE_DEFAULT =
-  "Saves Central — Save, Sync & Search Instagram, X, YouTube & Pinterest";
+  "Saves Central — Save & Search Instagram, X, YouTube, Pinterest & TikTok";
 export const SITE_DESCRIPTION =
-  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, YouTube playlists, and Pinterest pins. Import official exports, sync X via OAuth 2.0, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
+  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, YouTube playlists, Pinterest pins, and TikTok favorites. Import official exports, sync X via OAuth 2.0, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
 
 export const SITE_KEYWORDS = [
   "Saves Central",
@@ -44,6 +44,9 @@ export const SITE_KEYWORDS = [
   "YouTube Google Takeout playlists CSV",
   "export Pinterest pins HTML",
   "Pinterest data request pins viewer",
+  "TikTok Favorite Videos JSON export",
+  "import TikTok favorites",
+  "organize TikTok favorite videos",
   "social media bookmark manager",
   "organize Instagram collections",
   "private social saves library",
@@ -112,9 +115,14 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
       "Request your full data archive from Pinterest Settings → Privacy and data (Pinterest exports your entire account without category checkboxes), unzip the downloaded pinterest folder, open pins/, and upload the HTML file(s) such as 0001.html. Saves Central maps every board into a collection, renders pin images directly, strips export IP addresses, and preserves every pin with subtle badges for secret or unavailable pins.",
   },
   {
+    question: "How does Saves Central import TikTok favorites?",
+    answer:
+      "In TikTok, go to Settings and privacy → Account → Download your data, request the archive in JSON format, then upload user_data_tiktok.json. Saves Central imports Favorite Videos and your Favorite Collection names. TikTok does not include video-to-collection assignments in its export, so imported favorites start in Other and you can move them into those collections.",
+  },
+  {
     question: "What is the Other collection in Saves Central?",
     answer:
-      "Other holds saved Instagram posts, X bookmarks, YouTube videos, and Pinterest pins that do not belong to any collection, playlist, or board yet. You can browse Other directly in your library or bulk-sort items from Other into custom collections under Settings without altering your exported collections.",
+      "Other holds saved Instagram posts, X bookmarks, YouTube videos, Pinterest pins, and TikTok favorites that are not assigned to a collection, playlist, or board. You can browse Other directly in your library or organize items from Other into collections under Settings.",
   },
   {
     question: "Does Saves Central work with free X accounts or only X Premium?",
@@ -123,9 +131,9 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
   },
   {
     question:
-      "Can I search across Instagram, X, YouTube, and Pinterest at once?",
+      "Can I search across Instagram, X, YouTube, Pinterest, and TikTok at once?",
     answer:
-      "Yes. All Saves lets you search across your Instagram saves, X bookmarks, YouTube playlists, and Pinterest pins together—matching captions, titles, creator names, handles, hashtags, and collection or board names. Switch between instant case- and accent-insensitive keyword search (so 'cafe' matches 'Café') and context-aware AI search when you want to ask natural-language questions across your library.",
+      "Yes. All Saves lets you search across your Instagram saves, X bookmarks, YouTube playlists, Pinterest pins, and TikTok favorites together—matching captions, titles, creator names, handles, hashtags, and collection or board names. Switch between instant case- and accent-insensitive keyword search (so 'cafe' matches 'Café') and context-aware AI search when you want to ask natural-language questions across your library.",
   },
   {
     question: "Is my saved library private and can I delete my account?",

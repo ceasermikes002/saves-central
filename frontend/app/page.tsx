@@ -31,17 +31,17 @@ const WORKFLOW_STEPS = [
   {
     number: "1",
     title: "Connect or export your saves",
-    body: "Connect X directly with OAuth, drop in your Instagram JSON export, upload YouTube Google Takeout playlist CSVs, or import your Pinterest pins HTML archive.",
+    body: "Connect X directly with OAuth, or import your Instagram JSON, YouTube Google Takeout, Pinterest HTML, or TikTok JSON export.",
   },
   {
     number: "2",
     title: "Keep your archive fresh",
-    body: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram, YouTube, and Pinterest exports re-import cleanly without duplicates.",
+    body: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram, YouTube, Pinterest, and TikTok exports can be re-imported without duplicates.",
   },
   {
     number: "3",
     title: "Browse and sort in one place",
-    body: "Step through posts, Reels, bookmarks, YouTube videos, and Pinterest boards without algorithms or clutter, and search across everything with keyword or AI search.",
+    body: "Step through posts, Reels, bookmarks, videos, and pins without algorithms or clutter, and search across everything with keyword or AI search.",
   },
 ] as const;
 
@@ -83,7 +83,7 @@ const PLATFORM_STATUS: readonly {
   {
     id: "tiktok",
     name: "TikTok",
-    detail: "JSON favorites export with pre-imported collections and embedded video viewer",
+    detail: "Favorite Videos JSON export with collection names ready to organize",
     status: "Available",
     available: true,
   },
@@ -252,7 +252,8 @@ export default function LandingPage() {
                 bookmarks automatically, drop in{" "}
                 <SketchPlatformMark platform="instagram" /> exports,{" "}
                 <SketchPlatformMark platform="youtube" /> playlists, and{" "}
-                <SketchPlatformMark platform="pinterest" /> pins whenever you
+                <SketchPlatformMark platform="pinterest" /> pins, plus{" "}
+                <SketchPlatformMark platform="tiktok" /> favorites whenever you
                 catch up, and browse every collection out of the feed.
               </p>
 
@@ -287,7 +288,8 @@ export default function LandingPage() {
                 <SketchPlatformMark platform="x" /> for scheduled bookmark sync,
                 upload <SketchPlatformMark platform="instagram" /> JSON exports,{" "}
                 <SketchPlatformMark platform="youtube" /> Takeout playlists, or{" "}
-                <SketchPlatformMark platform="pinterest" /> pins anytime, and
+                <SketchPlatformMark platform="pinterest" /> pins, or{" "}
+                <SketchPlatformMark platform="tiktok" /> favorites anytime, and
                 search all your saves in one place.
               </p>
             </div>
@@ -322,9 +324,9 @@ export default function LandingPage() {
                   <p>
                     Connect X once for automatic 14-day bookmark refreshes and
                     on-demand manual syncs, or upload Instagram JSON exports,
-                    YouTube Takeout playlist CSVs, and Pinterest pins HTML on
-                    your own schedule — everything lands in the same calm
-                    library.
+                    YouTube Takeout playlist CSVs, Pinterest pins HTML, and
+                    TikTok Favorite Videos JSON on your own schedule —
+                    everything lands in the same calm library.
                   </p>
                 </div>
                 <div className="landing-principle">
@@ -332,8 +334,9 @@ export default function LandingPage() {
                   <p>
                     Instagram collections, YouTube playlists, Pinterest boards,
                     and X Premium bookmark folders import with their structure
-                    preserved, while unassigned saves you sort out of Other stay
-                    right where you put them across future syncs and re-imports.
+                    preserved. TikTok collection names import too, while its
+                    favorites start in Other because TikTok doesn&apos;t include
+                    collection assignments in the export.
                   </p>
                 </div>
                 <div className="landing-principle">
@@ -392,9 +395,9 @@ export default function LandingPage() {
                 Frequently asked questions
               </h2>
               <p className="landing-section-copy">
-                Direct answers on Instagram JSON exports, YouTube Takeout
-                playlists, Pinterest pins archives, X OAuth bookmark sync,
-                keyword and AI search, and account privacy.
+                Direct answers on Instagram and TikTok JSON exports, YouTube
+                Takeout playlists, Pinterest pins archives, X OAuth bookmark
+                sync, keyword and AI search, and account privacy.
               </p>
               <Link href="/guides" className="landing-faq-guides-link">
                 Read setup guides
@@ -427,7 +430,8 @@ export default function LandingPage() {
                 <SketchPlatformMark platform="x" /> bookmarks or drop in your{" "}
                 <SketchPlatformMark platform="instagram" />,{" "}
                 <SketchPlatformMark platform="youtube" />, and{" "}
-                <SketchPlatformMark platform="pinterest" /> exports in minutes.
+                <SketchPlatformMark platform="pinterest" />, or{" "}
+                <SketchPlatformMark platform="tiktok" /> favorites in minutes.
               </p>
             </div>
             <Suspense fallback={<SignedOutPrimaryCtas />}>
