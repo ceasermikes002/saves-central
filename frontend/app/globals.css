@@ -2957,6 +2957,10 @@ main:focus-visible {
   transform: rotate(3deg);
 }
 
+.sketch-platform-mark.is-tiktok {
+  transform: rotate(-2.5deg);
+}
+
 @media (hover: hover) {
   .sketch-platform-mark:hover {
     transform: rotate(0deg) scale(1.1);
