@@ -21,6 +21,7 @@ import {
 import {
   PINTEREST_MAX_IMPORT_BYTES,
   PINTEREST_MAX_IMPORT_FILES,
+  PINTEREST_OAUTH_UI_ENABLED,
   importPinterestExport,
   type PinterestImportBatch,
 } from "../lib/platforms/pinterest-api";
@@ -306,7 +307,9 @@ export function PinterestImportPanel({
 
   return (
     <>
-      <PinterestOAuthCard onOpenLibrary={onOpenLibrary} />
+      {PINTEREST_OAUTH_UI_ENABLED && (
+        <PinterestOAuthCard onOpenLibrary={onOpenLibrary} />
+      )}
 
       <section
         className="import-section"
@@ -315,11 +318,15 @@ export function PinterestImportPanel({
         <div className="import-section-header">
           <div>
             <h2 id="pinterest-import-heading" className="import-section-title">
-              Or upload a Pinterest HTML export
+              {PINTEREST_OAUTH_UI_ENABLED
+                ? "Or upload a Pinterest HTML export"
+                : "Pinterest pins HTML export"}
             </h2>
             <span className="import-section-hint">
-              Prefer offline imports? Upload 0001.html (and any other numbered
-              files) from your unzipped <code>pinterest/pins/</code> folder.
+              {PINTEREST_OAUTH_UI_ENABLED
+                ? "Prefer offline imports? Upload 0001.html (and any other numbered files) from your unzipped "
+                : "Upload 0001.html (and any other numbered files) from your unzipped "}
+              <code>pinterest/pins/</code> folder.
             </span>
           </div>
         <div className="import-format-badges">
@@ -548,7 +555,10 @@ export function PinterestImportPanel({
         </div>
       )}
 
-      <details className="import-guide">
+      <details
+        className="import-guide"
+        open={!PINTEREST_OAUTH_UI_ENABLED}
+      >
         <summary className="import-guide-summary">
           How to export your pins from Pinterest
         </summary>

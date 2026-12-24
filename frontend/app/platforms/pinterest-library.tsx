@@ -17,6 +17,7 @@ import { PinterestPost } from "../components/platforms/pinterest-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
 import { useSavedLibrary } from "../hooks/use-saved-library";
 import {
+  PINTEREST_OAUTH_UI_ENABLED,
   getPinterestConnectionStatus,
   pinterestLibraryApi,
   startPinterestConnect,
@@ -41,7 +42,9 @@ function formatRelativeTimeUntil(isoDate: string): string | null {
 
 export function PinterestLibrary() {
   const searchParams = useSearchParams();
-  const justConnected = searchParams.get("pinterest_connected") === "1";
+  const justConnected =
+    PINTEREST_OAUTH_UI_ENABLED &&
+    searchParams.get("pinterest_connected") === "1";
 
   const library = useSavedLibrary(pinterestLibraryApi);
   const search = usePlatformSearch("pinterest");
@@ -77,6 +80,7 @@ export function PinterestLibrary() {
   );
 
   useEffect(() => {
+    if (!PINTEREST_OAUTH_UI_ENABLED) return;
     const controller = new AbortController();
     let cancelled = false;
     getPinterestConnectionStatus(controller.signal)
@@ -100,7 +104,7 @@ export function PinterestLibrary() {
   }, [retryLibrary]);
 
   useEffect(() => {
-    if (!status?.syncInProgress) return;
+    if (!PINTEREST_OAUTH_UI_ENABLED || !status?.syncInProgress) return;
     const controller = new AbortController();
     const timer = window.setInterval(() => {
       void refreshStatus(controller.signal);

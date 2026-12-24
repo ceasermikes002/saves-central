@@ -21,6 +21,14 @@ import type {
 export const PINTEREST_MAX_IMPORT_BYTES = 50 * 1024 * 1024;
 export const PINTEREST_MAX_IMPORT_FILES = 64;
 
+/**
+ * Controls whether the Pinterest OAuth connect/sync UI is shown on the frontend.
+ * Hidden by default while awaiting Pinterest Standard + Pinner Data Access approval;
+ * set `NEXT_PUBLIC_ENABLE_PINTEREST_OAUTH=true` to re-enable without code changes.
+ */
+export const PINTEREST_OAUTH_UI_ENABLED =
+  process.env.NEXT_PUBLIC_ENABLE_PINTEREST_OAUTH === "true";
+
 export interface PinterestMediaItem {
   type: "photo" | "video";
   url: string;
