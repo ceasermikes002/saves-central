@@ -525,7 +525,7 @@ pub async fn sync_user_pinterest(
     if let Err(error) = sqlx::query(
         r#"
         INSERT INTO import_batches (id, user_id, platform, status, trigger_source)
-        VALUES ($1, $2, $3, 'running', $4)
+        VALUES ($1, $2, $3, 'processing', $4)
         "#,
     )
     .bind(batch_id)
