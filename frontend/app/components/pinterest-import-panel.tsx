@@ -28,6 +28,7 @@ import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
 import type { PlatformId } from "../platforms/platform-registry";
 import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
+import { PinterestOAuthCard } from "./pinterest-oauth-card";
 
 const HTML_EXTENSIONS = new Set([".html", ".htm"]);
 const HTML_ACCEPT = ".html,.htm,text/html";
@@ -304,20 +305,23 @@ export function PinterestImportPanel({
   };
 
   return (
-    <section
-      className="import-section"
-      aria-labelledby="pinterest-import-heading"
-    >
-      <div className="import-section-header">
-        <div>
-          <h2 id="pinterest-import-heading" className="import-section-title">
-            Pinterest pins HTML export
-          </h2>
-          <span className="import-section-hint">
-            Upload 0001.html (and any other numbered files) from your unzipped{" "}
-            <code>pinterest/pins/</code> folder.
-          </span>
-        </div>
+    <>
+      <PinterestOAuthCard onOpenLibrary={onOpenLibrary} />
+
+      <section
+        className="import-section"
+        aria-labelledby="pinterest-import-heading"
+      >
+        <div className="import-section-header">
+          <div>
+            <h2 id="pinterest-import-heading" className="import-section-title">
+              Or upload a Pinterest HTML export
+            </h2>
+            <span className="import-section-hint">
+              Prefer offline imports? Upload 0001.html (and any other numbered
+              files) from your unzipped <code>pinterest/pins/</code> folder.
+            </span>
+          </div>
         <div className="import-format-badges">
           <Badge variant="outline" className="import-ext-badge">
             .html
@@ -544,7 +548,7 @@ export function PinterestImportPanel({
         </div>
       )}
 
-      <details className="import-guide" open>
+      <details className="import-guide">
         <summary className="import-guide-summary">
           How to export your pins from Pinterest
         </summary>
@@ -572,6 +576,7 @@ export function PinterestImportPanel({
           </Link>
         </p>
       </details>
-    </section>
+      </section>
+    </>
   );
 }

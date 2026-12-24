@@ -38,6 +38,7 @@ async fn verifies_account_profile_and_deletion_flow() {
                 frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
                 auth_cookie_secure: false,
                 x_client: None,
+                pinterest_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
                 ai_search_client: None,
             };

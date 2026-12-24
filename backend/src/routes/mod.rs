@@ -4,13 +4,17 @@ pub(crate) mod account;
 pub(crate) mod collections;
 pub(crate) mod imports;
 pub(crate) mod items;
+pub(crate) mod pinterest;
 pub(crate) mod x;
 
 use crate::{
     ai_search::GeminiSearchClient,
     auth::{self, PgAuthState},
     logging,
-    platforms::x::{client::XApiClient, crypto::TokenCipher},
+    platforms::{
+        pinterest::client::PinterestApiClient,
+        x::{client::XApiClient, crypto::TokenCipher},
+    },
 };
 use axum::{
     Json, Router,
@@ -32,6 +36,7 @@ pub(crate) struct AppState {
     pub(crate) frontend_url: String,
     pub(crate) auth_cookie_secure: bool,
     pub(crate) x_client: Option<XApiClient>,
+    pub(crate) pinterest_client: Option<PinterestApiClient>,
     pub(crate) x_cipher: TokenCipher,
     pub(crate) ai_search_client: Option<GeminiSearchClient>,
 }
@@ -77,6 +82,10 @@ pub(crate) fn build_app(
     // authenticate via their single-use PKCE `state` row rather than session cookies.
     let public_api = Router::new()
         .route("/integrations/x/callback", get(x::x_oauth_callback))
+        .route(
+            "/integrations/pinterest/callback",
+            get(pinterest::pinterest_oauth_callback),
+        )
         .with_state(app_state.clone());
 
     let protected_api = Router::new()
@@ -95,6 +104,22 @@ pub(crate) fn build_app(
         .route("/integrations/x/connect", post(x::connect_x))
         .route("/integrations/x/sync", post(x::sync_x_now))
         .route("/integrations/x/disconnect", delete(x::disconnect_x))
+        .route(
+            "/integrations/pinterest/status",
+            get(pinterest::get_pinterest_status),
+        )
+        .route(
+            "/integrations/pinterest/connect",
+            post(pinterest::connect_pinterest),
+        )
+        .route(
+            "/integrations/pinterest/sync",
+            post(pinterest::sync_pinterest_now),
+        )
+        .route(
+            "/integrations/pinterest/disconnect",
+            delete(pinterest::disconnect_pinterest),
+        )
         .route(
             "/collections",
             get(collections::get_collections).post(collections::create_collection),

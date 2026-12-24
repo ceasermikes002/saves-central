@@ -16,7 +16,10 @@ mod routes;
 
 use ai_search::GeminiSearchClient;
 use config::AppConfig;
-use platforms::x::{client::XApiClient, crypto::TokenCipher, importer as x_importer};
+use platforms::{
+    pinterest::{client::PinterestApiClient, oauth as pinterest_oauth},
+    x::{client::XApiClient, crypto::TokenCipher, importer as x_importer},
+};
 use routes::{AppState, build_app};
 use std::net::SocketAddr;
 
@@ -49,6 +52,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let pinterest_client = match config.pinterest_oauth.clone() {
+        Some(pinterest_config) => {
+            let client = PinterestApiClient::new(pinterest_config)?;
+            pinterest_oauth::spawn_pinterest_sync_worker(
+                pool.clone(),
+                client.clone(),
+                x_cipher.clone(),
+            );
+            Some(client)
+        }
+        None => {
+            tracing::info!(
+                "Pinterest OAuth credentials not set; Pinterest API sync endpoints disabled"
+            );
+            None
+        }
+    };
+
     let ai_search_client = match config.gemini.clone() {
         Some(gemini_config) => {
             let client = GeminiSearchClient::new(gemini_config)?;
@@ -68,6 +89,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         frontend_url: config.frontend_url.clone(),
         auth_cookie_secure: config.auth_cookie_secure,
         x_client: x_client.clone(),
+        pinterest_client: pinterest_client.clone(),
         x_cipher,
         ai_search_client: ai_search_client.clone(),
     };
@@ -85,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         email_provider,
         email_verification_required = config.auth_require_email_verification,
         x_integration_enabled = x_client.is_some(),
+        pinterest_integration_enabled = pinterest_client.is_some(),
         ai_search_enabled = ai_search_client.is_some(),
         "Saves Central backend listening"
     );

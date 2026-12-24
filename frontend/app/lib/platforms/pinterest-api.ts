@@ -69,6 +69,33 @@ export interface PinterestImportProgress {
   percent: number;
 }
 
+export interface PinterestConnectionStatus {
+  configured: boolean;
+  sandbox: boolean;
+  connected: boolean;
+  status: string | null;
+  pinterestUserId: string | null;
+  pinterestUsername: string | null;
+  pinterestDisplayName: string | null;
+  lastSyncedAt: string | null;
+  nextScheduledSyncAt: string | null;
+  lastManualSyncAt: string | null;
+  nextManualSyncAt: string | null;
+  canManualSync: boolean;
+  syncInProgress: boolean;
+  lastSyncError: string | null;
+  totalSavedItems: number;
+  autoSyncIntervalDays: number;
+  manualSyncCooldownHours: number;
+}
+
+export interface PinterestSyncResult {
+  batchId: string;
+  status: string;
+  fetchedItems: number;
+  importedCollections: number;
+}
+
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== "string") {
     throw new Error(`The Pinterest response is missing a valid ${field}.`);
@@ -336,6 +363,162 @@ export function importPinterestExport({
     onProgress?.({ phase: "uploading", percent: 8 });
     xhr.send(formData);
   });
+}
+
+export async function getPinterestConnectionStatus(
+  signal?: AbortSignal,
+): Promise<PinterestConnectionStatus> {
+  const data = await requestJson("/api/v1/integrations/pinterest/status", signal);
+  if (!isRecord(data)) {
+    throw new Error("The Pinterest connection status response was invalid.");
+  }
+
+  return {
+    configured: Boolean(data.configured),
+    sandbox: Boolean(data.sandbox),
+    connected: Boolean(data.connected),
+    status: nullableString(data.status),
+    pinterestUserId: nullableString(data.pinterest_user_id),
+    pinterestUsername: nullableString(data.pinterest_username),
+    pinterestDisplayName: nullableString(data.pinterest_display_name),
+    lastSyncedAt: nullableString(data.last_synced_at),
+    nextScheduledSyncAt: nullableString(data.next_scheduled_sync_at),
+    lastManualSyncAt: nullableString(data.last_manual_sync_at),
+    nextManualSyncAt: nullableString(data.next_manual_sync_at),
+    canManualSync: Boolean(data.manual_sync_available),
+    syncInProgress: Boolean(data.sync_in_progress),
+    lastSyncError: nullableString(data.last_sync_error),
+    totalSavedItems:
+      typeof data.saved_item_count === "number" ? data.saved_item_count : 0,
+    autoSyncIntervalDays:
+      typeof data.auto_sync_interval_days === "number"
+        ? data.auto_sync_interval_days
+        : 14,
+    manualSyncCooldownHours:
+      typeof data.manual_sync_cooldown_hours === "number"
+        ? data.manual_sync_cooldown_hours
+        : 1,
+  };
+}
+
+export async function startPinterestConnect(): Promise<string> {
+  const response = await fetch("/api/v1/integrations/pinterest/connect", {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ client: "web" }),
+    cache: "no-store",
+  });
+
+  if (response.status === 401 && typeof window !== "undefined") {
+    clearApiResponseCache();
+    window.location.assign(
+      buildLoginRedirectPath(window.location.pathname, window.location.search),
+    );
+    throw new ApiRequestError("Your session has expired.", 401);
+  }
+
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    // Fall through to status error below.
+  }
+
+  if (!response.ok) {
+    const message =
+      isRecord(data) && typeof data.error === "string" && data.error.trim()
+        ? data.error.trim()
+        : `Could not start Pinterest authorization (${response.status}).`;
+    throw new ApiRequestError(message, response.status);
+  }
+
+  if (!isRecord(data) || typeof data.authorize_url !== "string") {
+    throw new Error("Pinterest authorization URL was missing from the response.");
+  }
+
+  return data.authorize_url;
+}
+
+export async function syncPinterestPins(): Promise<PinterestSyncResult> {
+  const response = await fetch("/api/v1/integrations/pinterest/sync", {
+    method: "POST",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+
+  if (response.status === 401 && typeof window !== "undefined") {
+    clearApiResponseCache();
+    window.location.assign(
+      buildLoginRedirectPath(window.location.pathname, window.location.search),
+    );
+    throw new ApiRequestError("Your session has expired.", 401);
+  }
+
+  let data: unknown = null;
+  try {
+    data = await response.json();
+  } catch {
+    // Fall through to status error below.
+  }
+
+  if (!response.ok) {
+    const message =
+      isRecord(data) && typeof data.error === "string" && data.error.trim()
+        ? data.error.trim()
+        : `Could not sync Pinterest pins (${response.status}).`;
+    throw new ApiRequestError(message, response.status);
+  }
+
+  clearApiResponseCache();
+
+  if (!isRecord(data)) {
+    throw new Error("The Pinterest sync response was invalid.");
+  }
+
+  return {
+    batchId: requiredString(data.batch_id, "sync batch ID"),
+    status: requiredString(data.status, "sync status"),
+    fetchedItems:
+      typeof data.fetched_items === "number" ? data.fetched_items : 0,
+    importedCollections:
+      typeof data.imported_collections === "number"
+        ? data.imported_collections
+        : 0,
+  };
+}
+
+export async function disconnectPinterestAccount(): Promise<void> {
+  const response = await fetch("/api/v1/integrations/pinterest/disconnect", {
+    method: "DELETE",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+
+  if (response.status === 401 && typeof window !== "undefined") {
+    clearApiResponseCache();
+    window.location.assign(
+      buildLoginRedirectPath(window.location.pathname, window.location.search),
+    );
+    throw new ApiRequestError("Your session has expired.", 401);
+  }
+
+  if (!response.ok) {
+    let message = `Could not disconnect Pinterest (${response.status}).`;
+    try {
+      const data: unknown = await response.json();
+      if (isRecord(data) && typeof data.error === "string" && data.error.trim()) {
+        message = data.error.trim();
+      }
+    } catch {
+      // Ignore non-JSON body.
+    }
+    throw new ApiRequestError(message, response.status);
+  }
+
+  clearApiResponseCache();
 }
 
 export const pinterestLibraryApi: PlatformLibraryApi<PinterestSavedPin> = {

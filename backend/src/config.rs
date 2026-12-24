@@ -49,6 +49,25 @@ pub const DEFAULT_X_MANUAL_SYNC_COOLDOWN_HOURS: i64 = 24;
 /// while still running well within the 14-day automatic sync window.
 pub const DEFAULT_X_WORKER_POLL_SECONDS: u64 = 21_600;
 
+/// Default Pinterest OAuth callback URI routed through the same-origin Next.js proxy.
+pub const DEFAULT_PINTEREST_REDIRECT_URI: &str =
+    "http://localhost:3000/api/v1/integrations/pinterest/callback";
+
+/// Production Pinterest API v5 origin (Standard access).
+pub const DEFAULT_PINTEREST_API_BASE_URL: &str = "https://api.pinterest.com";
+
+/// Sandbox Pinterest API v5 origin (Trial access).
+pub const SANDBOX_PINTEREST_API_BASE_URL: &str = "https://api-sandbox.pinterest.com";
+
+/// Default interval between automated background Pinterest board/pin syncs (14 days).
+pub const DEFAULT_PINTEREST_AUTO_SYNC_INTERVAL_DAYS: i64 = 14;
+
+/// Default minimum cooldown between manual user-triggered Pinterest syncs (1 hour).
+pub const DEFAULT_PINTEREST_MANUAL_SYNC_COOLDOWN_HOURS: i64 = 1;
+
+/// Default interval between background worker scans for due Pinterest syncs (6 hours).
+pub const DEFAULT_PINTEREST_WORKER_POLL_SECONDS: u64 = 21_600;
+
 /// X (Twitter) OAuth 2.0 PKCE and sync cadence configuration.
 #[derive(Clone)]
 pub struct XOAuthConfig {
@@ -58,6 +77,34 @@ pub struct XOAuthConfig {
     pub auto_sync_interval_days: i64,
     pub manual_sync_cooldown_hours: i64,
     pub worker_poll_seconds: u64,
+}
+
+/// Pinterest API v5 OAuth 2.0 and sync cadence configuration.
+#[derive(Clone)]
+pub struct PinterestOAuthConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    pub redirect_uri: String,
+    pub api_base_url: String,
+    pub use_sandbox: bool,
+    pub auto_sync_interval_days: i64,
+    pub manual_sync_cooldown_hours: i64,
+    pub worker_poll_seconds: u64,
+}
+
+impl fmt::Debug for PinterestOAuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PinterestOAuthConfig")
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"[redacted]")
+            .field("redirect_uri", &self.redirect_uri)
+            .field("api_base_url", &self.api_base_url)
+            .field("use_sandbox", &self.use_sandbox)
+            .field("auto_sync_interval_days", &self.auto_sync_interval_days)
+            .field("manual_sync_cooldown_hours", &self.manual_sync_cooldown_hours)
+            .field("worker_poll_seconds", &self.worker_poll_seconds)
+            .finish()
+    }
 }
 
 /// Resend HTTP API credentials and sender metadata for transactional auth emails.
@@ -189,6 +236,7 @@ pub struct AppConfig {
     pub gemini: Option<GeminiConfig>,
     pub frontend_url: String,
     pub x_oauth: Option<XOAuthConfig>,
+    pub pinterest_oauth: Option<PinterestOAuthConfig>,
 }
 
 /// Errors encountered while reading or validating runtime configuration.
@@ -257,6 +305,7 @@ impl AppConfig {
         };
 
         let x_oauth = load_x_oauth_config(&frontend_url)?;
+        let pinterest_oauth = load_pinterest_oauth_config(&frontend_url)?;
 
         Ok(Self {
             app_env,
@@ -271,6 +320,7 @@ impl AppConfig {
             gemini,
             frontend_url,
             x_oauth,
+            pinterest_oauth,
         })
     }
 }
@@ -352,6 +402,71 @@ fn load_x_oauth_config(frontend_url: &str) -> Result<Option<XOAuthConfig>, Confi
                 client_id,
                 client_secret,
                 redirect_uri,
+                auto_sync_interval_days,
+                manual_sync_cooldown_hours,
+                worker_poll_seconds,
+            }))
+        }
+    }
+}
+
+/// Loads optional Pinterest API v5 OAuth credentials.
+///
+/// Supports both Standard access (`https://api.pinterest.com`) and Trial/Sandbox access
+/// (`PINTEREST_USE_SANDBOX=true` → `https://api-sandbox.pinterest.com`).
+fn load_pinterest_oauth_config(
+    frontend_url: &str,
+) -> Result<Option<PinterestOAuthConfig>, ConfigError> {
+    let client_id = optional_non_empty("PINTEREST_CLIENT_ID");
+    let client_secret = optional_non_empty("PINTEREST_CLIENT_SECRET");
+
+    match (client_id, client_secret) {
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(ConfigError::MissingEnv("PINTEREST_CLIENT_SECRET")),
+        (None, Some(_)) => Err(ConfigError::MissingEnv("PINTEREST_CLIENT_ID")),
+        (Some(client_id), Some(client_secret)) => {
+            let redirect_uri = optional_non_empty("PINTEREST_REDIRECT_URI").unwrap_or_else(|| {
+                if frontend_url == DEFAULT_FRONTEND_URL {
+                    DEFAULT_PINTEREST_REDIRECT_URI.to_owned()
+                } else {
+                    format!("{frontend_url}/api/v1/integrations/pinterest/callback")
+                }
+            });
+
+            let use_sandbox_env = match optional_non_empty("PINTEREST_USE_SANDBOX") {
+                Some(raw) => parse_bool(&raw).ok_or_else(|| ConfigError::InvalidEnv {
+                    key: "PINTEREST_USE_SANDBOX",
+                    detail: "expected 'true' or 'false'".to_owned(),
+                })?,
+                None => false,
+            };
+
+            let api_base_url = optional_non_empty("PINTEREST_API_BASE_URL")
+                .unwrap_or_else(|| {
+                    if use_sandbox_env {
+                        SANDBOX_PINTEREST_API_BASE_URL.to_owned()
+                    } else {
+                        DEFAULT_PINTEREST_API_BASE_URL.to_owned()
+                    }
+                })
+                .trim_end_matches('/')
+                .to_owned();
+            let use_sandbox = use_sandbox_env || api_base_url.contains("api-sandbox.pinterest.com");
+
+            let auto_sync_interval_days = optional_positive_i64("PINTEREST_AUTO_SYNC_INTERVAL_DAYS")?
+                .unwrap_or(DEFAULT_PINTEREST_AUTO_SYNC_INTERVAL_DAYS);
+            let manual_sync_cooldown_hours =
+                optional_positive_i64("PINTEREST_MANUAL_SYNC_COOLDOWN_HOURS")?
+                    .unwrap_or(DEFAULT_PINTEREST_MANUAL_SYNC_COOLDOWN_HOURS);
+            let worker_poll_seconds = optional_positive_u64("PINTEREST_WORKER_POLL_SECONDS")?
+                .unwrap_or(DEFAULT_PINTEREST_WORKER_POLL_SECONDS);
+
+            Ok(Some(PinterestOAuthConfig {
+                client_id,
+                client_secret,
+                redirect_uri,
+                api_base_url,
+                use_sandbox,
                 auto_sync_interval_days,
                 manual_sync_cooldown_hours,
                 worker_poll_seconds,

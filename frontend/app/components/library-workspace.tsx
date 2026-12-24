@@ -97,9 +97,11 @@ export function LibraryWorkspace({
     } else {
       params.delete("platform");
     }
-    // Clear one-shot X OAuth redirect flags once the user leaves the landing view.
+    // Clear one-shot OAuth redirect flags once the user leaves the landing view.
     params.delete("x_error");
     params.delete("x_connected");
+    params.delete("pinterest_error");
+    params.delete("pinterest_connected");
 
     const nextQuery = params.toString();
     if (nextQuery !== currentQuery && typeof window !== "undefined") {

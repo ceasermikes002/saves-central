@@ -3,7 +3,10 @@
 use crate::{
     account::AccountError,
     ai_search::AiSearchError,
-    platforms::x::{client::XApiError, importer::XSyncError},
+    platforms::{
+        pinterest::{client::PinterestApiError, oauth::PinterestSyncError},
+        x::{client::XApiError, importer::XSyncError},
+    },
     repositories::collections::RepoError,
 };
 use axum::{
@@ -89,6 +92,64 @@ impl From<XSyncError> for ApiError {
             }
             XSyncError::Database(db_err) => {
                 tracing::error!(error = %db_err, "X integration database failure");
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal database error",
+                )
+            }
+        }
+    }
+}
+
+impl From<PinterestSyncError> for ApiError {
+    fn from(error: PinterestSyncError) -> Self {
+        match error {
+            PinterestSyncError::NotConnected => Self::new(StatusCode::NOT_FOUND, error.to_string()),
+            PinterestSyncError::ReauthRequired(_) => {
+                Self::new(StatusCode::UNAUTHORIZED, error.to_string())
+            }
+            PinterestSyncError::AlreadyInProgress => {
+                Self::new(StatusCode::CONFLICT, error.to_string())
+            }
+            PinterestSyncError::CooldownActive {
+                next_manual_sync_at,
+                cooldown_hours,
+            } => Self {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                id: None,
+                conflicting_collection: None,
+                next_manual_sync_at: Some(next_manual_sync_at),
+                message: format!(
+                    "Manual Pinterest sync is limited to once every {cooldown_hours}h. Try again after {}.",
+                    next_manual_sync_at.to_rfc3339()
+                ),
+            },
+            PinterestSyncError::InvalidOAuthState => {
+                Self::new(StatusCode::BAD_REQUEST, error.to_string())
+            }
+            PinterestSyncError::Api(api_err) => match api_err {
+                PinterestApiError::RateLimited { .. } => {
+                    Self::new(StatusCode::TOO_MANY_REQUESTS, api_err.to_string())
+                }
+                PinterestApiError::Unauthorized(_) | PinterestApiError::InvalidGrant(_) => {
+                    Self::new(StatusCode::UNAUTHORIZED, api_err.to_string())
+                }
+                PinterestApiError::Forbidden(_) => {
+                    Self::new(StatusCode::FORBIDDEN, api_err.to_string())
+                }
+                PinterestApiError::Upstream { .. } | PinterestApiError::Network(_) => {
+                    Self::new(StatusCode::BAD_GATEWAY, api_err.to_string())
+                }
+            },
+            PinterestSyncError::Crypto(msg) => {
+                tracing::error!(error = %msg, "Pinterest token crypto failure");
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal credential decryption error",
+                )
+            }
+            PinterestSyncError::Database(db_err) => {
+                tracing::error!(error = %db_err, "Pinterest integration database failure");
                 Self::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Internal database error",

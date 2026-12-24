@@ -49,6 +49,7 @@ async fn verifies_mobile_bearer_auth_and_x_oauth_mobile_redirect() {
                 frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
                 auth_cookie_secure: false,
                 x_client: Some(x_client),
+                pinterest_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
                 ai_search_client: None,
             };
