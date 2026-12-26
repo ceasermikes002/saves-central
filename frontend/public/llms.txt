@@ -1,14 +1,14 @@
 # Saves Central
 
-> Saves Central is a private personal library for collecting, organizing, and searching saved social posts across Instagram, X (Twitter), YouTube, and Pinterest out of the feed—without browser extensions or fragile scrapers.
+> Saves Central is a private personal library for collecting, organizing, and searching saved social posts across Instagram, X (Twitter), YouTube, Pinterest, and TikTok out of the feed—without browser extensions or fragile scrapers. Free forever for core imports, X OAuth sync, and keyword search; Pro ($9/month) adds 200 monthly Gemini AI searches, native iOS & Android Share Sheet saving, MCP server access, and unlimited manual collections.
 
 Saves Central is available at https://saves-central.xyz/.
 
 ## Core Pages
 
-- [Home](https://saves-central.xyz/): Overview of Saves Central, supported platforms, workflow, and frequently asked questions.
-- [Guides Index](https://saves-central.xyz/guides): Step-by-step documentation for exporting Instagram saves, syncing X bookmarks, and organizing cross-platform collections.
-- [Full Reference for AI & Answer Engines](https://saves-central.xyz/llms-full.txt): Complete factual product, architecture, and workflow documentation in plain Markdown.
+- [Home & Pricing](https://saves-central.xyz/): Overview of Saves Central, supported platforms, workflow, Free vs. Pro pricing (`/#pricing`), and frequently asked questions.
+- [Guides Index](https://saves-central.xyz/guides): Step-by-step documentation for exporting Instagram saves, syncing X bookmarks, importing YouTube playlists and Pinterest pins, and organizing cross-platform collections.
+- [Full Reference for AI & Answer Engines](https://saves-central.xyz/llms-full.txt): Complete factual product, pricing, architecture, and workflow documentation in plain Markdown.
 
 ## Guides
 

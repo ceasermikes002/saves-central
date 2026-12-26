@@ -8,6 +8,7 @@ import {
 } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { clearBillingStatusCache } from "../hooks/use-billing-status";
 import { logoutSession, type AuthUser } from "../lib/auth-api";
 import { platforms } from "../platforms/platform-registry";
 import { LeftNavigation, type WorkspaceView } from "./left-navigation";
@@ -93,6 +94,7 @@ export function SettingsShell({ initialUser, children }: SettingsShellProps) {
     setSigningOut(true);
     try {
       await logoutSession();
+      clearBillingStatusCache();
       router.replace("/login");
       router.refresh();
     } catch {

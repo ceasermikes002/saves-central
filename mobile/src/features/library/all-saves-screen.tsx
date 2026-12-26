@@ -27,6 +27,7 @@ import {
 } from "@/components/platforms";
 import { Button, EmptyState, ScreenHeader, UserAvatar } from "@/components/ui";
 import { ProUpgradeCard } from "@/features/billing";
+import { ProAvatarPip } from "@/features/billing";
 import { useAuth, useBilling, useLibrary } from "@/state";
 import {
   centeredFrameStyle,
@@ -129,7 +130,12 @@ export function AllSavesScreen() {
   const router = useRouter();
   const layout = useResponsiveLayout();
   const { user, isPreviewMode } = useAuth();
-  const { status: billingStatus, refreshBilling } = useBilling();
+  const {
+    status: billingStatus,
+    isPro,
+    isEarlyAdopter,
+    refreshBilling,
+  } = useBilling();
   const {
     posts,
     collections,
@@ -360,10 +366,21 @@ export function AllSavesScreen() {
               {user ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="Open profile settings"
+                  accessibilityLabel={
+                    isPro
+                      ? "Open profile settings (Pro member)"
+                      : "Open profile settings"
+                  }
                   onPress={() => router.push("/(tabs)/settings")}
+                  style={styles.headerAvatarWrap}
                 >
                   <UserAvatar user={user} size={34} />
+                  {isPro ? (
+                    <ProAvatarPip
+                      earlyAdopter={isEarlyAdopter}
+                      style={styles.headerAvatarPip}
+                    />
+                  ) : null}
                 </Pressable>
               ) : null}
             </View>
@@ -804,5 +821,13 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     fontSize: 11,
     color: colors.ink,
+  },
+  headerAvatarWrap: {
+    position: "relative",
+  },
+  headerAvatarPip: {
+    position: "absolute",
+    right: -3,
+    bottom: -2,
   },
 });

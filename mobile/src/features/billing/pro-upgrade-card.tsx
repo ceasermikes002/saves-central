@@ -6,6 +6,7 @@ import { Button } from "@/components/ui";
 import { colors, fonts, radii, spacing, typography } from "@/theme";
 import type { BillingFeature } from "@/types";
 import { formatMonthlyPrice } from "./formatting";
+import { ProBadge } from "./pro-badge";
 
 export interface ProUpgradeCardProps {
   feature?: BillingFeature | "generic";
@@ -99,10 +100,7 @@ export function ProUpgradeCard({
     return (
       <View style={styles.compactCard}>
         <View style={styles.compactTop}>
-          <View style={styles.proPill}>
-            <Ionicons name="sparkles" size={11} color={colors.ink} />
-            <Text style={styles.proPillText}>PRO</Text>
-          </View>
+          <ProBadge size="sm" />
           <Text style={styles.compactTitle}>{title ?? defaults.title}</Text>
         </View>
         <Text style={styles.compactDescription}>
@@ -131,10 +129,7 @@ export function ProUpgradeCard({
   return (
     <View style={styles.card}>
       <View style={styles.badgeRow}>
-        <View style={styles.proPill}>
-          <Ionicons name="sparkles" size={12} color={colors.ink} />
-          <Text style={styles.proPillText}>SAVES CENTRAL PRO</Text>
-        </View>
+        <ProBadge size="md" label="SAVES CENTRAL PRO" />
         <Text style={styles.priceBadge}>{priceLabel}/mo</Text>
       </View>
 
@@ -193,23 +188,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-  },
-  proPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radii.pill,
-    backgroundColor: colors.accent,
-    borderWidth: 1,
-    borderColor: colors.ink,
-  },
-  proPillText: {
-    fontFamily: fonts.bold,
-    fontSize: 11,
-    letterSpacing: 0.4,
-    color: colors.ink,
   },
   priceBadge: {
     fontFamily: fonts.semibold,

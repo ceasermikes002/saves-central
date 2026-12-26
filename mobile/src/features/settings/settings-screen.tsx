@@ -17,7 +17,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { SITE_BASE_URL } from "@/api";
 import { PlatformIcon } from "@/components/platforms";
 import { Button, Input, ScreenHeader, UserAvatar } from "@/components/ui";
-import { formatMonthlyPrice } from "@/features/billing";
+import { formatMonthlyPrice, ProBadge } from "@/features/billing";
 import { useAuth, useBilling } from "@/state";
 import {
   centeredFrameStyle,
@@ -171,10 +171,17 @@ export function SettingsScreen() {
               </View>
             </Pressable>
             <View style={styles.avatarInfo}>
-              <Text style={styles.userName}>
-                {user?.name?.trim() || "Saves Central member"}
+              <View style={styles.userNameRow}>
+                <Text style={styles.userName} numberOfLines={1}>
+                  {user?.name?.trim() || "Saves Central member"}
+                </Text>
+                {isPro ? (
+                  <ProBadge size="sm" earlyAdopter={isEarlyAdopter} />
+                ) : null}
+              </View>
+              <Text style={styles.userEmail} numberOfLines={1}>
+                {user?.email ?? ""}
               </Text>
-              <Text style={styles.userEmail}>{user?.email ?? ""}</Text>
             </View>
             {totalSaves !== null ? (
               <View style={styles.totalPill}>
@@ -230,16 +237,13 @@ export function SettingsScreen() {
               </View>
             </View>
             <View style={styles.billingRowTrailing}>
-              <View
-                style={[
-                  styles.planBadge,
-                  isPro && styles.planBadgePro,
-                ]}
-              >
-                <Text style={styles.planBadgeText}>
-                  {isPro ? "PRO" : "FREE"}
-                </Text>
-              </View>
+              {isPro ? (
+                <ProBadge size="sm" earlyAdopter={isEarlyAdopter} />
+              ) : (
+                <View style={styles.planBadge}>
+                  <Text style={styles.planBadgeText}>FREE</Text>
+                </View>
+              )}
               <Ionicons
                 name="chevron-forward"
                 size={18}
@@ -496,11 +500,18 @@ const styles = StyleSheet.create({
   },
   avatarInfo: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
+  },
+  userNameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   userName: {
     ...typography.cardTitle,
     color: colors.ink,
+    flexShrink: 1,
   },
   userEmail: {
     ...typography.caption,
@@ -569,10 +580,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: colors.lineStrong,
-  },
-  planBadgePro: {
-    backgroundColor: colors.accent,
-    borderColor: colors.ink,
   },
   planBadgeText: {
     fontFamily: fonts.bold,

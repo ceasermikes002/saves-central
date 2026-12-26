@@ -6,6 +6,7 @@ import { SoundToggle } from "@/components/ui/sound";
 import { LandingSignOutButton } from "./components/landing-sign-out-button";
 import { PlatformIcon } from "./components/platforms/platform-icon";
 import { SketchPlatformMark } from "./components/platforms/sketch-platform-mark";
+import { ProBadge } from "./components/pro-badge";
 import {
   LANDING_FAQS,
   PUBLIC_GUIDES,
@@ -89,9 +90,41 @@ const PLATFORM_STATUS: readonly {
   },
 ];
 
+const FREE_PLAN_FEATURES = [
+  "Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok)",
+  "X OAuth bookmark sync with 14-day auto-refresh",
+  "Instant keyword search across all saves",
+  "10 Gemini AI searches / month",
+  "Up to 5 manual collections",
+] as const;
+
+const PRO_PLAN_FEATURES = [
+  "Everything in Free",
+  "200 Gemini AI searches / month",
+  "Native Mobile Share Sheet saving (iOS & Android)",
+  "MCP server access for AI assistants",
+  "Unlimited manual collections",
+] as const;
+
+function PricingCheckIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none">
+      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+    </svg>
+  );
+}
+
 function SignedOutNavActions() {
   return (
     <>
+      <a
+        href="#pricing"
+        data-slot="button"
+        data-variant="ghost"
+        className="landing-nav-link landing-nav-import"
+      >
+        Pricing
+      </a>
       <Link
         href="/guides"
         data-slot="button"
@@ -124,6 +157,14 @@ async function LandingAuthNavActions() {
   if (session.status === "authenticated") {
     return (
       <>
+        <a
+          href="#pricing"
+          data-slot="button"
+          data-variant="ghost"
+          className="landing-nav-link landing-nav-import"
+        >
+          Pricing
+        </a>
         <Link
           href="/guides"
           data-slot="button"
@@ -153,6 +194,43 @@ async function LandingAuthNavActions() {
   }
 
   return <SignedOutNavActions />;
+}
+
+function SignedOutPricingCta({ tier }: { tier: "free" | "pro" }) {
+  return (
+    <Link
+      href="/signup"
+      data-slot="button"
+      className={
+        tier === "pro"
+          ? "landing-btn-primary landing-pricing-cta"
+          : "landing-btn-secondary landing-pricing-cta"
+      }
+    >
+      {tier === "pro" ? "Start with Pro" : "Get started free"}
+    </Link>
+  );
+}
+
+async function LandingPricingCta({ tier }: { tier: "free" | "pro" }) {
+  const session = await getServerSession();
+  if (session.status === "authenticated") {
+    return (
+      <Link
+        href="/settings/billing"
+        data-slot="button"
+        className={
+          tier === "pro"
+            ? "landing-btn-primary landing-pricing-cta"
+            : "landing-btn-secondary landing-pricing-cta"
+        }
+      >
+        {tier === "pro" ? "Upgrade to Pro" : "Manage your plan"}
+      </Link>
+    );
+  }
+
+  return <SignedOutPricingCta tier={tier} />;
 }
 
 function SignedOutPrimaryCtas() {
@@ -385,6 +463,113 @@ export default function LandingPage() {
         </section>
 
         <section
+          id="pricing"
+          className="landing-section"
+          aria-labelledby="pricing-heading"
+        >
+          <div className="landing-container">
+            <div className="landing-section-head">
+              <h2 id="pricing-heading" className="landing-section-title">
+                Simple, honest pricing
+              </h2>
+              <p className="landing-section-copy">
+                Collect, sync, and search your archive free forever. Upgrade to
+                Pro when you want higher AI search limits, native mobile share
+                saving, and MCP access for your AI assistants.
+              </p>
+            </div>
+
+            <div className="landing-pricing-grid">
+              <article className="landing-pricing-card">
+                <div className="landing-pricing-card-head">
+                  <div className="landing-pricing-title-row">
+                    <h3 className="landing-pricing-plan-name">Free</h3>
+                    <span className="landing-pricing-tag">Forever free</span>
+                  </div>
+                  <p className="landing-pricing-price">
+                    <strong>$0</strong>
+                    <span>/ month</span>
+                  </p>
+                  <p className="landing-pricing-summary">
+                    A quiet, private library for all your platform exports and
+                    automatic X bookmark sync.
+                  </p>
+                </div>
+
+                <ul className="landing-pricing-features">
+                  {FREE_PLAN_FEATURES.map((feature) => (
+                    <li key={feature}>
+                      <span
+                        className="landing-pricing-check"
+                        aria-hidden="true"
+                      >
+                        <PricingCheckIcon />
+                      </span>
+                      <span>{feature}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <div className="landing-pricing-card-footer">
+                  <Suspense fallback={<SignedOutPricingCta tier="free" />}>
+                    <LandingPricingCta tier="free" />
+                  </Suspense>
+                </div>
+              </article>
+
+              <article className="landing-pricing-card is-pro">
+                <div className="landing-pricing-card-head">
+                  <div className="landing-pricing-title-row">
+                    <h3 className="landing-pricing-plan-name">Pro</h3>
+                    <ProBadge size="md" />
+                  </div>
+                  <p className="landing-pricing-price">
+                    <strong>$9</strong>
+                    <span>/ month</span>
+                  </p>
+                  <p className="landing-pricing-summary">
+                    For deep archives, one-tap mobile saving, and connecting
+                    your library to AI tools via MCP.
+                  </p>
+                </div>
+
+                <ul className="landing-pricing-features">
+                  {PRO_PLAN_FEATURES.map((feature) => (
+                    <li key={feature}>
+                      <span
+                        className="landing-pricing-check"
+                        aria-hidden="true"
+                      >
+                        <PricingCheckIcon />
+                      </span>
+                      <span>{feature}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <div className="landing-pricing-card-footer">
+                  <Suspense fallback={<SignedOutPricingCta tier="pro" />}>
+                    <LandingPricingCta tier="pro" />
+                  </Suspense>
+                </div>
+              </article>
+            </div>
+
+            <div className="landing-pricing-footnote">
+              <p>
+                Web billing is powered by Polar (Cards, Apple Pay, and Google
+                Pay); mobile subscriptions are billed through the Apple App
+                Store and Google Play. Cancel anytime.
+              </p>
+              <p className="landing-pricing-founding-note">
+                Early supporters who joined before billing launched receive 1
+                year of Pro free.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section
           id="faq"
           className="landing-section"
           aria-labelledby="faq-heading"
@@ -470,6 +655,7 @@ export default function LandingPage() {
                 <Link href="/library">Library</Link>
                 <Link href="/library?view=import">Import &amp; sync</Link>
                 <a href="#platforms">Platforms</a>
+                <a href="#pricing">Pricing</a>
                 <a href="#faq">FAQ</a>
                 <Link href="/privacy-policy">Privacy Policy</Link>
               </div>

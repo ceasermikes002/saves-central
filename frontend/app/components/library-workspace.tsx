@@ -5,6 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { AllSavesLibrary } from "./all-saves-library";
 import { ImportWorkspace } from "./import-workspace";
 import { LeftNavigation, type WorkspaceView } from "./left-navigation";
+import { clearBillingStatusCache } from "../hooks/use-billing-status";
 import { logoutSession, type AuthUser } from "../lib/auth-api";
 import { platforms, type PlatformId } from "../platforms/platform-registry";
 
@@ -115,6 +116,7 @@ export function LibraryWorkspace({
     setSigningOut(true);
     try {
       await logoutSession();
+      clearBillingStatusCache();
       router.replace("/login");
       router.refresh();
     } catch {

@@ -4,9 +4,11 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { SoundToggle } from "@/components/ui/sound";
+import { useBillingStatus } from "../hooks/use-billing-status";
 import type { AuthUser } from "../lib/auth-api";
 import type { PlatformEntry, PlatformId } from "../platforms/platform-registry";
 import { PlatformIcon } from "./platforms/platform-icon";
+import { ProAvatarPip, ProBadge } from "./pro-badge";
 import { UserAvatar } from "./user-avatar";
 
 export type WorkspaceView = "all" | PlatformId | "import" | "settings";
@@ -40,6 +42,7 @@ export function LeftNavigation({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [libraryExpanded, setLibraryExpanded] = useState(true);
   const navRailRef = useRef<HTMLDivElement | null>(null);
+  const { isPro, isEarlyAdopter } = useBillingStatus(user?.id);
 
   // Keep the active view pill scrolled into view on narrow touch viewports.
   useEffect(() => {
@@ -92,16 +95,24 @@ export function LeftNavigation({
               <button
                 type="button"
                 onClick={() => onSelect("settings")}
-                className="sidebar-mobile-account"
-                aria-label={`${user.name?.trim() || user.email} — Open profile settings`}
-                title="Profile & settings"
+                className={`sidebar-mobile-account${isPro ? " is-pro" : ""}`}
+                aria-label={`${user.name?.trim() || user.email}${isPro ? " (Pro)" : ""} — Open profile settings`}
+                title={isPro ? "Pro member — Profile & settings" : "Profile & settings"}
               >
-                <UserAvatar
-                  user={user}
-                  size={26}
-                  motion="hover"
-                  interactive={false}
-                />
+                <span className="sidebar-mobile-avatar-wrap">
+                  <UserAvatar
+                    user={user}
+                    size={26}
+                    motion="hover"
+                    interactive={false}
+                  />
+                  {isPro ? (
+                    <ProAvatarPip
+                      earlyAdopter={isEarlyAdopter}
+                      className="sidebar-mobile-pro-pip"
+                    />
+                  ) : null}
+                </span>
               </button>
               {onSignOut ? (
                 <button
@@ -226,20 +237,34 @@ export function LeftNavigation({
               type="button"
               onClick={() => onSelect("settings")}
               className="sidebar-account-meta sidebar-account-trigger"
-              aria-label={`${user.name?.trim() || user.email} — Open profile settings`}
-              title={`${user.email} — Open profile settings`}
+              aria-label={`${user.name?.trim() || user.email}${isPro ? " (Pro)" : ""} — Open profile settings`}
+              title={`${user.email}${isPro ? " · Pro" : ""} — Open profile settings`}
             >
-              <span className="sidebar-account-avatar" aria-hidden="true">
+              <span
+                className={`sidebar-account-avatar${isPro ? " is-pro" : ""}`}
+                aria-hidden="true"
+              >
                 <UserAvatar
                   user={user}
                   size={32}
                   motion="hover"
                   interactive={false}
                 />
+                {isPro ? (
+                  <ProAvatarPip
+                    earlyAdopter={isEarlyAdopter}
+                    className="sidebar-collapsed-pro-pip"
+                  />
+                ) : null}
               </span>
               <span className="sidebar-account-copy">
-                <span className="sidebar-account-name">
-                  {user.name?.trim() || user.email}
+                <span className="sidebar-account-name-row">
+                  <span className="sidebar-account-name">
+                    {user.name?.trim() || user.email}
+                  </span>
+                  {isPro ? (
+                    <ProBadge size="sm" earlyAdopter={isEarlyAdopter} />
+                  ) : null}
                 </span>
                 {user.name?.trim() ? (
                   <span className="sidebar-account-email">{user.email}</span>

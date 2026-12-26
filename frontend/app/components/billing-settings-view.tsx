@@ -15,6 +15,9 @@ import {
   type BillingStatusResponse,
   type BillingSubscriptionSummary,
 } from "../lib/billing-api";
+import { publishBillingStatus } from "../hooks/use-billing-status";
+import { ProBadge } from "./pro-badge";
+import { useSettingsUser } from "./settings-shell";
 
 const FREE_FEATURES = [
   "Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok)",
@@ -135,6 +138,7 @@ function CheckIcon() {
 export function BillingSettingsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user } = useSettingsUser();
   const checkoutParam = searchParams.get("checkout");
   const checkoutIdParam = searchParams.get("checkout_id");
   const returningFromCheckout =
@@ -160,6 +164,7 @@ export function BillingSettingsView() {
       const data = await getBillingStatus(signal);
       if (signal?.aborted) return;
       setBilling(data);
+      publishBillingStatus(data, user.id);
     } catch (caught: unknown) {
       if (signal?.aborted) return;
       setLoadError(
@@ -172,7 +177,7 @@ export function BillingSettingsView() {
         setLoading(false);
       }
     }
-  }, []);
+  }, [user.id]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -188,6 +193,7 @@ export function BillingSettingsView() {
         .then((data) => {
           if (controller.signal.aborted) return;
           setBilling(data);
+          publishBillingStatus(data, user.id);
           setNotice(
             data.is_pro
               ? "Welcome to Saves Central Pro — your subscription is active and your limits have been updated."
@@ -221,7 +227,7 @@ export function BillingSettingsView() {
     return () => {
       controller.abort();
     };
-  }, [returningFromCheckout, loadBilling, router]);
+  }, [returningFromCheckout, loadBilling, router, user.id]);
 
   const handleStartCheckout = async () => {
     if (startingCheckout || openingPortal || syncing) return;
@@ -295,6 +301,7 @@ export function BillingSettingsView() {
     try {
       const refreshed = await syncBillingStatus();
       setBilling(refreshed);
+      publishBillingStatus(refreshed, user.id);
       setNotice("Billing status is up to date.");
     } catch (caught: unknown) {
       setActionError(
@@ -406,9 +413,7 @@ export function BillingSettingsView() {
               aria-label="Founding Member discount"
             >
               <div className="billing-callout-head">
-                <Badge variant="outline" className="import-ready-badge">
-                  Founding Member
-                </Badge>
+                <ProBadge size="md" earlyAdopter label="FOUNDING PRO" />
                 <strong>
                   {subscription.discount_percent ?? 100}% off Pro
                   {discountEndLabel ? ` until ${discountEndLabel}` : " for 1 year"}
@@ -509,8 +514,11 @@ export function BillingSettingsView() {
                 <div className="billing-hero-plan">
                   <div className="billing-hero-title-row">
                     <strong className="billing-hero-plan-name">
-                      {billing.is_pro ? "Pro" : "Free"}
+                      {billing.is_pro ? "Saves Central Pro" : "Free"}
                     </strong>
+                    {billing.is_pro ? (
+                      <ProBadge size="md" earlyAdopter={isEarlyAdopter} />
+                    ) : null}
                     {statusBadge && (
                       <Badge
                         variant={statusBadge.variant}
@@ -804,7 +812,10 @@ export function BillingSettingsView() {
               >
                 <div className="billing-plan-head">
                   <div>
-                    <h3 className="billing-plan-name">Pro</h3>
+                    <div className="billing-plan-title-row">
+                      <h3 className="billing-plan-name">Pro</h3>
+                      <ProBadge size="sm" />
+                    </div>
                     <p className="billing-plan-price">
                       <strong>{monthlyPrice}</strong>
                       <span>/mo</span>

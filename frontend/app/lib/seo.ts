@@ -52,7 +52,7 @@ export const SITE_KEYWORDS = [
   "private social saves library",
 ] as const;
 
-export const SITE_UPDATED_AT = "2026-12-20";
+export const SITE_UPDATED_AT = "2026-12-26";
 
 export interface FaqEntry {
   question: string;
@@ -127,7 +127,17 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
   {
     question: "Does Saves Central work with free X accounts or only X Premium?",
     answer:
-      "Saves Central works with both free X accounts and X Premium. X Premium bookmark folders import automatically as collections, while bookmarks from free accounts land in Other where you can organize them into unlimited custom collections.",
+      "Saves Central works with both free X accounts and X Premium—and X OAuth bookmark sync with 14-day auto-refresh is included on the Free plan. X Premium bookmark folders import automatically as collections, while bookmarks from free accounts land in Other where you can organize them into custom collections (up to 5 on Free, unlimited on Pro).",
+  },
+  {
+    question: "What is included in Saves Central Free vs. Pro ($9/month)?",
+    answer:
+      "Saves Central Free ($0 forever) includes unlimited archive imports (Instagram, YouTube, Pinterest, TikTok), X OAuth bookmark sync with 14-day auto-refresh, instant keyword search across all saves, 10 Gemini AI searches per month, and up to 5 manual collections. Saves Central Pro ($9/month) unlocks 200 Gemini AI searches per month, native Mobile Share Sheet saving on iOS and Android, MCP server access for AI assistants, and unlimited manual collections. Early supporters who joined before billing launched receive 1 year of Pro free.",
+  },
+  {
+    question: "How does billing work across web, iOS, and Android?",
+    answer:
+      "Web subscriptions are processed by Polar (supporting major cards, Apple Pay, and Google Pay) with self-serve invoice and cancellation management in Settings → Billing. Mobile subscriptions are billed natively through the Apple App Store or Google Play, and Pro entitlements automatically stay synced across all your devices with double-billing protection.",
   },
   {
     question:
@@ -550,23 +560,44 @@ export function buildLandingJsonLd(): Record<string, unknown> {
         name: SITE_NAME,
         url: SITE_URL,
         applicationCategory: "ProductivityApplication",
-        operatingSystem: "Web",
+        operatingSystem: "Web, iOS, Android",
         inLanguage: "en-US",
         description: SITE_DESCRIPTION,
         publisher: { "@id": `${SITE_URL}/#organization` },
-        offers: {
-          "@type": "Offer",
-          price: "0",
-          priceCurrency: "USD",
-        },
+        offers: [
+          {
+            "@type": "Offer",
+            name: "Saves Central Free",
+            price: "0",
+            priceCurrency: "USD",
+            description:
+              "Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok), X OAuth bookmark sync with 14-day auto-refresh, instant keyword search, 10 Gemini AI searches/month, and up to 5 manual collections.",
+          },
+          {
+            "@type": "Offer",
+            name: "Saves Central Pro",
+            price: "9",
+            priceCurrency: "USD",
+            priceSpecification: {
+              "@type": "UnitPriceSpecification",
+              price: "9",
+              priceCurrency: "USD",
+              billingDuration: 1,
+              unitCode: "MON",
+            },
+            description:
+              "Everything in Free plus 200 Gemini AI searches/month, native Mobile Share Sheet saving on iOS & Android, MCP server access for AI assistants, and unlimited manual collections.",
+          },
+        ],
         featureList: [
           "Import Instagram saved_posts.json and saved_collections.json exports without browser extensions",
           "Automatic mojibake caption repair for Instagram JSON exports",
-          "Sync X (Twitter) bookmarks via official OAuth 2.0 PKCE with 14-day auto-refresh",
+          "Sync X (Twitter) bookmarks via official OAuth 2.0 PKCE with 14-day auto-refresh (included free)",
           "Import YouTube Google Takeout playlist CSVs (Watch later & custom playlists) with automatic title/channel enrichment and privacy-enhanced embeds",
           "Import Pinterest privacy archive pins HTML files with direct image rendering, Story Pin slides, boards, and automatic IP address stripping",
-          "X Premium bookmark folder sync and custom collections for free X accounts",
-          "Unified cross-platform accent-insensitive keyword search and context-aware AI search across captions, titles, authors, hashtags, and collections",
+          "Import TikTok Favorite Videos JSON exports with collection names ready to organize",
+          "Unified cross-platform accent-insensitive keyword search and Gemini AI search (10/month on Free, 200/month on Pro)",
+          "Native iOS and Android Mobile Share Sheet saving and MCP server access for AI assistants on Pro",
           "Private per-user library with signed HTTP-only session cookies and full account deletion",
         ],
       },

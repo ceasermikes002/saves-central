@@ -4119,6 +4119,7 @@ main:focus-visible {
 }
 
 .sidebar-account-avatar {
+  position: relative;
   display: inline-flex;
   width: 32px;
   height: 32px;
@@ -4135,7 +4136,16 @@ main:focus-visible {
   gap: 2px;
 }
 
+.sidebar-account-name-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
 .sidebar-account-name {
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--foreground);
   font-size: 13px;
@@ -8352,11 +8362,10 @@ main:focus-visible {
 }
 
 .billing-callout-founding {
-  border-color: rgba(5, 4, 6, 0.28);
-  border-left: 3px solid var(--brand-accent);
+  border-color: rgba(216, 174, 78, 0.52);
   background: linear-gradient(
     180deg,
-    rgba(180, 248, 26, 0.12) 0%,
+    rgba(246, 220, 148, 0.14) 0%,
     var(--surface) 100%
   );
 }
@@ -8748,5 +8757,387 @@ main:focus-visible {
   .billing-entitlement-pills,
   .billing-plans-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Bespoke Saves Central Pro medallion — obsidian ink + warm champagne gold foil */
+.pro-badge {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid rgba(224, 184, 88, 0.56);
+  border-radius: 999px;
+  background: linear-gradient(180deg, #1b1920 0%, #09080c 100%);
+  color: #f6dc94;
+  font-weight: 700;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  user-select: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 246, 214, 0.24),
+    0 1px 2px rgba(5, 4, 6, 0.14);
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pro-badge.is-sm {
+  height: 17px;
+  gap: 3px;
+  padding: 0 5.5px 0 4.5px;
+  font-size: 9.5px;
+  letter-spacing: 0.085em;
+}
+
+.pro-badge.is-md {
+  height: 22px;
+  gap: 4.5px;
+  padding: 0 8.5px 0 6.5px;
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+}
+
+.pro-badge.is-founding {
+  border-color: rgba(242, 206, 118, 0.78);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 224, 0.32),
+    0 1px 3px rgba(5, 4, 6, 0.16);
+}
+
+.pro-badge-mark {
+  display: block;
+  flex: 0 0 auto;
+  color: #f6dc94;
+}
+
+.pro-badge.is-sm .pro-badge-mark {
+  width: 8.5px;
+  height: 8.5px;
+}
+
+.pro-badge.is-md .pro-badge-mark {
+  width: 10.5px;
+  height: 10.5px;
+}
+
+.pro-badge-label {
+  position: relative;
+  z-index: 1;
+}
+
+/* Delicate champagne specular sheen sweep on hover */
+.pro-badge::after {
+  content: "";
+  position: absolute;
+  inset: -40% auto -40% -70%;
+  width: 55%;
+  background: linear-gradient(
+    112deg,
+    transparent 0%,
+    rgba(255, 245, 214, 0.36) 50%,
+    transparent 100%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .pro-badge:hover,
+  .sidebar-account-trigger:hover .pro-badge {
+    border-color: rgba(245, 214, 134, 0.88);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 248, 224, 0.34),
+      0 2px 6px rgba(5, 4, 6, 0.18);
+  }
+
+  .pro-badge:hover::after,
+  .sidebar-account-trigger:hover .pro-badge::after {
+    transition: transform 540ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform: translateX(340%) skewX(-18deg);
+  }
+}
+
+/* Micro obsidian-and-gold avatar pip for collapsed sidebar & mobile header */
+.pro-avatar-pip {
+  display: inline-grid;
+  width: 14px;
+  height: 14px;
+  place-items: center;
+  border: 1.5px solid var(--surface);
+  border-radius: 999px;
+  background: #0b0a0e;
+  color: #f6dc94;
+  box-shadow: 0 1px 2px rgba(5, 4, 6, 0.22);
+  pointer-events: none;
+}
+
+.pro-avatar-pip.is-founding {
+  box-shadow:
+    0 0 0 1px rgba(224, 184, 88, 0.65),
+    0 1px 2px rgba(5, 4, 6, 0.22);
+}
+
+.pro-avatar-pip-mark {
+  width: 8px;
+  height: 8px;
+  display: block;
+}
+
+.sidebar-collapsed-pro-pip {
+  display: none;
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+}
+
+.sidebar.is-collapsed .sidebar-collapsed-pro-pip {
+  display: inline-grid;
+}
+
+.sidebar.is-collapsed .sidebar-account-avatar.is-pro {
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px rgba(216, 174, 78, 0.72);
+}
+
+.sidebar-mobile-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sidebar-mobile-pro-pip {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 13px;
+  height: 13px;
+}
+
+.sidebar-mobile-pro-pip .pro-avatar-pip-mark {
+  width: 7px;
+  height: 7px;
+}
+
+/* Profile identity plan link & Billing plan title alignment */
+.profile-identity-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.profile-plan-link {
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 140ms ease, opacity 140ms ease;
+}
+
+.profile-plan-link:hover {
+  text-decoration-color: var(--brand-ink);
+}
+
+.billing-plan-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Landing page Pricing section (#pricing) */
+.landing-pricing-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-items: stretch;
+}
+
+.landing-pricing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  padding: 28px 30px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  transition: border-color 180ms ease;
+}
+
+.landing-pricing-card.is-pro {
+  border-color: var(--brand-ink);
+  background: linear-gradient(
+    180deg,
+    rgba(246, 220, 148, 0.14) 0%,
+    var(--surface) 38%
+  );
+}
+
+.landing-pricing-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.landing-pricing-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.landing-pricing-plan-name {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+}
+
+.landing-pricing-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.landing-pricing-price {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.landing-pricing-price strong {
+  color: var(--foreground);
+  font-size: 36px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.landing-pricing-price span {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.landing-pricing-summary {
+  margin: 4px 0 0;
+  max-width: 44ch;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.landing-pricing-features {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.landing-pricing-features li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.landing-pricing-check {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  margin-top: 1px;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--brand-ink);
+}
+
+.landing-pricing-card.is-pro .landing-pricing-check {
+  background: var(--brand-accent);
+}
+
+.landing-pricing-check svg {
+  width: 11px;
+  height: 11px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.2;
+}
+
+.landing-pricing-card-footer {
+  margin-top: auto;
+  padding-top: 8px;
+}
+
+.landing-pricing-cta {
+  width: 100%;
+}
+
+.landing-pricing-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.landing-pricing-footnote p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.landing-pricing-founding-note {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+@media (max-width: 820px) {
+  .landing-pricing-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .landing-pricing-card {
+    padding: 22px 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pro-badge,
+  .pro-badge::after {
+    transition: none;
+  }
+
+  .pro-badge:hover::after,
+  .sidebar-account-trigger:hover .pro-badge::after {
+    transform: translateX(-140%) skewX(-18deg);
   }
 }

@@ -32,6 +32,7 @@ import {
   formatMonthlyPrice,
   formatSubscriptionStatusLabel,
 } from "./formatting";
+import { ProBadge } from "./pro-badge";
 
 interface UsageMeterProps {
   label: string;
@@ -298,16 +299,18 @@ export function BillingScreen(): React.JSX.Element {
       {/* Current Plan Summary */}
       <View style={[styles.planCard, isPro && styles.planCardPro]}>
         <View style={styles.planTopRow}>
-          <View style={[styles.planPill, isPro && styles.planPillPro]}>
-            <Ionicons
-              name={isPro ? "sparkles" : "layers-outline"}
-              size={12}
-              color={colors.ink}
+          {isPro ? (
+            <ProBadge
+              size="md"
+              earlyAdopter={isEarlyAdopter}
+              label={isEarlyAdopter ? "FOUNDING PRO" : "PRO PLAN"}
             />
-            <Text style={styles.planPillText}>
-              {isPro ? "PRO PLAN" : "FREE PLAN"}
-            </Text>
-          </View>
+          ) : (
+            <View style={styles.planPill}>
+              <Ionicons name="layers-outline" size={12} color={colors.ink} />
+              <Text style={styles.planPillText}>FREE PLAN</Text>
+            </View>
+          )}
 
           {subscription ? (
             <View

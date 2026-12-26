@@ -1,6 +1,7 @@
 export * from "./adapter-factory";
 export * from "./billing-screen";
 export * from "./formatting";
+export * from "./pro-badge";
 export * from "./pro-upgrade-card";
 export * from "./revenuecat-adapter";
 export * from "./revenuecat-sdk";

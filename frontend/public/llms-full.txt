@@ -1,14 +1,37 @@
 # Saves Central — Complete Product & Answer-Engine Reference
 
-> Saves Central (https://saves-central.xyz/) is a private, clutter-free web library for importing Instagram saved posts and Reels, syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE, searching across platforms with accent-insensitive matching, and organizing custom collections out of algorithmic feeds.
+> Saves Central (https://saves-central.xyz/) is a private, clutter-free library across Web, iOS, and Android for importing Instagram saved posts and Reels, syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE, importing YouTube Takeout playlists, Pinterest pins, and TikTok Favorite Videos, searching across platforms with keyword or Gemini AI search, and organizing custom collections out of algorithmic feeds.
 
-Last updated: 2026-12-11
+Last updated: 2026-12-26
 
 ---
 
 ## What Saves Central Solves
 
-Social platforms make it easy to bookmark posts and Reels, but difficult to search, export, back up, or browse saved items calmly without getting pulled back into algorithmic feeds. Saves Central gives users a single private archive for their saves across platforms—without browser extensions, DOM scrapers, or password sharing.
+Social platforms make it easy to bookmark posts, videos, and Reels, but difficult to search, export, back up, or browse saved items calmly without getting pulled back into algorithmic feeds. Saves Central gives users a single private archive for their saves across platforms—without browser extensions, DOM scrapers, or password sharing.
+
+## Pricing & Plans
+
+### Free — $0 / month (Forever free)
+- Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok)
+- X OAuth bookmark sync with 14-day auto-refresh (and 24-hour manual refresh)
+- Full-library accent- and case-insensitive keyword search
+- 10 Gemini AI searches / month
+- Up to 5 manual collections (imported/synced collections and playlists do not count toward this limit)
+
+### Pro — $9 / month
+- Everything in Free
+- 200 Gemini AI searches / month
+- Native Mobile Share Sheet saving on iOS and Android
+- MCP server access for connecting your saved library to AI assistants
+- Unlimited manual collections
+
+### Billing & Early Supporters
+- **Web billing:** Powered by Polar (Merchant of Record) supporting major credit/debit cards, Apple Pay, and Google Pay, with self-serve billing & invoice management at `/settings/billing`.
+- **Mobile billing:** Native In-App Purchases via the Apple App Store and Google Play (powered by RevenueCat), with cross-platform entitlement sync and double-billing protection.
+- **Early Supporters:** Accounts created before billing launched automatically receive a Founding Pro grant (100% off for 1 year).
+
+---
 
 ## Supported Platforms
 
@@ -20,9 +43,9 @@ Social platforms make it easy to bookmark posts and Reels, but difficult to sear
   - Repairs recognizable Latin-1 / Windows-1252 mojibake in captions (preserving emojis and accented characters) while keeping raw export JSON intact.
   - Reports discrepancies if a link appears in `saved_collections.json` without a matching entry in `saved_posts.json`.
   - Preserves exported Instagram collections as protected source collections while routing uncollected saves into `Other`.
-  - Dedicated desktop viewer with Instagram post/Reel embeds, captions, hashtags, creator info, and direct permalinks.
+  - Dedicated viewer with Instagram post/Reel embeds, captions, hashtags, creator info, and direct permalinks.
 
-### X / Twitter (Available)
+### X / Twitter (Available — Included Free)
 - **Method:** Official X OAuth 2.0 PKCE read-only authorization (`bookmark.read`, `tweet.read`, `users.read`, `offline.access`).
 - **Sync limits & cadence:**
   - Imports up to X's Bookmarks API v2 limit of the 800 most recent bookmarks on initial connection.
@@ -31,63 +54,61 @@ Social platforms make it easy to bookmark posts and Reels, but difficult to sear
   - Captures long-form Note Tweets, media previews, authors, handles, and deduplicated hashtags.
 - **X Free vs. X Premium:**
   - X Premium bookmark folders import automatically as collections.
-  - Free X accounts (which do not have native X folders) work seamlessly—bookmarks land in `Other`, where users can organize them into custom collections.
+  - Free X accounts work seamlessly—bookmarks land in `Other`, where users can organize them into custom collections.
 - **Security:** OAuth access and refresh tokens are encrypted at rest with AES-256-GCM. Disconnecting X clears stored tokens while retaining already-imported bookmarks.
 
-### TikTok (Planned)
-- Planned JSON export importer and dedicated post viewer.
+### YouTube (Available)
+- **Method:** Google Takeout playlist CSVs (`playlists.csv` and `*-videos.csv`, such as `Watch later-videos.csv`).
+- **Capabilities:** Deduplicates videos across playlists, enriches missing video titles and channel names via keyless YouTube oEmbed, and embeds a privacy-enhanced player (`youtube-nocookie.com`).
+
+### Pinterest (Available)
+- **Method:** Official Pinterest privacy archive HTML exports (`pinterest/pins/0001.html`, …) plus optional Pinterest API v5 OAuth 2.0 board/pin sync.
+- **Capabilities:** Maps boards to collections, renders high-resolution `i.pinimg.com` images and multi-slide Story Pins directly, strips export IP addresses automatically, and preserves secret or unavailable pins with subtle badges.
+
+### TikTok (Available)
+- **Method:** Official TikTok JSON data download (`user_data_tiktok.json`).
+- **Capabilities:** Imports Favorite Videos and Favorite Collection names. Because TikTok omits video-to-collection links in its export, favorites start in `Other` ready to be organized into those collections.
 
 ---
 
 ## Core Capabilities
 
-### All Saves & Accent-Insensitive Search
-- Unified cross-platform feed combining Instagram saves and X bookmarks in one view.
-- Filter by platform (`All`, `Instagram`, `X`) or search across captions, post titles, creator names, handles, hashtags, and collection names.
-- Case-insensitive and accent-insensitive matching (`cafe` matches `Café`, `resume` matches `résumé`, `kyoto` matches `Kyotó`).
-- Keyboard shortcuts: `/` focuses search; Left and Right arrow keys step through posts.
+### All Saves, Keyword Search & Gemini AI Search
+- Unified cross-platform feed combining Instagram, X, YouTube, Pinterest, and TikTok saves in one view.
+- Instant case- and accent-insensitive keyword search (`cafe` matches `Café`, `resume` matches `résumé`) across captions, titles, creator names, handles, hashtags, and collection names.
+- Context-aware Gemini AI Search for natural-language questions across your library (10 searches/month on Free, 200/month on Pro).
+- Keyboard shortcuts on web: `/` focuses search; Left and Right arrow keys step through posts.
 
 ### Custom Collections & `Other` Triage
-- **What `Other` means:** Saved Instagram posts and X bookmarks that do not belong to any collection yet.
-- **Organizer workbench (`/settings/instagram`, `/settings/x`):**
-  - Create, rename, and delete custom collections (with emoji, reserved-name, and near-duplicate validation).
+- **What `Other` means:** Saved items that do not belong to any collection, playlist, or board yet.
+- **Organizer workbench (`/settings/instagram`, `/settings/x`, `/settings/youtube`, `/settings/pinterest`, `/settings/tiktok`):**
+  - Create, rename, and delete custom collections (up to 5 manual collections on Free, unlimited on Pro; imported/synced collections never count toward the Free cap).
   - Exported/synced platform collections remain protected from accidental rename or deletion.
-  - Move individual rows with explicit per-row collection pickers or select multiple items for bulk moves.
-  - One-click Undo returns manually moved items to `Other`.
+  - Move individual rows or select multiple items for bulk moves with one-click Undo back to `Other`.
   - Deleting a custom collection never deletes saved posts—any post with no other collection returns safely to `Other`.
-  - Custom collections and manual assignments survive future Instagram re-imports and 14-day X syncs.
+
+### Native Mobile App & Share Sheet (Pro)
+- Standalone React Native / Expo iOS and Android client sharing the same account and library.
+- Pro subscribers unlock instant saving via the native iOS & Android Share Sheet from Instagram, X, YouTube, Pinterest, TikTok, and browsers.
 
 ### Privacy, Authentication & Account Control
-- Email/password accounts backed by PostgreSQL (`rs-auth`) with signed HTTP-only `SameSite=Lax` session cookies.
-- Email verification (with single-use links and 60-second resend cooldown) and password recovery (forgot/reset password revoking all existing sessions).
-- Strict per-user database isolation on every library, collection, import, and sync endpoint.
+- Email/password accounts backed by PostgreSQL (`rs-auth`) with signed HTTP-only `SameSite=Lax` session cookies on web and SecureStore Bearer tokens on mobile.
+- Email verification (with single-use links and 60-second resend cooldown) and password recovery (revoking all existing sessions).
+- Strict per-user database isolation on every library, collection, import, sync, and billing endpoint.
 - No third-party tracking scripts or ad feeds.
-- Users can update their display name or permanently delete their account and all stored saves from `/settings/profile`.
-
----
-
-## Frequently Asked Questions
-
-**Q: Does Saves Central require a browser extension or my Instagram password?**
-A: No. Instagram saves are imported using Instagram's official JSON export files (`saved_posts.json` and `saved_collections.json`), and X connects via official OAuth 2.0 PKCE.
-
-**Q: Can I use Saves Central with a free X account?**
-A: Yes. X Premium bookmark folders import automatically, and free-account bookmarks land in `Other` where you can organize them into custom collections.
-
-**Q: How does Saves Central handle duplicate saves when I re-import Instagram exports?**
-A: Re-importing deduplicates existing posts automatically, preserves your custom collections and manual moves, and adds any newly saved posts.
-
-**Q: What happens to my saved posts if I delete a custom collection or disconnect X?**
-A: Deleting a custom collection returns its posts to `Other` without deleting any saved items. Disconnecting X clears your OAuth tokens while keeping previously synced bookmarks in your library.
+- Full display name/avatar customization and permanent account deletion from `/settings/profile`.
 
 ---
 
 ## Public URLs
 
-- Home: https://saves-central.xyz/
+- Home & Pricing: https://saves-central.xyz/ (`https://saves-central.xyz/#pricing`)
 - Guides Index: https://saves-central.xyz/guides
 - Export Instagram Saved Posts Guide: https://saves-central.xyz/guides/export-instagram-saved-posts
 - Sync X Bookmarks Guide: https://saves-central.xyz/guides/sync-x-bookmarks
+- Export YouTube Playlists Guide: https://saves-central.xyz/guides/export-youtube-playlists
+- Export Pinterest Pins Guide: https://saves-central.xyz/guides/export-pinterest-pins
 - Organize Social Media Saves Guide: https://saves-central.xyz/guides/organize-social-media-saves
+- Privacy Policy: https://saves-central.xyz/privacy-policy
 - Sitemap: https://saves-central.xyz/sitemap.xml
 - Short LLM Index: https://saves-central.xyz/llms.txt

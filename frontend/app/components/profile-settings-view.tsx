@@ -24,8 +24,10 @@ import {
 } from "../lib/avatar";
 import { AvatarCustomizer } from "./avatar-customizer";
 import { PasswordInput } from "./password-input";
+import { ProBadge } from "./pro-badge";
 import { useSettingsUser } from "./settings-shell";
 import { UserAvatar } from "./user-avatar";
+import { useBillingStatus } from "../hooks/use-billing-status";
 
 const MAX_DISPLAY_NAME_LENGTH = 80;
 const DELETE_CONFIRMATION_WORD = "DELETE";
@@ -154,6 +156,9 @@ export function ProfileSettingsView() {
   };
 
   const activeUser = overview?.user ?? user;
+  const { isPro, isEarlyAdopter, loaded: billingLoaded } = useBillingStatus(
+    activeUser.id,
+  );
   const hasPassword = overview?.hasPassword ?? true;
   const memberSince = formatMemberDate(overview?.user.createdAt ?? null);
   const countFormatter = new Intl.NumberFormat();
@@ -270,6 +275,9 @@ export function ProfileSettingsView() {
             <div className="profile-identity-copy">
               <div className="profile-identity-name-row">
                 <strong>{activeUser.name?.trim() || activeUser.email}</strong>
+                {isPro ? (
+                  <ProBadge size="md" earlyAdopter={isEarlyAdopter} />
+                ) : null}
                 <Badge
                   variant="outline"
                   className={
@@ -281,7 +289,21 @@ export function ProfileSettingsView() {
                   {activeUser.emailVerifiedAt ? "Verified" : "Unverified"}
                 </Badge>
               </div>
-              <span className="profile-identity-email">{activeUser.email}</span>
+              <div className="profile-identity-meta-row">
+                <span className="profile-identity-email">{activeUser.email}</span>
+                {billingLoaded ? (
+                  <Link
+                    href="/settings/billing"
+                    className="profile-plan-link"
+                  >
+                    {isPro
+                      ? isEarlyAdopter
+                        ? "Founding Pro · Manage plan"
+                        : "Pro plan · Manage billing"
+                      : "Free plan · Upgrade to Pro"}
+                  </Link>
+                ) : null}
+              </div>
             </div>
             <Button
               type="button"
