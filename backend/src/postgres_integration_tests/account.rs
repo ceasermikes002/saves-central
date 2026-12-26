@@ -3,6 +3,7 @@ use super::{
 };
 use crate::{
     auth,
+    billing::BillingService,
     config::{self, DEFAULT_FRONTEND_URL},
     db, email,
     platforms::x::crypto::TokenCipher,
@@ -40,6 +41,7 @@ async fn verifies_account_profile_and_deletion_flow() {
                 x_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
                 ai_search_client: None,
+                billing: BillingService::disabled_for_test(),
             };
             let app = build_app(app_state, auth_state, config::DEFAULT_MAX_IMPORT_BODY_BYTES);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

@@ -1,0 +1,852 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Loader } from "@/components/ui/loader";
+import { Progress } from "@/components/ui/progress";
+import {
+  BillingApiError,
+  createBillingCheckout,
+  createBillingPortalSession,
+  getBillingStatus,
+  syncBillingStatus,
+  type BillingStatusResponse,
+  type BillingSubscriptionSummary,
+} from "../lib/billing-api";
+
+const FREE_FEATURES = [
+  "Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok)",
+  "X & Pinterest OAuth sync",
+  "Full-library keyword search",
+  "10 Gemini AI searches / month",
+  "Up to 5 manual collections",
+] as const;
+
+const PRO_FEATURES = [
+  "Everything in Free",
+  "200 Gemini AI searches / month",
+  "Mobile app share-sheet saving",
+  "MCP server access",
+  "Unlimited manual collections",
+] as const;
+
+function formatDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(
+    parsed,
+  );
+}
+
+function formatMonthlyPrice(cents: number, currency: string): string {
+  const amount = cents / 100;
+  const isWhole = cents % 100 === 0;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+      minimumFractionDigits: isWhole ? 0 : 2,
+      maximumFractionDigits: isWhole ? 0 : 2,
+    }).format(amount);
+  } catch {
+    return `$${isWhole ? amount.toFixed(0) : amount.toFixed(2)}`;
+  }
+}
+
+function formatPlatformName(platform: string | null | undefined): string {
+  if (platform === "ios") return "Apple App Store";
+  if (platform === "android") return "Google Play";
+  if (platform === "early_adopter") return "Founding Member grant";
+  return "web billing";
+}
+
+function getStatusBadge(
+  status: BillingStatusResponse,
+): { label: string; className?: string; variant: "outline" | "destructive" } {
+  const sub = status.subscription;
+  if (!sub) {
+    return status.is_pro
+      ? { label: "Active", className: "import-ready-badge", variant: "outline" }
+      : { label: "Free plan", variant: "outline" };
+  }
+
+  if (sub.status === "past_due") {
+    return { label: "Past due", variant: "destructive" };
+  }
+  if (sub.status === "canceled") {
+    return { label: "Canceled", className: "import-ext-badge", variant: "outline" };
+  }
+  if (sub.status === "expired") {
+    return { label: "Expired", className: "import-ext-badge", variant: "outline" };
+  }
+  if (sub.cancel_at_period_end) {
+    return {
+      label: "Cancels at period end",
+      className: "import-warning-badge",
+      variant: "outline",
+    };
+  }
+  if (sub.status === "trialing") {
+    return { label: "Trialing", className: "import-ready-badge", variant: "outline" };
+  }
+  return { label: "Active", className: "import-ready-badge", variant: "outline" };
+}
+
+function isManagedOnMobileStore(
+  subscription: BillingSubscriptionSummary | null,
+): "ios" | "android" | null {
+  if (!subscription) return null;
+  if (
+    subscription.management_platform === "ios" ||
+    subscription.provider === "apple"
+  ) {
+    return "ios";
+  }
+  if (
+    subscription.management_platform === "android" ||
+    subscription.provider === "google"
+  ) {
+    return "android";
+  }
+  return null;
+}
+
+function clampPercent(used: number, limit: number): number {
+  if (limit <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((used / limit) * 100)));
+}
+
+function CheckIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none">
+      <path d="M3.5 8.5 6.5 11.5 12.5 4.5" />
+    </svg>
+  );
+}
+
+/**
+ * Subscription, usage, and plan comparison view rendered at `/settings/billing`.
+ * Coordinates Polar hosted checkout, Customer Portal redirects, post-checkout sync,
+ * Founding Member discount notices, and cross-platform App Store / Google Play guards.
+ */
+export function BillingSettingsView() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const checkoutParam = searchParams.get("checkout");
+  const checkoutIdParam = searchParams.get("checkout_id");
+  const returningFromCheckout =
+    checkoutParam === "success" || Boolean(checkoutIdParam);
+
+  const [billing, setBilling] = useState<BillingStatusResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [syncing, setSyncing] = useState(false);
+  const [startingCheckout, setStartingCheckout] = useState(false);
+  const [openingPortal, setOpeningPortal] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const checkoutSyncHandledRef = useRef(false);
+  const countFormatter = useMemo(() => new Intl.NumberFormat(), []);
+
+  const loadBilling = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await getBillingStatus(signal);
+      if (signal?.aborted) return;
+      setBilling(data);
+    } catch (caught: unknown) {
+      if (signal?.aborted) return;
+      setLoadError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not load billing status.",
+      );
+    } finally {
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    if (returningFromCheckout && !checkoutSyncHandledRef.current) {
+      checkoutSyncHandledRef.current = true;
+      setLoading(true);
+      setSyncing(true);
+      setLoadError(null);
+      setActionError(null);
+
+      syncBillingStatus({ provider: "polar" }, controller.signal)
+        .then((data) => {
+          if (controller.signal.aborted) return;
+          setBilling(data);
+          setNotice(
+            data.is_pro
+              ? "Welcome to Saves Central Pro — your subscription is active and your limits have been updated."
+              : "Checkout completed. We're finalizing your subscription with Polar — click Refresh status in a moment if Pro hasn't appeared yet.",
+          );
+          router.replace("/settings/billing", { scroll: false });
+        })
+        .catch(async (caught: unknown) => {
+          if (controller.signal.aborted) return;
+          setActionError(
+            caught instanceof Error
+              ? caught.message
+              : "Checkout finished, but we couldn't sync your status automatically. Click Refresh status to retry.",
+          );
+          router.replace("/settings/billing", { scroll: false });
+          await loadBilling(controller.signal);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setSyncing(false);
+            setLoading(false);
+          }
+        });
+
+      return () => {
+        controller.abort();
+      };
+    }
+
+    void loadBilling(controller.signal);
+    return () => {
+      controller.abort();
+    };
+  }, [returningFromCheckout, loadBilling, router]);
+
+  const handleStartCheckout = async () => {
+    if (startingCheckout || openingPortal || syncing) return;
+
+    setStartingCheckout(true);
+    setActionError(null);
+    setNotice(null);
+
+    try {
+      const origin = window.location.origin;
+      // Keep `{CHECKOUT_ID}` unencoded so Polar replaces the placeholder dynamically on redirect.
+      const successUrl = `${origin}/settings/billing?checkout=success&checkout_id={CHECKOUT_ID}`;
+      const returnUrl = `${origin}/settings/billing`;
+      const session = await createBillingCheckout({
+        success_url: successUrl,
+        return_url: returnUrl,
+      });
+      window.location.assign(session.checkout_url);
+    } catch (caught: unknown) {
+      setStartingCheckout(false);
+      if (caught instanceof BillingApiError && caught.status === 409) {
+        if (caught.code === "managed_on_other_platform") {
+          setActionError(
+            `Your subscription is already managed via ${formatPlatformName(caught.managementPlatform)}. Manage it from your device settings to avoid duplicate billing.`,
+          );
+          return;
+        }
+        if (caught.code === "already_subscribed") {
+          setActionError(
+            caught.message ||
+              "You already have an active Pro subscription. Refresh status or use Manage Billing & Invoices.",
+          );
+          return;
+        }
+      }
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not start checkout. Please try again.",
+      );
+    }
+  };
+
+  const handleOpenPortal = async () => {
+    if (openingPortal || startingCheckout || syncing) return;
+
+    setOpeningPortal(true);
+    setActionError(null);
+    setNotice(null);
+
+    try {
+      const portal = await createBillingPortalSession();
+      window.location.assign(portal.portal_url);
+    } catch (caught: unknown) {
+      setOpeningPortal(false);
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not open the Polar billing portal.",
+      );
+    }
+  };
+
+  const handleRefreshStatus = async () => {
+    if (syncing || startingCheckout || openingPortal) return;
+
+    setSyncing(true);
+    setActionError(null);
+    setNotice(null);
+
+    try {
+      const refreshed = await syncBillingStatus();
+      setBilling(refreshed);
+      setNotice("Billing status is up to date.");
+    } catch (caught: unknown) {
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not refresh billing status.",
+      );
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const busy = syncing || startingCheckout || openingPortal;
+  const subscription = billing?.subscription ?? null;
+  const mobileStore = isManagedOnMobileStore(subscription);
+  const isEarlyAdopter = subscription?.provider === "early_adopter";
+  const isPolarManaged = subscription?.provider === "polar";
+  const monthlyPrice = billing
+    ? formatMonthlyPrice(billing.price_monthly_cents, billing.currency)
+    : "$9";
+
+  const periodEndLabel = formatDate(subscription?.current_period_end);
+  const discountEndLabel = formatDate(
+    subscription?.discount_ends_at ?? subscription?.current_period_end,
+  );
+  const aiResetLabel = formatDate(billing?.entitlements.ai_search_resets_at);
+  const statusBadge = billing ? getStatusBadge(billing) : null;
+
+  const canCheckoutOnWeb = Boolean(
+    billing &&
+      !billing.is_pro &&
+      !mobileStore &&
+      billing.providers.web_checkout_enabled,
+  );
+
+  const canOpenPolarPortal = Boolean(
+    billing &&
+      billing.providers.web_portal_enabled &&
+      (isPolarManaged || isEarlyAdopter),
+  );
+
+  const aiUsed = billing?.entitlements.ai_search_used ?? 0;
+  const aiLimit = billing?.entitlements.ai_search_limit ?? 10;
+  const aiRemaining = billing?.entitlements.ai_search_remaining ?? 0;
+  const aiPercent = clampPercent(aiUsed, aiLimit);
+
+  const manualCollectionsUsed =
+    billing?.entitlements.manual_collections_used ?? 0;
+  const manualCollectionsLimit =
+    billing?.entitlements.manual_collections_limit ?? null;
+  const manualCollectionsPercent =
+    manualCollectionsLimit !== null
+      ? clampPercent(manualCollectionsUsed, manualCollectionsLimit)
+      : 0;
+
+  return (
+    <div className="settings-workbench billing-workbench">
+      {notice && (
+        <p className="import-notice billing-status-banner" role="status">
+          {notice}
+        </p>
+      )}
+      {actionError && (
+        <p className="import-error" role="alert">
+          {actionError}
+        </p>
+      )}
+      {loadError && !billing && (
+        <div className="settings-card">
+          <p className="import-error" role="alert">
+            {loadError}
+          </p>
+          <div className="billing-actions-row">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void loadBilling()}
+            >
+              Try again
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {loading && !billing ? (
+        <section className="settings-section" aria-label="Loading billing status">
+          <div className="settings-card">
+            <div className="x-import-loading" role="status" aria-live="polite">
+              <Loader
+                variant="dots"
+                size={18}
+                speed={1}
+                label="Loading billing details…"
+              />
+              <span>
+                {syncing
+                  ? "Syncing your subscription with Polar…"
+                  : "Loading your plan and usage…"}
+              </span>
+            </div>
+          </div>
+        </section>
+      ) : billing ? (
+        <>
+          {isEarlyAdopter && (
+            <section
+              className="billing-callout billing-callout-founding"
+              aria-label="Founding Member discount"
+            >
+              <div className="billing-callout-head">
+                <Badge variant="outline" className="import-ready-badge">
+                  Founding Member
+                </Badge>
+                <strong>
+                  {subscription.discount_percent ?? 100}% off Pro
+                  {discountEndLabel ? ` until ${discountEndLabel}` : " for 1 year"}
+                </strong>
+              </div>
+              <p className="billing-callout-copy">
+                Thank you for joining Saves Central early. You have full Pro
+                access at no charge
+                {discountEndLabel ? ` through ${discountEndLabel}` : ""}. You
+                can add a payment method or manage your renewal via Polar
+                anytime before your discount ends.
+              </p>
+              {(billing.providers.web_portal_enabled ||
+                billing.providers.web_checkout_enabled) && (
+                <div className="billing-actions-row">
+                  {billing.providers.web_portal_enabled ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void handleOpenPortal()}
+                    >
+                      {openingPortal
+                        ? "Opening Polar portal…"
+                        : "Add payment method & manage renewal"}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => void handleStartCheckout()}
+                    >
+                      {startingCheckout
+                        ? "Redirecting to Polar…"
+                        : "Set up Polar renewal"}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {mobileStore && (
+            <section
+              className="billing-callout billing-callout-mobile"
+              aria-label="Mobile store subscription notice"
+            >
+              <div className="billing-callout-head">
+                <Badge variant="outline" className="import-warning-badge">
+                  {mobileStore === "ios"
+                    ? "Apple App Store"
+                    : "Google Play"}
+                </Badge>
+                <strong>
+                  Managed via{" "}
+                  {mobileStore === "ios" ? "Apple App Store" : "Google Play"}
+                </strong>
+              </div>
+              <p className="billing-callout-copy">
+                {mobileStore === "ios"
+                  ? "Your Saves Central Pro subscription is billed through Apple. Manage, renew, or cancel your subscription in your Apple device settings (Settings → Apple Account → Subscriptions). Web checkout is disabled to prevent duplicate billing."
+                  : "Your Saves Central Pro subscription is billed through Google Play. Manage, renew, or cancel your subscription in the Google Play Store under Payments & subscriptions. Web checkout is disabled to prevent duplicate billing."}
+              </p>
+            </section>
+          )}
+
+          <section
+            className="settings-section"
+            aria-labelledby="billing-current-plan-heading"
+          >
+            <div className="settings-section-header">
+              <h2
+                id="billing-current-plan-heading"
+                className="settings-section-title"
+              >
+                Current plan
+              </h2>
+              <span className="settings-section-hint">
+                {billing.is_pro
+                  ? subscription?.provider === "polar"
+                    ? "Billed via Polar"
+                    : subscription?.provider === "early_adopter"
+                      ? "Founding Member access"
+                      : mobileStore === "ios"
+                        ? "Billed via Apple App Store"
+                        : mobileStore === "android"
+                          ? "Billed via Google Play"
+                          : "Pro access"
+                  : "No active subscription"}
+              </span>
+            </div>
+
+            <div className="settings-card billing-hero-card">
+              <div className="billing-hero-top">
+                <div className="billing-hero-plan">
+                  <div className="billing-hero-title-row">
+                    <strong className="billing-hero-plan-name">
+                      {billing.is_pro ? "Pro" : "Free"}
+                    </strong>
+                    {statusBadge && (
+                      <Badge
+                        variant={statusBadge.variant}
+                        className={statusBadge.className}
+                      >
+                        {statusBadge.label}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="billing-hero-price">
+                    {billing.is_pro ? (
+                      <>
+                        <span>{monthlyPrice}</span>
+                        <span className="billing-hero-price-unit">/month</span>
+                        {isEarlyAdopter && (
+                          <span className="billing-hero-price-note">
+                            {" "}
+                            ({subscription.discount_percent ?? 100}% off active)
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span>{formatMonthlyPrice(0, billing.currency)}</span>
+                        <span className="billing-hero-price-unit">/month</span>
+                      </>
+                    )}
+                  </p>
+                </div>
+
+                {periodEndLabel && billing.is_pro && (
+                  <div className="billing-hero-date">
+                    <span className="billing-hero-date-label">
+                      {isEarlyAdopter
+                        ? "Discount ends"
+                        : subscription?.cancel_at_period_end
+                          ? "Access ends"
+                          : "Next renewal"}
+                    </span>
+                    <strong className="billing-hero-date-value">
+                      {isEarlyAdopter
+                        ? (discountEndLabel ?? periodEndLabel)
+                        : periodEndLabel}
+                    </strong>
+                  </div>
+                )}
+              </div>
+
+              <p className="billing-hero-description">
+                {billing.is_pro
+                  ? subscription?.status === "past_due"
+                    ? "Your latest payment didn't go through. Update your payment method in the billing portal to avoid losing Pro access."
+                    : subscription?.cancel_at_period_end && periodEndLabel
+                      ? `Your subscription is set to cancel on ${periodEndLabel}. You'll keep Pro access until then.`
+                      : isEarlyAdopter
+                        ? "You have full Saves Central Pro access with 200 monthly AI searches, unlimited manual collections, mobile share-sheet saving, and MCP server access."
+                        : "You have full Saves Central Pro access across web, mobile share-sheet saving, and MCP."
+                  : `Upgrade to Pro (${monthlyPrice}/month) for 200 monthly Gemini AI searches, unlimited manual collections, mobile share-sheet saving, and MCP server access.`}
+              </p>
+
+              <div className="billing-actions-row">
+                {!billing.is_pro && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy || !canCheckoutOnWeb}
+                    onClick={() => void handleStartCheckout()}
+                    className="import-primary-button"
+                  >
+                    {startingCheckout
+                      ? "Redirecting to checkout…"
+                      : mobileStore
+                        ? `Managed via ${formatPlatformName(mobileStore)}`
+                        : `Upgrade to Pro — ${monthlyPrice}/mo`}
+                  </Button>
+                )}
+
+                {canOpenPolarPortal && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void handleOpenPortal()}
+                  >
+                    {openingPortal
+                      ? "Opening billing portal…"
+                      : "Manage Billing & Invoices"}
+                  </Button>
+                )}
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => void handleRefreshStatus()}
+                >
+                  {syncing ? "Refreshing…" : "Refresh status"}
+                </Button>
+              </div>
+
+              {!billing.is_pro &&
+                !mobileStore &&
+                !billing.providers.web_checkout_enabled && (
+                  <p className="settings-field-hint">
+                    Web checkout is currently unavailable in this environment.
+                  </p>
+                )}
+            </div>
+          </section>
+
+          <section
+            className="settings-section"
+            aria-labelledby="billing-usage-heading"
+          >
+            <div className="settings-section-header">
+              <h2 id="billing-usage-heading" className="settings-section-title">
+                Usage &amp; entitlements
+              </h2>
+              {aiResetLabel && (
+                <span className="settings-section-hint">
+                  AI quota resets {aiResetLabel}
+                </span>
+              )}
+            </div>
+
+            <div className="settings-card billing-usage-card">
+              <div className="billing-meter">
+                <div className="billing-meter-head">
+                  <strong>Gemini AI Search</strong>
+                  <span className="billing-meter-numbers">
+                    {countFormatter.format(aiUsed)} /{" "}
+                    {countFormatter.format(aiLimit)} used
+                    <span className="billing-meter-sub">
+                      {" "}
+                      ({countFormatter.format(aiRemaining)} left)
+                    </span>
+                  </span>
+                </div>
+                <Progress
+                  value={aiPercent}
+                  aria-label="Gemini AI Search monthly usage"
+                  className="billing-progress"
+                />
+                <p className="settings-field-hint">
+                  {aiResetLabel
+                    ? `Resets monthly on ${aiResetLabel}.`
+                    : "Resets at the start of each billing month."}
+                </p>
+              </div>
+
+              <div className="billing-meter billing-meter-divider">
+                <div className="billing-meter-head">
+                  <strong>Manual collections</strong>
+                  <span className="billing-meter-numbers">
+                    {manualCollectionsLimit !== null ? (
+                      <>
+                        {countFormatter.format(manualCollectionsUsed)} /{" "}
+                        {countFormatter.format(manualCollectionsLimit)} used
+                      </>
+                    ) : (
+                      <>
+                        {countFormatter.format(manualCollectionsUsed)} created
+                        <Badge
+                          variant="outline"
+                          className="import-ready-badge billing-inline-badge"
+                        >
+                          Unlimited
+                        </Badge>
+                      </>
+                    )}
+                  </span>
+                </div>
+                {manualCollectionsLimit !== null ? (
+                  <>
+                    <Progress
+                      value={manualCollectionsPercent}
+                      aria-label="Manual collections usage"
+                      className="billing-progress"
+                    />
+                    <p className="settings-field-hint">
+                      Free includes up to{" "}
+                      {countFormatter.format(manualCollectionsLimit)} custom
+                      collections. Imported collections and playlists never
+                      count toward this limit.
+                    </p>
+                  </>
+                ) : (
+                  <p className="settings-field-hint">
+                    Create as many custom collections as you need across every
+                    platform.
+                  </p>
+                )}
+              </div>
+
+              <div className="billing-entitlement-pills">
+                <div className="billing-entitlement-row">
+                  <span>X &amp; Pinterest OAuth sync</span>
+                  <Badge
+                    variant="outline"
+                    className={
+                      billing.entitlements.x_oauth_enabled
+                        ? "import-ready-badge"
+                        : "import-ext-badge"
+                    }
+                  >
+                    {billing.entitlements.x_oauth_enabled
+                      ? "Included"
+                      : "Unavailable"}
+                  </Badge>
+                </div>
+                <div className="billing-entitlement-row">
+                  <span>Mobile share-sheet saving</span>
+                  <Badge
+                    variant="outline"
+                    className={
+                      billing.entitlements.mobile_share_enabled
+                        ? "import-ready-badge"
+                        : "import-ext-badge"
+                    }
+                  >
+                    {billing.entitlements.mobile_share_enabled
+                      ? "Included"
+                      : "Pro"}
+                  </Badge>
+                </div>
+                <div className="billing-entitlement-row">
+                  <span>MCP server access</span>
+                  <Badge
+                    variant="outline"
+                    className={
+                      billing.entitlements.mcp_enabled
+                        ? "import-ready-badge"
+                        : "import-ext-badge"
+                    }
+                  >
+                    {billing.entitlements.mcp_enabled ? "Included" : "Pro"}
+                  </Badge>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section
+            className="settings-section"
+            aria-labelledby="billing-compare-heading"
+          >
+            <div className="settings-section-header">
+              <h2
+                id="billing-compare-heading"
+                className="settings-section-title"
+              >
+                Compare plans
+              </h2>
+              <span className="settings-section-hint">
+                Simple monthly pricing, cancel anytime
+              </span>
+            </div>
+
+            <div className="billing-plans-grid">
+              <div
+                className={`billing-plan-card${!billing.is_pro ? " is-current" : ""}`}
+              >
+                <div className="billing-plan-head">
+                  <div>
+                    <h3 className="billing-plan-name">Free</h3>
+                    <p className="billing-plan-price">
+                      <strong>{formatMonthlyPrice(0, billing.currency)}</strong>
+                      <span>/mo</span>
+                    </p>
+                  </div>
+                  {!billing.is_pro && (
+                    <Badge variant="outline">Current plan</Badge>
+                  )}
+                </div>
+                <ul className="billing-feature-list">
+                  {FREE_FEATURES.map((feature) => (
+                    <li key={feature}>
+                      <span className="billing-feature-check">
+                        <CheckIcon />
+                      </span>
+                      <span>{feature}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div
+                className={`billing-plan-card is-pro${billing.is_pro ? " is-current" : ""}`}
+              >
+                <div className="billing-plan-head">
+                  <div>
+                    <h3 className="billing-plan-name">Pro</h3>
+                    <p className="billing-plan-price">
+                      <strong>{monthlyPrice}</strong>
+                      <span>/mo</span>
+                    </p>
+                  </div>
+                  <Badge variant="outline" className="import-ready-badge">
+                    {billing.is_pro ? "Current plan" : "Recommended"}
+                  </Badge>
+                </div>
+                <ul className="billing-feature-list">
+                  {PRO_FEATURES.map((feature) => (
+                    <li key={feature}>
+                      <span className="billing-feature-check">
+                        <CheckIcon />
+                      </span>
+                      <span>{feature}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                {!billing.is_pro && (
+                  <div className="billing-plan-cta">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busy || !canCheckoutOnWeb}
+                      onClick={() => void handleStartCheckout()}
+                      className="import-primary-button billing-plan-cta-button"
+                    >
+                      {startingCheckout
+                        ? "Redirecting to checkout…"
+                        : mobileStore
+                          ? `Managed via ${formatPlatformName(mobileStore)}`
+                          : `Upgrade to Pro — ${monthlyPrice}/mo`}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+        </>
+      ) : null}
+    </div>
+  );
+}

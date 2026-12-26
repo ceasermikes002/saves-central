@@ -196,3 +196,70 @@ export interface ManualImportStatus {
   importedCollections: number | null;
   totalSavedItems: number;
 }
+
+export type BillingPlan = "free" | "pro";
+
+export type BillingProvider = "polar" | "apple" | "google" | "early_adopter";
+
+export type SubscriptionStatus =
+  | "active"
+  | "trialing"
+  | "past_due"
+  | "canceled"
+  | "expired";
+
+export type ManagementPlatform = "web" | "ios" | "android" | "early_adopter";
+
+export type BillingSyncProvider = "polar" | "revenuecat";
+
+export type BillingErrorCode =
+  | "pro_required"
+  | "ai_search_limit_reached"
+  | "manual_collection_limit_reached";
+
+export type BillingFeature =
+  | "mobile_share"
+  | "ai_search"
+  | "manual_collections"
+  | "mcp";
+
+export interface BillingSubscriptionSummary {
+  id: string;
+  provider: BillingProvider;
+  status: SubscriptionStatus;
+  currentPeriodStart: string | null;
+  currentPeriodEnd: string | null;
+  cancelAtPeriodEnd: boolean;
+  discountPercent: number | null;
+  discountEndsAt: string | null;
+  managedExternally: boolean;
+  managementPlatform: ManagementPlatform;
+}
+
+export interface BillingEntitlements {
+  aiSearchLimit: number;
+  aiSearchUsed: number;
+  aiSearchRemaining: number;
+  aiSearchResetsAt: string;
+  manualCollectionsLimit: number | null;
+  manualCollectionsUsed: number;
+  mobileShareEnabled: boolean;
+  mcpEnabled: boolean;
+  xOauthEnabled: boolean;
+}
+
+export interface BillingProviderAvailability {
+  webCheckoutEnabled: boolean;
+  webPortalEnabled: boolean;
+  mobileIapEnabled: boolean;
+}
+
+export interface BillingStatus {
+  plan: BillingPlan;
+  isPro: boolean;
+  priceMonthlyCents: number;
+  currency: string;
+  subscription: BillingSubscriptionSummary | null;
+  entitlements: BillingEntitlements;
+  providers: BillingProviderAvailability;
+}

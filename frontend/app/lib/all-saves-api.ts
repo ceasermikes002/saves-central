@@ -19,6 +19,7 @@ import {
   cacheRequest,
   clearApiResponseCache,
   isRecord,
+  parseApiErrorDetails,
   requestJson,
 } from "./saved-library-api";
 import type { CollectionSource, LibraryPlatform } from "./saved-library-types";
@@ -85,6 +86,9 @@ export interface AiSearchResult {
   searchedCount: number;
   totalCount: number;
   model: string;
+  aiSearchUsed: number | null;
+  aiSearchLimit: number | null;
+  aiSearchRemaining: number | null;
 }
 
 export interface AiSearchOptions {
@@ -325,6 +329,9 @@ function parseAiSearchResult(value: unknown): AiSearchResult {
     searchedCount: parseCount(value.searched_count),
     totalCount: parseCount(value.total_count),
     model: typeof value.model === "string" ? value.model : "",
+    aiSearchUsed: nullableNumber(value.ai_search_used),
+    aiSearchLimit: nullableNumber(value.ai_search_limit),
+    aiSearchRemaining: nullableNumber(value.ai_search_remaining),
   };
 }
 
@@ -408,7 +415,11 @@ export async function aiSearchSavedItems(
       isRecord(body) && typeof body.error === "string" && body.error.trim()
         ? body.error.trim()
         : `AI search failed (${response.status}).`;
-    throw new ApiRequestError(serverMessage, response.status);
+    throw new ApiRequestError(
+      serverMessage,
+      response.status,
+      parseApiErrorDetails(body),
+    );
   }
 
   return parseAiSearchResult(body);

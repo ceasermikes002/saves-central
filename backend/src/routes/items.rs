@@ -68,6 +68,9 @@ pub(crate) struct AiSearchResponse {
     pub(crate) model: String,
     pub(crate) input_tokens: u64,
     pub(crate) cached_tokens: u64,
+    pub(crate) ai_search_used: i32,
+    pub(crate) ai_search_limit: i32,
+    pub(crate) ai_search_remaining: i32,
 }
 
 /// Lists and searches saved items across all platforms for the signed-in user.
@@ -102,6 +105,11 @@ pub(crate) async fn create_item(
     CurrentUser { user, .. }: CurrentUser,
     Json(payload): Json<CreateItemRequest>,
 ) -> Result<(StatusCode, HeaderMap, Json<CreateManualSavedItemResult>), ApiError> {
+    state
+        .billing
+        .require_pro_entitlement(&state.pool, user.id, "mobile_share")
+        .await?;
+
     let resolved_url = saved_items_repo::resolve_short_share_url(&payload.url).await;
 
     let mut result = saved_items_repo::create_manual_saved_item(
@@ -213,19 +221,37 @@ pub(crate) async fn ai_search_items(
     let platform_filter = parse_optional_platform(payload.platform.as_deref())?;
     let keywords = extract_query_keywords(query);
 
-    let (candidates, total_count) = saved_items_repo::list_ai_search_candidates(
+    // Atomically reserve one monthly AI search unit BEFORE calling Gemini so concurrent
+    // requests cannot bypass the cap; roll back if candidate loading or Gemini fails.
+    let quota = state
+        .billing
+        .reserve_ai_search_quota(&state.pool, user.id)
+        .await?;
+
+    let (candidates, total_count) = match saved_items_repo::list_ai_search_candidates(
         &state.pool,
         user.id,
         platform_filter,
         &keywords,
         MAX_AI_SEARCH_CANDIDATES,
     )
-    .await?;
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            state.billing.release_ai_search_quota(&state.pool, &quota).await;
+            return Err(error.into());
+        }
+    };
 
     let searched_count = candidates.len();
-    let outcome = ai_client
-        .search(query, platform_filter, &candidates)
-        .await?;
+    let outcome = match ai_client.search(query, platform_filter, &candidates).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            state.billing.release_ai_search_quota(&state.pool, &quota).await;
+            return Err(error.into());
+        }
+    };
 
     let cache_hit_pct = if outcome.usage.input_tokens > 0 {
         (outcome.usage.cached_tokens as f64 / outcome.usage.input_tokens as f64) * 100.0
@@ -291,6 +317,9 @@ pub(crate) async fn ai_search_items(
             model: outcome.model,
             input_tokens: outcome.usage.input_tokens,
             cached_tokens: outcome.usage.cached_tokens,
+            ai_search_used: quota.used,
+            ai_search_limit: quota.limit,
+            ai_search_remaining: quota.remaining,
         }),
     ))
 }

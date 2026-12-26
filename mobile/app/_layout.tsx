@@ -17,7 +17,12 @@ import {
 } from "@expo-google-fonts/outfit";
 import { extractSharePayload } from "@/api/share";
 import { AnimatedSplashScreen } from "@/features/splash";
-import { AuthProvider, LibraryProvider, useAuth } from "@/state";
+import {
+  AuthProvider,
+  BillingProvider,
+  LibraryProvider,
+  useAuth,
+} from "@/state";
 import { colors, fonts } from "@/theme";
 
 // Keep the native launch screen visible until Outfit fonts are loaded and
@@ -97,6 +102,10 @@ function RootNavigator() {
           options={{ title: "Saved post", headerBackTitle: "Back" }}
         />
         <Stack.Screen
+          name="settings/billing"
+          options={{ title: "Billing & Plan", headerBackTitle: "Settings" }}
+        />
+        <Stack.Screen
           name="settings/[platform]"
           options={{ title: "Platform settings", headerBackTitle: "Settings" }}
         />
@@ -134,9 +143,11 @@ export default function RootLayout() {
     >
       <SafeAreaProvider>
         <AuthProvider>
-          <LibraryProvider>
-            <RootNavigator />
-          </LibraryProvider>
+          <BillingProvider>
+            <LibraryProvider>
+              <RootNavigator />
+            </LibraryProvider>
+          </BillingProvider>
         </AuthProvider>
       </SafeAreaProvider>
     </ShareIntentProvider>

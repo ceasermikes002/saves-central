@@ -31,12 +31,19 @@ pub(crate) async fn update_account_profile(
     Ok((no_store_headers(), Json(UpdateProfileResponse { user: updated })))
 }
 
-/// Permanently deletes the signed-in user's account, cascading all library data and clearing the session cookie.
+/// Permanently deletes the signed-in user's account, cancelling any active Polar subscription
+/// first so deleted users are never silently rebilled, then cascading all library data and
+/// clearing the session cookie.
 pub(crate) async fn delete_account(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Json(payload): Json<DeleteAccountPayload>,
 ) -> Result<(HeaderMap, Json<DeleteAccountResponse>), ApiError> {
+    account::verify_delete_account_credentials(&state.pool, user.id, &payload).await?;
+    state
+        .billing
+        .cancel_active_polar_subscriptions_for_deletion(&state.pool, user.id)
+        .await?;
     account::delete_user_account(&state.pool, user.id, &payload).await?;
     Ok((
         account::clear_session_cookie_headers(state.auth_cookie_secure),

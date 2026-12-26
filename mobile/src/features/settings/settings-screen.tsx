@@ -17,7 +17,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { SITE_BASE_URL } from "@/api";
 import { PlatformIcon } from "@/components/platforms";
 import { Button, Input, ScreenHeader, UserAvatar } from "@/components/ui";
-import { useAuth } from "@/state";
+import { formatMonthlyPrice } from "@/features/billing";
+import { useAuth, useBilling } from "@/state";
 import {
   centeredFrameStyle,
   colors,
@@ -42,6 +43,12 @@ export function SettingsScreen() {
     updateAvatar,
     deleteUserAccount,
   } = useAuth();
+  const {
+    status: billingStatus,
+    isPro,
+    isEarlyAdopter,
+    isManagedOnWeb,
+  } = useBilling();
 
   const [displayName, setDisplayName] = useState(user?.name ?? "");
   const [savingName, setSavingName] = useState(false);
@@ -117,6 +124,16 @@ export function SettingsScreen() {
   const activePlatforms = PLATFORMS.filter((p) => p.importMode !== "soon");
   const frameStyle = centeredFrameStyle(layout.readingMaxWidth);
 
+  const billingSubtitle = billingStatus
+    ? isPro
+      ? isEarlyAdopter
+        ? "Early Adopter · 100% off for 1 year"
+        : isManagedOnWeb
+          ? "Pro · Managed on the web"
+          : `Pro · ${formatMonthlyPrice(billingStatus.priceMonthlyCents, billingStatus.currency)}/mo`
+      : `Free · ${billingStatus.entitlements.aiSearchUsed}/${billingStatus.entitlements.aiSearchLimit} AI searches this month`
+    : "Manage your plan, usage & purchases";
+
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
       <View style={frameStyle}>
@@ -179,6 +196,57 @@ export function SettingsScreen() {
             loading={savingName}
             onPress={handleSaveName}
           />
+        </View>
+
+        <Text style={styles.sectionTitle}>Plan & billing</Text>
+        <View style={styles.groupCard}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open Billing and Plan"
+            onPress={() => router.push("/settings/billing" as never)}
+            style={({ pressed }) => [
+              styles.groupRow,
+              pressed && styles.groupRowPressed,
+            ]}
+          >
+            <View style={[styles.rowLeft, styles.rowLeftFlex]}>
+              <View
+                style={[
+                  styles.platformIconBox,
+                  isPro && styles.proIconBox,
+                ]}
+              >
+                <Ionicons
+                  name={isPro ? "sparkles" : "card-outline"}
+                  size={16}
+                  color={colors.ink}
+                />
+              </View>
+              <View style={styles.rowLeftFlex}>
+                <Text style={styles.rowTitle}>Billing & Plan</Text>
+                <Text style={styles.rowSubtitle} numberOfLines={1}>
+                  {billingSubtitle}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.billingRowTrailing}>
+              <View
+                style={[
+                  styles.planBadge,
+                  isPro && styles.planBadgePro,
+                ]}
+              >
+                <Text style={styles.planBadgeText}>
+                  {isPro ? "PRO" : "FREE"}
+                </Text>
+              </View>
+              <Ionicons
+                name="chevron-forward"
+                size={18}
+                color={colors.muted}
+              />
+            </View>
+          </Pressable>
         </View>
 
         <Text style={styles.sectionTitle}>Platforms</Text>
@@ -480,6 +548,37 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.sm,
+  },
+  rowLeftFlex: {
+    flex: 1,
+  },
+  billingRowTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.xs,
+  },
+  proIconBox: {
+    backgroundColor: colors.accent,
+    borderWidth: 1,
+    borderColor: colors.ink,
+  },
+  planBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+  },
+  planBadgePro: {
+    backgroundColor: colors.accent,
+    borderColor: colors.ink,
+  },
+  planBadgeText: {
+    fontFamily: fonts.bold,
+    fontSize: 10,
+    letterSpacing: 0.4,
+    color: colors.ink,
   },
   platformIconBox: {
     width: 34,

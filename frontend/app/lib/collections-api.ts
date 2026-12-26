@@ -3,6 +3,8 @@ import {
   ApiRequestError,
   clearApiResponseCache,
   isRecord,
+  parseApiErrorDetails,
+  type ApiErrorDetails,
 } from "./saved-library-api";
 import type {
   CollectionSource,
@@ -81,16 +83,20 @@ export function parseLibraryCollectionSummary(
 async function readMutationError(
   response: Response,
   fallback: string,
-): Promise<string> {
+): Promise<{ message: string; details: ApiErrorDetails }> {
   try {
     const parsed: unknown = await response.json();
-    if (isRecord(parsed) && typeof parsed.error === "string" && parsed.error.trim()) {
-      return parsed.error;
+    if (isRecord(parsed)) {
+      const message =
+        typeof parsed.error === "string" && parsed.error.trim()
+          ? parsed.error.trim()
+          : fallback;
+      return { message, details: parseApiErrorDetails(parsed) };
     }
   } catch {
     // Ignore non-JSON bodies and fall back to the default message.
   }
-  return fallback;
+  return { message: fallback, details: {} };
 }
 
 async function mutateJson(
@@ -121,11 +127,11 @@ async function mutateJson(
   }
 
   if (!response.ok) {
-    const message = await readMutationError(
+    const { message, details } = await readMutationError(
       response,
       `${fallbackError} (${response.status}).`,
     );
-    throw new ApiRequestError(message, response.status);
+    throw new ApiRequestError(message, response.status, details);
   }
 
   const data: unknown = await response.json();

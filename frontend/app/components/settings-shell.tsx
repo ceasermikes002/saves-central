@@ -36,6 +36,7 @@ interface SettingsTab {
 
 const SETTINGS_TABS: readonly SettingsTab[] = [
   { href: "/settings/profile", label: "Profile", heading: "Profile & account" },
+  { href: "/settings/billing", label: "Billing", heading: "Billing & plan" },
   {
     href: "/settings/instagram",
     label: "Instagram",

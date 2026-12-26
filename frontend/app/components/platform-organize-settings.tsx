@@ -27,6 +27,7 @@ import { pinterestLibraryApi } from "../lib/platforms/pinterest-api";
 import { tiktokLibraryApi } from "../lib/platforms/tiktok-api";
 import { xLibraryApi } from "../lib/platforms/x-api";
 import { youtubeLibraryApi } from "../lib/platforms/youtube-api";
+import { ApiRequestError } from "../lib/saved-library-api";
 import type {
   LibraryCollection,
   LibraryItemBase,
@@ -55,6 +56,22 @@ interface OrganizablePost extends LibraryItemBase {
 interface FeedbackNotice {
   message: string;
   undo?: { collectionId: string; itemId: string };
+}
+
+interface ActionErrorState {
+  message: string;
+  isCollectionLimit?: boolean;
+}
+
+function toActionError(caught: unknown, fallback: string): ActionErrorState {
+  const isCollectionLimit =
+    caught instanceof ApiRequestError &&
+    (caught.code === "manual_collection_limit_reached" ||
+      caught.status === 402);
+  return {
+    message: toErrorMessage(caught, fallback),
+    isCollectionLimit,
+  };
 }
 
 function getPlatformApi(
@@ -163,7 +180,7 @@ export function PlatformOrganizeSettings({
   const [mutating, setMutating] = useState(false);
   const mutatingRef = useRef(false);
   const [notice, setNotice] = useState<FeedbackNotice | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<ActionErrorState | null>(null);
 
   // Left-pane collection creation & inline management state
   const [createOpen, setCreateOpen] = useState(false);
@@ -415,7 +432,7 @@ export function PlatformOrganizeSettings({
       setCreateOpen(false);
       setNotice({ message: `Created "${created.name}".` });
     } catch (caught) {
-      setActionError(toErrorMessage(caught, "Could not create collection."));
+      setActionError(toActionError(caught, "Could not create collection."));
     } finally {
       setMutating(false);
     }
@@ -446,7 +463,7 @@ export function PlatformOrganizeSettings({
       setManagedId(null);
       setNotice({ message: `Renamed to "${updated.name}".` });
     } catch (caught) {
-      setActionError(toErrorMessage(caught, "Could not rename collection."));
+      setActionError(toActionError(caught, "Could not rename collection."));
     } finally {
       setMutating(false);
     }
@@ -475,7 +492,7 @@ export function PlatformOrganizeSettings({
           : "";
       setNotice({ message: `Deleted "${deletedName}".${returnedText}` });
     } catch (caught) {
-      setActionError(toErrorMessage(caught, "Could not delete collection."));
+      setActionError(toActionError(caught, "Could not delete collection."));
     } finally {
       setMutating(false);
     }
@@ -528,7 +545,7 @@ export function PlatformOrganizeSettings({
             : undefined,
       });
     } catch (caught) {
-      setActionError(toErrorMessage(caught, `Could not move ${itemPlural}.`));
+      setActionError(toActionError(caught, `Could not move ${itemPlural}.`));
     } finally {
       mutatingRef.current = false;
       setMutating(false);
@@ -581,7 +598,7 @@ export function PlatformOrganizeSettings({
       });
     } catch (caught) {
       setActionError(
-        toErrorMessage(caught, "Could not create collection and move items."),
+        toActionError(caught, "Could not create collection and move items."),
       );
     } finally {
       mutatingRef.current = false;
@@ -624,7 +641,7 @@ export function PlatformOrganizeSettings({
       await refreshAfterMutation(selectedCollectionId, updated, toCollectionId);
       setNotice({ message: `Moved ${itemNoun} to "${destName}".` });
     } catch (caught) {
-      setActionError(toErrorMessage(caught, `Could not move ${itemNoun}.`));
+      setActionError(toActionError(caught, `Could not move ${itemNoun}.`));
     } finally {
       mutatingRef.current = false;
       setMutating(false);
@@ -657,7 +674,7 @@ export function PlatformOrganizeSettings({
       setNotice({ message: `Returned ${itemNoun} to Other.` });
     } catch (caught) {
       setActionError(
-        toErrorMessage(caught, `Could not return ${itemNoun} to Other.`),
+        toActionError(caught, `Could not return ${itemNoun} to Other.`),
       );
     } finally {
       mutatingRef.current = false;
@@ -763,8 +780,16 @@ export function PlatformOrganizeSettings({
           role={actionError ? "alert" : "status"}
           aria-live="polite"
         >
-          <span>{actionError ?? notice?.message}</span>
+          <span>{actionError?.message ?? notice?.message}</span>
           <div className="collection-feedback-actions">
+            {actionError?.isCollectionLimit && (
+              <Link
+                href="/settings/billing"
+                className="collection-feedback-upgrade"
+              >
+                Upgrade to Pro
+              </Link>
+            )}
             {!actionError && notice?.undo && (
               <button
                 type="button"

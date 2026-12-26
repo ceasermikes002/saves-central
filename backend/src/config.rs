@@ -49,6 +49,32 @@ pub const DEFAULT_X_MANUAL_SYNC_COOLDOWN_HOURS: i64 = 24;
 /// while still running well within the 14-day automatic sync window.
 pub const DEFAULT_X_WORKER_POLL_SECONDS: u64 = 21_600;
 
+/// Monthly Pro subscription price in USD cents ($9.00/mo).
+pub const DEFAULT_PRO_PRICE_MONTHLY_CENTS: i32 = 900;
+
+/// Billing currency code.
+pub const DEFAULT_BILLING_CURRENCY: &str = "USD";
+
+/// Default monthly Gemini AI search cap for Free accounts.
+pub const DEFAULT_BILLING_FREE_AI_SEARCH_LIMIT: i32 = 10;
+
+/// Default monthly Gemini AI search fair-use cap for Pro accounts.
+pub const DEFAULT_BILLING_PRO_AI_SEARCH_LIMIT: i32 = 200;
+
+/// Default maximum number of manual collections for Free accounts (imported collections are unlimited).
+pub const DEFAULT_BILLING_FREE_MANUAL_COLLECTION_LIMIT: i32 = 5;
+
+/// Production Polar REST API v1 origin.
+pub const DEFAULT_POLAR_API_BASE_URL: &str = "https://api.polar.sh";
+
+/// Sandbox Polar REST API v1 origin.
+pub const SANDBOX_POLAR_API_BASE_URL: &str = "https://sandbox-api.polar.sh";
+
+/// Default RevenueCat REST API v1 origin.
+pub const DEFAULT_REVENUECAT_API_BASE_URL: &str = "https://api.revenuecat.com";
+
+/// Default RevenueCat entitlement identifier corresponding to the Pro plan.
+pub const DEFAULT_REVENUECAT_ENTITLEMENT_ID: &str = "pro";
 /// X (Twitter) OAuth 2.0 PKCE and sync cadence configuration.
 #[derive(Clone)]
 pub struct XOAuthConfig {
@@ -92,6 +118,99 @@ impl fmt::Debug for GeminiConfig {
             .field("api_key", &"[redacted]")
             .field("model", &self.model)
             .field("api_base_url", &self.api_base_url)
+            .finish()
+    }
+}
+
+/// Polar.sh REST API v1 credentials for web checkouts, customer portal sessions, and sync.
+#[derive(Clone)]
+pub struct PolarConfig {
+    pub access_token: String,
+    pub product_id: String,
+    pub early_adopter_discount_id: Option<String>,
+    pub api_base_url: String,
+    pub use_sandbox: bool,
+}
+
+impl fmt::Debug for PolarConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PolarConfig")
+            .field("access_token", &"[redacted]")
+            .field("product_id", &self.product_id)
+            .field("early_adopter_discount_id", &self.early_adopter_discount_id)
+            .field("api_base_url", &self.api_base_url)
+            .field("use_sandbox", &self.use_sandbox)
+            .finish()
+    }
+}
+
+/// RevenueCat API and webhook verification settings for iOS App Store and Google Play IAP.
+#[derive(Clone)]
+pub struct RevenueCatConfig {
+    pub api_key: Option<String>,
+    pub webhook_auth_header: Option<String>,
+    pub webhook_signing_secret: Option<String>,
+    pub entitlement_id: String,
+    pub api_base_url: String,
+}
+
+impl fmt::Debug for RevenueCatConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RevenueCatConfig")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field(
+                "webhook_auth_header",
+                &self.webhook_auth_header.as_ref().map(|_| "[redacted]"),
+            )
+            .field(
+                "webhook_signing_secret",
+                &self.webhook_signing_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("entitlement_id", &self.entitlement_id)
+            .field("api_base_url", &self.api_base_url)
+            .finish()
+    }
+}
+
+/// Combined billing provider credentials and entitlement limits.
+#[derive(Clone)]
+pub struct BillingConfig {
+    pub free_ai_search_limit: i32,
+    pub pro_ai_search_limit: i32,
+    pub free_manual_collection_limit: i32,
+    pub polar: Option<PolarConfig>,
+    pub polar_webhook_secret: Option<String>,
+    pub revenuecat: Option<RevenueCatConfig>,
+}
+
+impl Default for BillingConfig {
+    fn default() -> Self {
+        Self {
+            free_ai_search_limit: DEFAULT_BILLING_FREE_AI_SEARCH_LIMIT,
+            pro_ai_search_limit: DEFAULT_BILLING_PRO_AI_SEARCH_LIMIT,
+            free_manual_collection_limit: DEFAULT_BILLING_FREE_MANUAL_COLLECTION_LIMIT,
+            polar: None,
+            polar_webhook_secret: None,
+            revenuecat: None,
+        }
+    }
+}
+
+impl fmt::Debug for BillingConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BillingConfig")
+            .field("free_ai_search_limit", &self.free_ai_search_limit)
+            .field("pro_ai_search_limit", &self.pro_ai_search_limit)
+            .field(
+                "free_manual_collection_limit",
+                &self.free_manual_collection_limit,
+            )
+            .field("polar", &self.polar)
+            .field(
+                "polar_webhook_secret",
+                &self.polar_webhook_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("revenuecat", &self.revenuecat)
             .finish()
     }
 }
@@ -189,6 +308,7 @@ pub struct AppConfig {
     pub gemini: Option<GeminiConfig>,
     pub frontend_url: String,
     pub x_oauth: Option<XOAuthConfig>,
+    pub billing: BillingConfig,
 }
 
 /// Errors encountered while reading or validating runtime configuration.
@@ -257,6 +377,7 @@ impl AppConfig {
         };
 
         let x_oauth = load_x_oauth_config(&frontend_url)?;
+        let billing = load_billing_config()?;
 
         Ok(Self {
             app_env,
@@ -271,6 +392,7 @@ impl AppConfig {
             gemini,
             frontend_url,
             x_oauth,
+            billing,
         })
     }
 }
@@ -360,6 +482,116 @@ fn load_x_oauth_config(frontend_url: &str) -> Result<Option<XOAuthConfig>, Confi
     }
 }
 
+/// Loads optional multi-provider billing credentials and quota thresholds.
+///
+/// All provider credentials are optional so local development and test suites run without
+/// live Polar or RevenueCat keys.
+fn load_billing_config() -> Result<BillingConfig, ConfigError> {
+    let free_ai_search_limit = optional_positive_i32("BILLING_FREE_AI_SEARCH_LIMIT")?
+        .unwrap_or(DEFAULT_BILLING_FREE_AI_SEARCH_LIMIT);
+    let pro_ai_search_limit = optional_positive_i32("BILLING_PRO_AI_SEARCH_LIMIT")?
+        .unwrap_or(DEFAULT_BILLING_PRO_AI_SEARCH_LIMIT);
+    let free_manual_collection_limit =
+        optional_positive_i32("BILLING_FREE_MANUAL_COLLECTION_LIMIT")?
+            .unwrap_or(DEFAULT_BILLING_FREE_MANUAL_COLLECTION_LIMIT);
+
+    let polar = load_polar_config()?;
+    let polar_webhook_secret = optional_non_empty("POLAR_WEBHOOK_SECRET");
+    let revenuecat = load_revenuecat_config();
+
+    Ok(BillingConfig {
+        free_ai_search_limit,
+        pro_ai_search_limit,
+        free_manual_collection_limit,
+        polar,
+        polar_webhook_secret,
+        revenuecat,
+    })
+}
+
+fn load_polar_config() -> Result<Option<PolarConfig>, ConfigError> {
+    let access_token = optional_non_empty("POLAR_ACCESS_TOKEN");
+    let product_id = optional_non_empty("POLAR_PRODUCT_ID");
+
+    match (access_token, product_id) {
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(ConfigError::MissingEnv("POLAR_PRODUCT_ID")),
+        (None, Some(_)) => Err(ConfigError::MissingEnv("POLAR_ACCESS_TOKEN")),
+        (Some(access_token), Some(product_id)) => {
+            let use_sandbox_env = match optional_non_empty("POLAR_USE_SANDBOX") {
+                Some(raw) => parse_bool(&raw).ok_or_else(|| ConfigError::InvalidEnv {
+                    key: "POLAR_USE_SANDBOX",
+                    detail: "expected 'true' or 'false'".to_owned(),
+                })?,
+                None => false,
+            };
+            let api_base_url = optional_non_empty("POLAR_API_BASE_URL")
+                .unwrap_or_else(|| {
+                    if use_sandbox_env {
+                        SANDBOX_POLAR_API_BASE_URL.to_owned()
+                    } else {
+                        DEFAULT_POLAR_API_BASE_URL.to_owned()
+                    }
+                })
+                .trim_end_matches('/')
+                .to_owned();
+            let use_sandbox = use_sandbox_env || api_base_url.contains("sandbox-api.polar.sh");
+            let early_adopter_discount_id = optional_non_empty("POLAR_EARLY_ADOPTER_DISCOUNT_ID");
+
+            Ok(Some(PolarConfig {
+                access_token,
+                product_id,
+                early_adopter_discount_id,
+                api_base_url,
+                use_sandbox,
+            }))
+        }
+    }
+}
+
+fn load_revenuecat_config() -> Option<RevenueCatConfig> {
+    let api_key = optional_non_empty("REVENUECAT_API_KEY");
+    let webhook_auth_header = optional_non_empty("REVENUECAT_WEBHOOK_AUTH_HEADER");
+    let webhook_signing_secret = optional_non_empty("REVENUECAT_WEBHOOK_SIGNING_SECRET");
+
+    if api_key.is_none() && webhook_auth_header.is_none() && webhook_signing_secret.is_none() {
+        return None;
+    }
+
+    let entitlement_id = optional_non_empty("REVENUECAT_ENTITLEMENT_ID")
+        .unwrap_or_else(|| DEFAULT_REVENUECAT_ENTITLEMENT_ID.to_owned());
+    let api_base_url = optional_non_empty("REVENUECAT_API_BASE_URL")
+        .unwrap_or_else(|| DEFAULT_REVENUECAT_API_BASE_URL.to_owned())
+        .trim_end_matches('/')
+        .to_owned();
+
+    Some(RevenueCatConfig {
+        api_key,
+        webhook_auth_header,
+        webhook_signing_secret,
+        entitlement_id,
+        api_base_url,
+    })
+}
+
+fn optional_positive_i32(key: &'static str) -> Result<Option<i32>, ConfigError> {
+    match optional_non_empty(key) {
+        Some(raw) => {
+            let parsed = raw.parse::<i32>().map_err(|error| ConfigError::InvalidEnv {
+                key,
+                detail: error.to_string(),
+            })?;
+            if parsed <= 0 {
+                return Err(ConfigError::InvalidEnv {
+                    key,
+                    detail: "must be a positive integer".to_owned(),
+                });
+            }
+            Ok(Some(parsed))
+        }
+        None => Ok(None),
+    }
+}
 fn required_non_empty(key: &'static str) -> Result<String, ConfigError> {
     let value = std::env::var(key).map_err(|_| ConfigError::MissingEnv(key))?;
     let trimmed = value.trim();

@@ -3,6 +3,7 @@
 use crate::{
     account::AccountError,
     ai_search::AiSearchError,
+    billing::BillingError,
     platforms::x::{client::XApiError, importer::XSyncError},
     repositories::collections::RepoError,
 };
@@ -22,6 +23,9 @@ pub(crate) struct ApiError {
     pub(crate) id: Option<Uuid>,
     pub(crate) conflicting_collection: Option<String>,
     pub(crate) next_manual_sync_at: Option<DateTime<Utc>>,
+    pub(crate) code: Option<String>,
+    pub(crate) feature: Option<String>,
+    pub(crate) management_platform: Option<String>,
     pub(crate) message: String,
 }
 
@@ -33,6 +37,9 @@ impl ApiError {
             id: None,
             conflicting_collection: None,
             next_manual_sync_at: None,
+            code: None,
+            feature: None,
+            management_platform: None,
             message: message.into(),
         }
     }
@@ -44,6 +51,29 @@ impl ApiError {
             id: Some(id),
             conflicting_collection: None,
             next_manual_sync_at: None,
+            code: None,
+            feature: None,
+            management_platform: None,
+            message: message.into(),
+        }
+    }
+
+    /// Creates a structured billing/entitlement error response with machine-readable metadata.
+    pub(crate) fn with_code(
+        status: StatusCode,
+        code: impl Into<String>,
+        feature: Option<&str>,
+        management_platform: Option<&str>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            status,
+            id: None,
+            conflicting_collection: None,
+            next_manual_sync_at: None,
+            code: Some(code.into()),
+            feature: feature.map(str::to_owned),
+            management_platform: management_platform.map(str::to_owned),
             message: message.into(),
         }
     }
@@ -62,6 +92,9 @@ impl From<XSyncError> for ApiError {
                 id: None,
                 conflicting_collection: None,
                 next_manual_sync_at: Some(next_manual_sync_at),
+                code: None,
+                feature: None,
+                management_platform: None,
                 message: format!(
                     "Manual X sync is limited to once every 24 hours. Try again after {}.",
                     next_manual_sync_at.to_rfc3339()
@@ -159,6 +192,95 @@ impl From<AccountError> for ApiError {
     }
 }
 
+impl From<BillingError> for ApiError {
+    fn from(error: BillingError) -> Self {
+        match error {
+            BillingError::BadRequest(message) => Self::new(StatusCode::BAD_REQUEST, message),
+            BillingError::ProRequired { feature, message } => Self::with_code(
+                StatusCode::PAYMENT_REQUIRED,
+                "pro_required",
+                Some(feature),
+                None,
+                message,
+            ),
+            BillingError::AiSearchLimitReached { is_pro, .. } => {
+                let status = if is_pro {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::PAYMENT_REQUIRED
+                };
+                Self::with_code(
+                    status,
+                    "ai_search_limit_reached",
+                    Some("ai_search"),
+                    None,
+                    error.to_string(),
+                )
+            }
+            BillingError::ManualCollectionLimitReached { .. } => Self::with_code(
+                StatusCode::PAYMENT_REQUIRED,
+                "manual_collection_limit_reached",
+                Some("manual_collections"),
+                None,
+                error.to_string(),
+            ),
+            BillingError::ManagedOnOtherPlatform { platform } => Self::with_code(
+                StatusCode::CONFLICT,
+                "managed_on_other_platform",
+                None,
+                Some(platform.as_str()),
+                error.to_string(),
+            ),
+            BillingError::AlreadySubscribed => Self::with_code(
+                StatusCode::CONFLICT,
+                "already_subscribed",
+                None,
+                Some("web"),
+                error.to_string(),
+            ),
+            BillingError::ProviderUnavailable(message) => {
+                Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
+            }
+            BillingError::InvalidWebhookSignature(message) => {
+                Self::new(StatusCode::UNAUTHORIZED, message)
+            }
+            BillingError::ProviderNetwork { provider, detail } => {
+                tracing::error!(provider, error = %detail, "Billing provider network failure");
+                Self::new(
+                    StatusCode::BAD_GATEWAY,
+                    "Could not reach our billing provider. Please try again shortly.",
+                )
+            }
+            BillingError::ProviderUpstream {
+                provider,
+                status,
+                detail,
+            } => {
+                tracing::error!(
+                    provider,
+                    upstream_status = status,
+                    error = %detail,
+                    "Billing provider upstream error"
+                );
+                // Preserve user-facing message when cancelling a subscription during account deletion.
+                let client_message = if detail.contains("Your account was not deleted") {
+                    detail
+                } else {
+                    "Billing provider returned an error. Please try again shortly.".to_owned()
+                };
+                Self::new(StatusCode::BAD_GATEWAY, client_message)
+            }
+            BillingError::Database(db_err) => {
+                tracing::error!(error = %db_err, "Billing database operation failed");
+                Self::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal database error",
+                )
+            }
+        }
+    }
+}
+
 impl From<RepoError> for ApiError {
     fn from(error: RepoError) -> Self {
         match error {
@@ -173,6 +295,9 @@ impl From<RepoError> for ApiError {
                 id: None,
                 conflicting_collection,
                 next_manual_sync_at: None,
+                code: None,
+                feature: None,
+                management_platform: None,
                 message,
             },
             RepoError::Database(error) => {
@@ -193,6 +318,8 @@ impl IntoResponse for ApiError {
             tracing::error!(
                 status = self.status.as_u16(),
                 batch_id = ?self.id,
+                code = ?self.code,
+                feature = ?self.feature,
                 error = %self.message,
                 "Returning server error response"
             );
@@ -201,6 +328,9 @@ impl IntoResponse for ApiError {
                 status = self.status.as_u16(),
                 batch_id = ?self.id,
                 conflicting_collection = ?self.conflicting_collection,
+                code = ?self.code,
+                feature = ?self.feature,
+                management_platform = ?self.management_platform,
                 error = %self.message,
                 "Returning client error response"
             );
@@ -215,6 +345,15 @@ impl IntoResponse for ApiError {
         }
         if let Some(next_manual_sync_at) = self.next_manual_sync_at {
             body["next_manual_sync_at"] = json!(next_manual_sync_at);
+        }
+        if let Some(code) = self.code {
+            body["code"] = json!(code);
+        }
+        if let Some(feature) = self.feature {
+            body["feature"] = json!(feature);
+        }
+        if let Some(management_platform) = self.management_platform {
+            body["management_platform"] = json!(management_platform);
         }
         (self.status, Json(body)).into_response()
     }

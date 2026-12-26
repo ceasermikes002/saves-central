@@ -5,6 +5,7 @@
 
 mod account;
 mod auth_email;
+mod billing;
 mod collections;
 mod mobile_auth;
 

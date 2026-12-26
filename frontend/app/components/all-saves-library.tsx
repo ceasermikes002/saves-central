@@ -20,6 +20,13 @@ import {
   AllSavesCardPreview,
   hasInlineTikTokPreview,
 } from "./all-saves-card-preview";
+import {
+  AiSearchLimitBanner,
+  AiSearchQuotaPill,
+  classifyAiSearchError,
+  useAiSearchQuota,
+  type AiSearchErrorState,
+} from "./billing-upgrade-prompt";
 import { ManualImportFreshness } from "./manual-import-freshness";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PinterestPost } from "./platforms/pinterest-post";
@@ -149,7 +156,13 @@ export function AllSavesLibrary({
   const [aiSnapshot, setAiSnapshot] = useState<AiSearchSnapshot | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiPendingQuery, setAiPendingQuery] = useState<string | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<AiSearchErrorState | null>(null);
+
+  const {
+    quota: aiQuota,
+    applySearchUsage: applyAiSearchUsage,
+    markExhausted: markAiQuotaExhausted,
+  } = useAiSearchQuota(searchMode === "ai");
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -196,6 +209,7 @@ export function AllSavesLibrary({
           if (controller.signal.aborted) return;
           aiAbortRef.current = null;
           setAiSnapshot({ result: data, searchedPlatform: targetPlatform });
+          applyAiSearchUsage(data);
           setAiLoading(false);
           setAiPendingQuery(null);
           setAiError(null);
@@ -206,14 +220,14 @@ export function AllSavesLibrary({
           aiAbortRef.current = null;
           setAiLoading(false);
           setAiPendingQuery(null);
-          setAiError(
-            caught instanceof Error
-              ? caught.message
-              : "Could not complete AI search.",
-          );
+          const classified = classifyAiSearchError(caught);
+          if (classified.isLimitReached) {
+            markAiQuotaExhausted();
+          }
+          setAiError(classified);
         });
     },
-    [abortActiveAiSearch],
+    [abortActiveAiSearch, applyAiSearchUsage, markAiQuotaExhausted],
   );
 
   useEffect(() => {
@@ -726,7 +740,7 @@ export function AllSavesLibrary({
       <div ref={stageRef} className="viewer-stage all-saves-stage">
         {isShowingAiPanel ? (
           <section
-            className={`all-saves-ai-panel${aiError ? " is-error" : ""}`}
+            className={`all-saves-ai-panel${aiError && !aiError.isLimitReached ? " is-error" : ""}`}
             aria-live="polite"
           >
             <div className="all-saves-ai-panel-head">
@@ -757,6 +771,7 @@ export function AllSavesLibrary({
                     {aiSnapshot.result.totalCount === 1 ? "save" : "saves"}
                   </span>
                 ) : null}
+                <AiSearchQuotaPill quota={aiQuota} />
               </div>
 
               <div className="all-saves-ai-panel-actions">
@@ -795,19 +810,23 @@ export function AllSavesLibrary({
                 </span>
               </div>
             ) : aiError ? (
-              <div className="all-saves-ai-error">
-                <p>{aiError}</p>
-                {searchInput.trim() ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => runAiSearch(searchInput, platform)}
-                  >
-                    Try again
-                  </Button>
-                ) : null}
-              </div>
+              aiError.isLimitReached ? (
+                <AiSearchLimitBanner error={aiError} />
+              ) : (
+                <div className="all-saves-ai-error">
+                  <p>{aiError.message}</p>
+                  {searchInput.trim() ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => runAiSearch(searchInput, platform)}
+                    >
+                      Try again
+                    </Button>
+                  ) : null}
+                </div>
+              )
             ) : aiSnapshot ? (
               <p className="all-saves-ai-answer">{aiSnapshot.result.answer}</p>
             ) : null}
@@ -1154,6 +1173,8 @@ export function AllSavesLibrary({
           <span className="all-saves-footer-hint">
             {isAiMode ? (
               <>
+                <AiSearchQuotaPill quota={aiQuota} />
+                {aiQuota && aiQuota.limit > 0 ? " · " : null}
                 Press <kbd>Enter</kbd> to ask AI
               </>
             ) : (

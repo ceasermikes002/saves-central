@@ -5,17 +5,25 @@ import type {
   AllSavesCollectionRef,
   AllSavesPage,
   AuthUser,
+  BillingEntitlements,
+  BillingPlan,
+  BillingProvider,
+  BillingProviderAvailability,
+  BillingStatus,
+  BillingSubscriptionSummary,
   CollectionItemsPage,
   CollectionSource,
   DeleteCollectionResult,
   LibraryCollection,
   LibraryItem,
   LibraryPlatform,
+  ManagementPlatform,
   ManualImportStatus,
   MembershipSource,
   MobileAuthResult,
   PlatformItemCounts,
   PostMediaAttachment,
+  SubscriptionStatus,
   XConnectionStatus,
   XPublicMetrics,
   XSyncResult,
@@ -552,5 +560,212 @@ export function parseManualImportStatus(value: unknown): ManualImportStatus {
     importedCollections: nullableNumber(value.imported_collections),
     totalSavedItems:
       typeof value.total_saved_items === "number" ? value.total_saved_items : 0,
+  };
+}
+
+function nonNegativeNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : fallback;
+}
+
+function parseBillingPlan(value: unknown, isProFallback: boolean): BillingPlan {
+  if (value === "pro" || value === "free") {
+    return value;
+  }
+  return isProFallback ? "pro" : "free";
+}
+
+function parseBillingProvider(value: unknown): BillingProvider {
+  if (
+    value === "polar" ||
+    value === "apple" ||
+    value === "google" ||
+    value === "early_adopter"
+  ) {
+    return value;
+  }
+  return "polar";
+}
+
+function parseSubscriptionStatus(value: unknown): SubscriptionStatus {
+  if (
+    value === "active" ||
+    value === "trialing" ||
+    value === "past_due" ||
+    value === "canceled" ||
+    value === "expired"
+  ) {
+    return value;
+  }
+  return "expired";
+}
+
+function parseManagementPlatform(
+  value: unknown,
+  provider: BillingProvider,
+): ManagementPlatform {
+  if (
+    value === "web" ||
+    value === "ios" ||
+    value === "android" ||
+    value === "early_adopter"
+  ) {
+    return value;
+  }
+  switch (provider) {
+    case "apple":
+      return "ios";
+    case "google":
+      return "android";
+    case "early_adopter":
+      return "early_adopter";
+    default:
+      return "web";
+  }
+}
+
+function parseBillingSubscriptionSummary(
+  value: unknown,
+): BillingSubscriptionSummary | null {
+  if (!isRecord(value)) return null;
+  const id = nullableString(value.id);
+  if (!id) return null;
+
+  const provider = parseBillingProvider(value.provider);
+  const managementPlatform = parseManagementPlatform(
+    value.management_platform ?? value.managementPlatform,
+    provider,
+  );
+
+  return {
+    id,
+    provider,
+    status: parseSubscriptionStatus(value.status),
+    currentPeriodStart: nullableString(
+      value.current_period_start ?? value.currentPeriodStart,
+    ),
+    currentPeriodEnd: nullableString(
+      value.current_period_end ?? value.currentPeriodEnd,
+    ),
+    cancelAtPeriodEnd: Boolean(
+      value.cancel_at_period_end ?? value.cancelAtPeriodEnd,
+    ),
+    discountPercent: nullableNumber(
+      value.discount_percent ?? value.discountPercent,
+    ),
+    discountEndsAt: nullableString(
+      value.discount_ends_at ?? value.discountEndsAt,
+    ),
+    managedExternally: Boolean(
+      value.managed_externally ?? value.managedExternally,
+    ),
+    managementPlatform,
+  };
+}
+
+function parseBillingEntitlements(
+  value: unknown,
+  isPro: boolean,
+): BillingEntitlements {
+  if (!isRecord(value)) {
+    throw new Error("The billing status response is missing entitlements.");
+  }
+
+  const aiSearchLimit = nonNegativeNumber(
+    value.ai_search_limit ?? value.aiSearchLimit,
+    isPro ? 200 : 10,
+  );
+  const aiSearchUsed = nonNegativeNumber(
+    value.ai_search_used ?? value.aiSearchUsed,
+    0,
+  );
+  const aiSearchRemaining = nonNegativeNumber(
+    value.ai_search_remaining ?? value.aiSearchRemaining,
+    Math.max(0, aiSearchLimit - aiSearchUsed),
+  );
+  const rawCollectionsLimit =
+    value.manual_collections_limit !== undefined
+      ? value.manual_collections_limit
+      : value.manualCollectionsLimit;
+  const manualCollectionsLimit =
+    rawCollectionsLimit === null ? null : nullableNumber(rawCollectionsLimit);
+
+  return {
+    aiSearchLimit,
+    aiSearchUsed,
+    aiSearchRemaining,
+    aiSearchResetsAt:
+      nullableString(value.ai_search_resets_at ?? value.aiSearchResetsAt) ?? "",
+    manualCollectionsLimit,
+    manualCollectionsUsed: nonNegativeNumber(
+      value.manual_collections_used ?? value.manualCollectionsUsed,
+      0,
+    ),
+    mobileShareEnabled: Boolean(
+      value.mobile_share_enabled ?? value.mobileShareEnabled,
+    ),
+    mcpEnabled: Boolean(value.mcp_enabled ?? value.mcpEnabled),
+    xOauthEnabled:
+      typeof value.x_oauth_enabled === "boolean"
+        ? value.x_oauth_enabled
+        : typeof value.xOauthEnabled === "boolean"
+          ? value.xOauthEnabled
+          : true,
+  };
+}
+
+function parseBillingProviderAvailability(
+  value: unknown,
+): BillingProviderAvailability {
+  if (!isRecord(value)) {
+    return {
+      webCheckoutEnabled: false,
+      webPortalEnabled: false,
+      mobileIapEnabled: false,
+    };
+  }
+  return {
+    webCheckoutEnabled: Boolean(
+      value.web_checkout_enabled ?? value.webCheckoutEnabled,
+    ),
+    webPortalEnabled: Boolean(
+      value.web_portal_enabled ?? value.webPortalEnabled,
+    ),
+    mobileIapEnabled: Boolean(
+      value.mobile_iap_enabled ?? value.mobileIapEnabled,
+    ),
+  };
+}
+
+/**
+ * Defensively parses `GET /api/v1/billing/status` and `POST /api/v1/billing/sync`
+ * responses into a strongly typed `BillingStatus` object.
+ */
+export function parseBillingStatus(value: unknown): BillingStatus {
+  if (!isRecord(value)) {
+    throw new Error("The billing status response was invalid.");
+  }
+
+  const rawIsPro =
+    typeof value.is_pro === "boolean"
+      ? value.is_pro
+      : typeof value.isPro === "boolean"
+        ? value.isPro
+        : value.plan === "pro";
+  const plan = parseBillingPlan(value.plan, rawIsPro);
+  const isPro = typeof value.is_pro === "boolean" ? value.is_pro : plan === "pro";
+
+  return {
+    plan,
+    isPro,
+    priceMonthlyCents: nonNegativeNumber(
+      value.price_monthly_cents ?? value.priceMonthlyCents,
+      900,
+    ),
+    currency: nullableString(value.currency) ?? "USD",
+    subscription: parseBillingSubscriptionSummary(value.subscription),
+    entitlements: parseBillingEntitlements(value.entitlements, isPro),
+    providers: parseBillingProviderAvailability(value.providers),
   };
 }

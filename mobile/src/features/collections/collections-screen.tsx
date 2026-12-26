@@ -19,6 +19,7 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { getBillingErrorInfo } from "@saves-central/core";
 import {
   DisplayModePicker,
   PlatformFilterBar,
@@ -26,7 +27,8 @@ import {
 } from "@/components/library";
 import { PlatformBadge, PlatformIcon } from "@/components/platforms";
 import { Button, EmptyState, Input, ScreenHeader } from "@/components/ui";
-import { useLibrary } from "@/state";
+import { ProUpgradeCard } from "@/features/billing";
+import { useBilling, useLibrary } from "@/state";
 import {
   centeredFrameStyle,
   colors,
@@ -100,6 +102,7 @@ export function CollectionsScreen() {
     renameManualCollection,
     deleteManualCollection,
   } = useLibrary();
+  const { status: billingStatus, refreshBilling } = useBilling();
 
   const [viewMode, setViewMode] = useState<CollectionViewMode>("grid");
   const [platformFilter, setPlatformFilter] =
@@ -109,6 +112,7 @@ export function CollectionsScreen() {
     useState<LibraryPlatform>("instagram");
   const [newName, setNewName] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [createLimitReached, setCreateLimitReached] = useState(false);
 
   const [actionCol, setActionCol] = useState<LibraryCollection | null>(null);
   const [renamingCol, setRenamingCol] = useState<LibraryCollection | null>(
@@ -147,12 +151,14 @@ export function CollectionsScreen() {
     Haptics.selectionAsync().catch(() => {});
     setCreatePlatform(platformFilter === "all" ? "instagram" : platformFilter);
     setNewName("");
+    setCreateLimitReached(false);
     setCreateOpen(true);
   };
 
   const handleCreate = async () => {
     if (submitting || !newName.trim()) return;
     setSubmitting(true);
+    setCreateLimitReached(false);
     try {
       await createManualCollection(createPlatform, newName);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
@@ -160,11 +166,18 @@ export function CollectionsScreen() {
       );
       setNewName("");
       setCreateOpen(false);
+      refreshBilling().catch(() => {});
     } catch (caught) {
-      Alert.alert(
-        "Could not create collection",
-        caught instanceof Error ? caught.message : "Try another name.",
-      );
+      const billingErr = getBillingErrorInfo(caught);
+      if (billingErr?.code === "manual_collection_limit_reached") {
+        setCreateLimitReached(true);
+        refreshBilling().catch(() => {});
+      } else {
+        Alert.alert(
+          "Could not create collection",
+          caught instanceof Error ? caught.message : "Try another name.",
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -204,12 +217,16 @@ export function CollectionsScreen() {
           text: "Delete",
           style: "destructive",
           onPress: () => {
-            deleteManualCollection(col.platform, col.id).catch((caught) => {
-              Alert.alert(
-                "Could not delete collection",
-                caught instanceof Error ? caught.message : "Please try again.",
-              );
-            });
+            deleteManualCollection(col.platform, col.id)
+              .then(() => {
+                refreshBilling().catch(() => {});
+              })
+              .catch((caught) => {
+                Alert.alert(
+                  "Could not delete collection",
+                  caught instanceof Error ? caught.message : "Please try again.",
+                );
+              });
           },
         },
       ],
@@ -694,6 +711,20 @@ export function CollectionsScreen() {
               onSubmitEditing={handleCreate}
               autoFocus
             />
+
+            {createLimitReached ? (
+              <ProUpgradeCard
+                compact
+                feature="manual_collections"
+                priceMonthlyCents={billingStatus?.priceMonthlyCents}
+                currency={billingStatus?.currency}
+                ctaLabel="Upgrade to Pro"
+                onUpgradePress={() => {
+                  setCreateOpen(false);
+                  router.push("/settings/billing" as never);
+                }}
+              />
+            ) : null}
 
             <Button
               label="Create collection"

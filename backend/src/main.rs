@@ -3,6 +3,7 @@
 mod account;
 mod ai_search;
 mod auth;
+mod billing;
 mod config;
 mod db;
 mod email;
@@ -15,6 +16,7 @@ mod repositories;
 mod routes;
 
 use ai_search::GeminiSearchClient;
+use billing::BillingService;
 use config::AppConfig;
 use platforms::x::{client::XApiClient, crypto::TokenCipher, importer as x_importer};
 use routes::{AppState, build_app};
@@ -61,6 +63,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let billing_service = BillingService::new(config.billing.clone())?;
+    let billing_providers = billing_service.provider_availability();
+
     let auth_state = auth::build_auth_state(pool.clone(), &config)?;
     let email_provider = auth_state.service.email.provider_name();
     let app_state = AppState {
@@ -70,6 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         x_client: x_client.clone(),
         x_cipher,
         ai_search_client: ai_search_client.clone(),
+        billing: billing_service,
     };
     let app = build_app(app_state, auth_state, config.max_import_body_bytes);
 
@@ -86,6 +92,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         email_verification_required = config.auth_require_email_verification,
         x_integration_enabled = x_client.is_some(),
         ai_search_enabled = ai_search_client.is_some(),
+        billing_web_checkout_enabled = billing_providers.web_checkout_enabled,
+        billing_mobile_iap_enabled = billing_providers.mobile_iap_enabled,
         "Saves Central backend listening"
     );
     axum::serve(listener, app).await?;

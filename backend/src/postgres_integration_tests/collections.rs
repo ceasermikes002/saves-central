@@ -56,6 +56,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 x_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
                 ai_search_client: None,
+                billing: crate::billing::BillingService::disabled_for_test(),
             };
             let state = Arc::new(app_state.clone());
 

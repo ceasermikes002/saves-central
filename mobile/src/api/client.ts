@@ -1,21 +1,23 @@
 import * as SecureStore from "expo-secure-store";
 import {
+  ApiError,
   createSavesCentralClient,
+  extractApiErrorPayload,
   formatAuthErrorMessage,
-  isRecord,
   type HttpTransportRequest,
 } from "@saves-central/core";
 import { API_BASE_URL } from "./config";
 
 const SESSION_TOKEN_KEY = "saves_central.session_token";
 
-export class ApiRequestError extends Error {
+export class ApiRequestError extends ApiError {
   constructor(
     message: string,
-    readonly status: number,
-    readonly code?: string,
+    status: number,
+    code?: string,
+    feature?: string,
   ) {
-    super(message);
+    super(message, status, code, feature);
     this.name = "ApiRequestError";
   }
 }
@@ -119,18 +121,18 @@ export async function apiRequest<T = unknown>(
         "mobile_auth_not_found",
       );
     }
-    const rawError =
-      isRecord(parsed) && typeof parsed.error === "string"
-        ? parsed.error
-        : null;
+    const { error: rawError, code: rawCode, feature: rawFeature } =
+      extractApiErrorPayload(parsed);
     const message = path.startsWith("/api/v1/auth")
       ? formatAuthErrorMessage(rawError, response.status)
       : rawError || `Request failed (${response.status}).`;
-    const code =
-      isRecord(parsed) && typeof parsed.code === "string"
-        ? parsed.code
-        : rawError?.trim().toLowerCase();
-    throw new ApiRequestError(message, response.status, code);
+    const code = rawCode ?? rawError?.trim().toLowerCase();
+    throw new ApiRequestError(
+      message,
+      response.status,
+      code,
+      rawFeature ?? undefined,
+    );
   }
 
   return parsed as T;

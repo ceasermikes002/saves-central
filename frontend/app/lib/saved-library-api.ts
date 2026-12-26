@@ -1,13 +1,49 @@
 import { buildLoginRedirectPath } from "./auth-redirect";
 
+export interface ApiErrorDetails {
+  code?: string | null;
+  feature?: string | null;
+  managementPlatform?: string | null;
+}
+
 export class ApiRequestError extends Error {
+  readonly code: string | null;
+  readonly feature: string | null;
+  readonly managementPlatform: string | null;
+
   constructor(
     message: string,
     readonly status: number,
+    details?: ApiErrorDetails,
   ) {
     super(message);
     this.name = "ApiRequestError";
+    this.code = details?.code ?? null;
+    this.feature = details?.feature ?? null;
+    this.managementPlatform = details?.managementPlatform ?? null;
   }
+}
+
+/**
+ * Extracts structured machine-readable error fields (such as billing gate codes)
+ * from a JSON error payload returned by the backend.
+ */
+export function parseApiErrorDetails(body: unknown): ApiErrorDetails {
+  if (!isRecord(body)) return {};
+  const code =
+    typeof body.code === "string" && body.code.trim().length > 0
+      ? body.code.trim()
+      : null;
+  const feature =
+    typeof body.feature === "string" && body.feature.trim().length > 0
+      ? body.feature.trim()
+      : null;
+  const managementPlatform =
+    typeof body.management_platform === "string" &&
+    body.management_platform.trim().length > 0
+      ? body.management_platform.trim()
+      : null;
+  return { code, feature, managementPlatform };
 }
 
 const resultCache = new Map<string, unknown>();

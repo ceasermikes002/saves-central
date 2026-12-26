@@ -8,7 +8,11 @@ import React, {
   useState,
 } from "react";
 import * as WebBrowser from "expo-web-browser";
-import { OTHER_COLLECTION_ID, type PlatformFilter } from "@saves-central/core";
+import {
+  OTHER_COLLECTION_ID,
+  getBillingErrorInfo,
+  type PlatformFilter,
+} from "@saves-central/core";
 import {
   MOBILE_X_REDIRECT_URI,
   USE_PREVIEW_DATA,
@@ -119,6 +123,7 @@ interface LibraryContextValue {
   aiResult: AiSearchState | null;
   aiLoading: boolean;
   aiError: string | null;
+  aiErrorCode: string | null;
   refreshLibrary: () => Promise<void>;
   queryFeed: (platform: PlatformFilter, query: string) => Promise<void>;
   loadMorePosts: () => Promise<void>;
@@ -183,6 +188,7 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
   const [aiResult, setAiResult] = useState<AiSearchState | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiErrorCode, setAiErrorCode] = useState<string | null>(null);
 
   const activeFilterRef = useRef<{ platform: PlatformFilter; query: string }>({
     platform: "all",
@@ -306,6 +312,8 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
       setHasMore(false);
       setTotalItems(0);
       setAiResult(null);
+      setAiError(null);
+      setAiErrorCode(null);
       setLibraryError(null);
       return;
     }
@@ -451,6 +459,7 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
     aiAbortRef.current = null;
     setAiResult(null);
     setAiError(null);
+    setAiErrorCode(null);
     setAiLoading(false);
   }, []);
 
@@ -468,6 +477,7 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
 
       setAiLoading(true);
       setAiError(null);
+      setAiErrorCode(null);
       try {
         if (USE_PREVIEW_DATA) {
           await new Promise((resolve) => setTimeout(resolve, 450));
@@ -529,6 +539,8 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
         });
       } catch (caught) {
         if (controller.signal.aborted) return;
+        const billingErr = getBillingErrorInfo(caught);
+        setAiErrorCode(billingErr?.code ?? null);
         setAiError(
           caught instanceof Error ? caught.message : "AI search failed.",
         );
@@ -810,6 +822,7 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
       aiResult,
       aiLoading,
       aiError,
+      aiErrorCode,
       refreshLibrary,
       queryFeed,
       loadMorePosts,
@@ -842,6 +855,7 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
       aiResult,
       aiLoading,
       aiError,
+      aiErrorCode,
       refreshLibrary,
       queryFeed,
       loadMorePosts,

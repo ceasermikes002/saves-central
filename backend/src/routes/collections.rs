@@ -70,6 +70,10 @@ pub(crate) async fn create_collection(
     Json(payload): Json<CollectionNamePayload>,
 ) -> Result<(StatusCode, Json<CollectionSummary>), ApiError> {
     let platform = parse_platform(payload.platform.as_deref().or(query.platform.as_deref()))?;
+    state
+        .billing
+        .check_manual_collection_limit(&state.pool, user.id)
+        .await?;
     let created =
         collections_repo::create_manual_collection(&state.pool, user.id, platform, &payload.name)
             .await?;

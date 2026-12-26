@@ -26,7 +26,8 @@ import {
   SavedPostSkeletonList,
 } from "@/components/platforms";
 import { Button, EmptyState, ScreenHeader, UserAvatar } from "@/components/ui";
-import { useAuth, useLibrary } from "@/state";
+import { ProUpgradeCard } from "@/features/billing";
+import { useAuth, useBilling, useLibrary } from "@/state";
 import {
   centeredFrameStyle,
   colors,
@@ -128,6 +129,7 @@ export function AllSavesScreen() {
   const router = useRouter();
   const layout = useResponsiveLayout();
   const { user, isPreviewMode } = useAuth();
+  const { status: billingStatus, refreshBilling } = useBilling();
   const {
     posts,
     collections,
@@ -142,6 +144,7 @@ export function AllSavesScreen() {
     aiResult,
     aiLoading,
     aiError,
+    aiErrorCode,
     refreshLibrary,
     queryFeed,
     loadMorePosts,
@@ -291,7 +294,11 @@ export function AllSavesScreen() {
 
   const handleSubmitSearch = () => {
     if (aiMode && query.trim()) {
-      runAiSearch(query, platformFilter).catch(() => {});
+      runAiSearch(query, platformFilter)
+        .then(() => {
+          refreshBilling().catch(() => {});
+        })
+        .catch(() => {});
     }
   };
 
@@ -402,6 +409,17 @@ export function AllSavesScreen() {
           </View>
         ) : null}
 
+        {aiMode && billingStatus ? (
+          <View style={styles.aiQuotaRow}>
+            <Ionicons name="sparkles-outline" size={12} color={colors.muted} />
+            <Text style={styles.aiQuotaText}>
+              {billingStatus.entitlements.aiSearchRemaining} of{" "}
+              {billingStatus.entitlements.aiSearchLimit} AI searches left this
+              month
+            </Text>
+          </View>
+        ) : null}
+
         <PlatformFilterBar
           value={platformFilter}
           onChange={handlePlatformChange}
@@ -469,15 +487,26 @@ export function AllSavesScreen() {
               ) : null}
 
               {aiError ? (
-                <View style={styles.errorBanner}>
-                  <Text style={styles.errorText}>{aiError}</Text>
-                  <Button
-                    label="Retry"
-                    variant="secondary"
-                    size="sm"
-                    onPress={handleSubmitSearch}
+                aiErrorCode === "ai_search_limit_reached" ? (
+                  <ProUpgradeCard
+                    compact
+                    feature="ai_search"
+                    priceMonthlyCents={billingStatus?.priceMonthlyCents}
+                    currency={billingStatus?.currency}
+                    secondaryLabel="Dismiss"
+                    onSecondaryPress={clearAiSearch}
                   />
-                </View>
+                ) : (
+                  <View style={styles.errorBanner}>
+                    <Text style={styles.errorText}>{aiError}</Text>
+                    <Button
+                      label="Retry"
+                      variant="secondary"
+                      size="sm"
+                      onPress={handleSubmitSearch}
+                    />
+                  </View>
+                )
               ) : null}
 
               {showingAiMatches && aiResult ? (
@@ -644,6 +673,18 @@ const styles = StyleSheet.create({
   },
   aiActionBtn: {
     flex: 1,
+  },
+  aiQuotaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.xs,
+  },
+  aiQuotaText: {
+    ...typography.micro,
+    color: colors.muted,
+    fontVariant: ["tabular-nums"],
   },
   utilityBar: {
     flexDirection: "row",

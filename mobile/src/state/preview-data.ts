@@ -1,5 +1,6 @@
 import type {
   AuthUser,
+  BillingStatus,
   LibraryCollection,
   PlatformImportSummary,
   SavedPost,
@@ -323,3 +324,27 @@ export const PREVIEW_IMPORT_SUMMARIES: PlatformImportSummary[] = [
     lastImportedAt: "2026-12-17T09:15:00Z",
   },
 ];
+
+export const PREVIEW_BILLING_STATUS: BillingStatus = {
+  plan: "free",
+  isPro: false,
+  priceMonthlyCents: 900,
+  currency: "USD",
+  subscription: null,
+  entitlements: {
+    aiSearchLimit: 10,
+    aiSearchUsed: 3,
+    aiSearchRemaining: 7,
+    aiSearchResetsAt: "2027-01-01T00:00:00Z",
+    manualCollectionsLimit: 5,
+    manualCollectionsUsed: 1,
+    mobileShareEnabled: false,
+    mcpEnabled: false,
+    xOauthEnabled: true,
+  },
+  providers: {
+    webCheckoutEnabled: true,
+    webPortalEnabled: true,
+    mobileIapEnabled: false,
+  },
+};

@@ -4,6 +4,7 @@ import {
   parseAiSearchResult,
   parseAllSavesPage,
   parseAuthUser,
+  parseBillingStatus,
   parseCollectionItemsPage,
   parseDeleteCollectionResult,
   parseLibraryCollectionSummary,
@@ -19,6 +20,10 @@ import {
   type AllSavesCollectionRef,
   type AllSavesPage,
   type AuthUser,
+  type BillingErrorCode,
+  type BillingFeature,
+  type BillingStatus,
+  type BillingSyncProvider,
   type CollectionItemsPage,
   type DeleteCollectionResult,
   type LibraryCollection,
@@ -29,6 +34,121 @@ import {
   type XConnectionStatus,
   type XSyncResult,
 } from "./types";
+
+const BILLING_ERROR_CODES: ReadonlySet<string> = new Set<BillingErrorCode>([
+  "pro_required",
+  "ai_search_limit_reached",
+  "manual_collection_limit_reached",
+]);
+
+/**
+ * Structured HTTP API error preserving backend status, machine-readable `code`,
+ * and gated `feature` (e.g., `402` with `code: "pro_required"`, `feature: "mobile_share"`).
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  readonly feature?: string;
+
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    feature?: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.feature = feature;
+  }
+}
+
+export interface ParsedApiErrorPayload {
+  error: string | null;
+  code: string | null;
+  feature: string | null;
+}
+
+/** Extracts `error`, `code`, and `feature` fields from a JSON error body. */
+export function extractApiErrorPayload(payload: unknown): ParsedApiErrorPayload {
+  if (!isRecord(payload)) {
+    return { error: null, code: null, feature: null };
+  }
+  return {
+    error: typeof payload.error === "string" ? payload.error : null,
+    code: typeof payload.code === "string" ? payload.code : null,
+    feature: typeof payload.feature === "string" ? payload.feature : null,
+  };
+}
+
+export interface BillingErrorInfo {
+  status: number;
+  code: BillingErrorCode;
+  feature: BillingFeature | null;
+  message: string;
+}
+
+/**
+ * Inspects an unknown caught error and returns typed billing details when the
+ * backend rejected the request due to a plan entitlement or monthly quota limit.
+ */
+export function getBillingErrorInfo(error: unknown): BillingErrorInfo | null {
+  if (!error || typeof error !== "object") return null;
+
+  const candidate = error as {
+    status?: unknown;
+    code?: unknown;
+    feature?: unknown;
+    message?: unknown;
+  };
+  const status = typeof candidate.status === "number" ? candidate.status : 0;
+  const code = typeof candidate.code === "string" ? candidate.code : null;
+  const rawFeature =
+    typeof candidate.feature === "string" ? candidate.feature : null;
+  const message =
+    typeof candidate.message === "string" && candidate.message.trim()
+      ? candidate.message
+      : "This feature requires Saves Central Pro.";
+
+  const feature: BillingFeature | null =
+    rawFeature === "mobile_share" ||
+    rawFeature === "ai_search" ||
+    rawFeature === "manual_collections" ||
+    rawFeature === "mcp"
+      ? rawFeature
+      : null;
+
+  if (code && BILLING_ERROR_CODES.has(code)) {
+    return {
+      status,
+      code: code as BillingErrorCode,
+      feature,
+      message,
+    };
+  }
+
+  if (status === 402) {
+    const inferredCode: BillingErrorCode =
+      feature === "ai_search"
+        ? "ai_search_limit_reached"
+        : feature === "manual_collections"
+          ? "manual_collection_limit_reached"
+          : "pro_required";
+    return {
+      status,
+      code: inferredCode,
+      feature,
+      message,
+    };
+  }
+
+  return null;
+}
+
+export function isBillingError(error: unknown): boolean {
+  return getBillingErrorInfo(error) !== null;
+}
 
 export interface HttpTransportRequest {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
@@ -356,6 +476,21 @@ export function createSavesCentralClient(transport: HttpTransport) {
         await transport("/api/v1/integrations/x/disconnect", {
           method: "DELETE",
         });
+      },
+    },
+
+    billing: {
+      async getStatus(signal?: AbortSignal): Promise<BillingStatus> {
+        const raw = await transport("/api/v1/billing/status", { signal });
+        return parseBillingStatus(raw);
+      },
+
+      async sync(provider?: BillingSyncProvider): Promise<BillingStatus> {
+        const raw = await transport("/api/v1/billing/sync", {
+          method: "POST",
+          body: provider ? { provider } : {},
+        });
+        return parseBillingStatus(raw);
       },
     },
   };

@@ -25,6 +25,14 @@ import {
   type AllSavesPage,
 } from "../lib/all-saves-api";
 import type { LibraryPlatform } from "../lib/saved-library-types";
+import {
+  AiSearchLimitBanner,
+  AiSearchQuotaPill,
+  classifyAiSearchError,
+  useAiSearchQuota,
+  type AiSearchErrorState,
+  type AiSearchQuotaState,
+} from "./billing-upgrade-prompt";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PinterestPost } from "./platforms/pinterest-post";
 import { PlatformIcon } from "./platforms/platform-icon";
@@ -184,7 +192,8 @@ export interface PlatformSearchController {
   aiLoading: boolean;
   aiPendingQuery: string | null;
   aiResult: AiSearchResult | null;
-  aiError: string | null;
+  aiError: AiSearchErrorState | null;
+  aiQuota: AiSearchQuotaState | null;
   activeItems: AllSavesItem[];
   aiReasonById: Map<string, string>;
   previewIndex: number | null;
@@ -225,8 +234,14 @@ export function usePlatformSearch(
   const [aiLoading, setAiLoading] = useState(false);
   const [aiPendingQuery, setAiPendingQuery] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<AiSearchResult | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<AiSearchErrorState | null>(null);
   const aiAbortRef = useRef<AbortController | null>(null);
+
+  const {
+    quota: aiQuota,
+    applySearchUsage: applyAiSearchUsage,
+    markExhausted: markAiQuotaExhausted,
+  } = useAiSearchQuota(searchMode === "ai");
 
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
 
@@ -340,16 +355,17 @@ export function usePlatformSearch(
         .then((result) => {
           if (controller.signal.aborted) return;
           setAiResult(result);
+          applyAiSearchUsage(result);
           setAiError(null);
         })
         .catch((caught: unknown) => {
           if (controller.signal.aborted) return;
           setAiResult(null);
-          setAiError(
-            caught instanceof Error
-              ? caught.message
-              : "Could not complete AI search.",
-          );
+          const classified = classifyAiSearchError(caught);
+          if (classified.isLimitReached) {
+            markAiQuotaExhausted();
+          }
+          setAiError(classified);
         })
         .finally(() => {
           if (aiAbortRef.current === controller) {
@@ -361,7 +377,7 @@ export function usePlatformSearch(
           }
         });
     },
-    [abortActiveAiSearch, platform],
+    [abortActiveAiSearch, applyAiSearchUsage, markAiQuotaExhausted, platform],
   );
 
   const activeItems = useMemo<AllSavesItem[]>(() => {
@@ -514,6 +530,7 @@ export function usePlatformSearch(
     aiPendingQuery,
     aiResult,
     aiError,
+    aiQuota,
     activeItems,
     aiReasonById,
     previewIndex,
@@ -549,6 +566,7 @@ export function PlatformSearchBar({
     searchInput,
     isSearchActive,
     aiLoading,
+    aiQuota,
     previewIndex,
   } = search;
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -676,6 +694,8 @@ export function PlatformSearchBar({
           </div>
         </form>
 
+        {isAiMode && !isSearchActive && <AiSearchQuotaPill quota={aiQuota} />}
+
         {isSearchActive && (
           <button
             type="button"
@@ -708,6 +728,7 @@ export function PlatformSearchResults({
     aiPendingQuery,
     aiResult,
     aiError,
+    aiQuota,
     pageData,
     isFetching,
     error,
@@ -736,7 +757,7 @@ export function PlatformSearchResults({
       <div className="viewer-stage all-saves-stage" ref={stageRef}>
         {isAiMode && (aiLoading || aiError || aiResult) ? (
           <section
-            className={`all-saves-ai-panel${aiError ? " is-error" : ""}`}
+            className={`all-saves-ai-panel${aiError && !aiError.isLimitReached ? " is-error" : ""}`}
             aria-label={`${copy.label} AI search answer`}
             aria-live="polite"
           >
@@ -756,6 +777,7 @@ export function PlatformSearchResults({
                       : copy.itemPlural}
                   </span>
                 ) : null}
+                <AiSearchQuotaPill quota={aiQuota} />
               </div>
 
               <div className="all-saves-ai-panel-actions">
@@ -783,19 +805,23 @@ export function PlatformSearchResults({
                 </span>
               </div>
             ) : aiError ? (
-              <div className="all-saves-ai-error">
-                <p>{aiError}</p>
-                {searchInput.trim() ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={search.retryAiSearch}
-                  >
-                    Try again
-                  </Button>
-                ) : null}
-              </div>
+              aiError.isLimitReached ? (
+                <AiSearchLimitBanner error={aiError} />
+              ) : (
+                <div className="all-saves-ai-error">
+                  <p>{aiError.message}</p>
+                  {searchInput.trim() ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={search.retryAiSearch}
+                    >
+                      Try again
+                    </Button>
+                  ) : null}
+                </div>
+              )
             ) : aiResult ? (
               <p className="all-saves-ai-answer">{aiResult.answer}</p>
             ) : null}

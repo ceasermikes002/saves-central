@@ -51,6 +51,7 @@ async fn verifies_mobile_bearer_auth_and_x_oauth_mobile_redirect() {
                 x_client: Some(x_client),
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
                 ai_search_client: None,
+                billing: crate::billing::BillingService::disabled_for_test(),
             };
             let app = build_app(app_state, auth_state, config::DEFAULT_MAX_IMPORT_BODY_BYTES);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

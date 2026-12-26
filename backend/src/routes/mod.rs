@@ -1,6 +1,7 @@
 //! Axum router assembly, shared HTTP handler state, and common route helpers.
 
 pub(crate) mod account;
+pub(crate) mod billing;
 pub(crate) mod collections;
 pub(crate) mod imports;
 pub(crate) mod items;
@@ -9,6 +10,7 @@ pub(crate) mod x;
 use crate::{
     ai_search::GeminiSearchClient,
     auth::{self, PgAuthState},
+    billing::BillingService,
     logging,
     platforms::x::{client::XApiClient, crypto::TokenCipher},
 };
@@ -34,6 +36,7 @@ pub(crate) struct AppState {
     pub(crate) x_client: Option<XApiClient>,
     pub(crate) x_cipher: TokenCipher,
     pub(crate) ai_search_client: Option<GeminiSearchClient>,
+    pub(crate) billing: BillingService,
 }
 
 /// Optional platform query parameter (defaults to `"instagram"` for backward compatibility).
@@ -73,10 +76,12 @@ pub(crate) fn build_app(
         .nest("/mobile", auth::mobile_auth_router(auth_state.clone()))
         .with_state(auth_state.clone());
 
-    // OAuth callbacks arrive from external browser/ASWebAuthenticationSession redirects and
-    // authenticate via their single-use PKCE `state` row rather than session cookies.
+    // OAuth callbacks and billing webhooks arrive from external services and authenticate via
+    // PKCE state rows or cryptographic webhook signatures rather than session cookies.
     let public_api = Router::new()
         .route("/integrations/x/callback", get(x::x_oauth_callback))
+        .route("/webhooks/polar", post(billing::polar_webhook))
+        .route("/webhooks/revenuecat", post(billing::revenuecat_webhook))
         .with_state(app_state.clone());
 
     let protected_api = Router::new()
@@ -85,6 +90,10 @@ pub(crate) fn build_app(
             get(account::get_account).delete(account::delete_account),
         )
         .route("/account/profile", patch(account::update_account_profile))
+        .route("/billing/status", get(billing::get_billing_status))
+        .route("/billing/checkout", post(billing::create_checkout))
+        .route("/billing/portal", post(billing::create_portal))
+        .route("/billing/sync", post(billing::sync_billing))
         .route("/imports/status", get(imports::get_import_status))
         .route("/imports/instagram", post(imports::import_instagram))
         .route("/imports/youtube", post(imports::import_youtube))

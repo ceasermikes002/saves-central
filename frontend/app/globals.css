@@ -8329,3 +8329,424 @@ main:focus-visible {
     height: 38px;
   }
 }
+
+
+/* Billing & subscription settings (/settings/billing) and in-app upgrade prompts */
+.billing-workbench {
+  max-width: 740px;
+}
+
+.billing-status-banner {
+  border-color: rgba(5, 4, 6, 0.22);
+  background: rgba(180, 248, 26, 0.16);
+}
+
+.billing-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.billing-callout-founding {
+  border-color: rgba(5, 4, 6, 0.28);
+  border-left: 3px solid var(--brand-accent);
+  background: linear-gradient(
+    180deg,
+    rgba(180, 248, 26, 0.12) 0%,
+    var(--surface) 100%
+  );
+}
+
+.billing-callout-mobile {
+  border-color: #e8d5a8;
+  background: #fdf9ec;
+}
+
+.billing-callout-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  letter-spacing: -0.015em;
+}
+
+.billing-callout-copy {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.billing-callout-mobile .billing-callout-copy {
+  color: #5c3e08;
+}
+
+.billing-hero-card {
+  gap: 16px;
+}
+
+.billing-hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 20px;
+}
+
+.billing-hero-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.billing-hero-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.billing-hero-plan-name {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.billing-hero-price {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.billing-hero-price-unit,
+.billing-hero-price-note {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.billing-hero-date {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.billing-hero-date-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.billing-hero-date-value {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.billing-hero-description {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.billing-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.billing-usage-card {
+  gap: 18px;
+}
+
+.billing-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.billing-meter-divider {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.billing-meter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+
+.billing-meter-numbers {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.billing-meter-sub {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.billing-inline-badge {
+  margin-left: 2px;
+}
+
+.billing-progress {
+  width: 100%;
+}
+
+.billing-entitlement-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.billing-entitlement-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.billing-plans-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.billing-plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 22px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.billing-plan-card.is-pro {
+  border-color: var(--line-strong);
+  background: linear-gradient(
+    180deg,
+    rgba(180, 248, 26, 0.08) 0%,
+    var(--surface) 44%
+  );
+}
+
+.billing-plan-card.is-current {
+  border-color: var(--brand-ink);
+}
+
+.billing-plan-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.billing-plan-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.billing-plan-price {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.billing-plan-price strong {
+  color: var(--foreground);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.billing-feature-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.billing-feature-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.billing-feature-check {
+  display: inline-grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin-top: 1px;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--brand-ink);
+}
+
+.billing-plan-card.is-pro .billing-feature-check {
+  background: var(--brand-accent);
+}
+
+.billing-feature-check svg {
+  width: 11px;
+  height: 11px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.2;
+}
+
+.billing-plan-cta {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.billing-plan-cta-button {
+  width: 100%;
+}
+
+/* Subtle AI search quota pill and inline upgrade banners */
+.ai-quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ai-quota-pill.is-low {
+  border-color: #e8d5a8;
+  background: #fdf9ec;
+  color: #7a5410;
+}
+
+.ai-quota-pill.is-exhausted {
+  border-color: rgba(180, 35, 24, 0.28);
+  background: #fdf4f3;
+  color: var(--destructive);
+}
+
+.ai-quota-pill-link {
+  color: var(--brand-ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ai-upgrade-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 14px;
+  border: 1px solid rgba(5, 4, 6, 0.2);
+  border-radius: 10px;
+  background: rgba(180, 248, 26, 0.14);
+}
+
+.ai-upgrade-banner-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 240px;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ai-upgrade-banner-copy strong {
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ai-upgrade-banner-copy p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ai-upgrade-banner-cta {
+  flex: 0 0 auto;
+  text-decoration: none;
+}
+
+.collection-feedback-upgrade {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--brand-ink);
+  border-radius: 6px;
+  background: var(--brand-ink);
+  color: var(--brand-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.collection-feedback-upgrade:hover {
+  opacity: 0.9;
+}
+
+@media (max-width: 680px) {
+  .billing-hero-date {
+    align-items: flex-start;
+  }
+
+  .billing-entitlement-pills,
+  .billing-plans-grid {
+    grid-template-columns: 1fr;
+  }
+}

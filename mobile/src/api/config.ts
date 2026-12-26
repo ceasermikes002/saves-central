@@ -73,3 +73,18 @@ export const SITE_BASE_URL = normalizeDevUrl(
  */
 export const USE_PREVIEW_DATA =
   process.env.EXPO_PUBLIC_USE_PREVIEW_DATA?.trim().toLowerCase() === "true";
+
+/**
+ * Public RevenueCat SDK API keys for native Apple App Store / Google Play
+ * In-App Purchases. Leave empty in Expo Go or local builds without IAP configured;
+ * the mobile billing adapter degrades safely without crashing.
+ */
+export const REVENUECAT_IOS_API_KEY =
+  process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY?.trim() || "";
+
+export const REVENUECAT_ANDROID_API_KEY =
+  process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY?.trim() || "";
+
+/** RevenueCat entitlement identifier configured in the RevenueCat dashboard. */
+export const REVENUECAT_PRO_ENTITLEMENT_ID =
+  process.env.EXPO_PUBLIC_REVENUECAT_PRO_ENTITLEMENT?.trim() || "pro";

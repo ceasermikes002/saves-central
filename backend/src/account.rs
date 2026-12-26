@@ -472,6 +472,63 @@ pub async fn update_profile(
     Ok(updated)
 }
 
+/// Validates the deletion confirmation keyword and current password without mutating data.
+///
+/// Called before cancelling external billing subscriptions so a mistyped confirmation or wrong
+/// password never revokes the user's active subscription.
+pub async fn verify_delete_account_credentials(
+    pool: &PgPool,
+    user_id: i64,
+    payload: &DeleteAccountPayload,
+) -> Result<(), AccountError> {
+    if payload.confirmation.trim() != DELETE_CONFIRMATION_KEYWORD {
+        return Err(AccountError::BadRequest(format!(
+            "Type {DELETE_CONFIRMATION_KEYWORD} to confirm permanent account deletion."
+        )));
+    }
+
+    let row: Option<(Option<String>,)> = sqlx::query_as(
+        r#"
+        SELECT password_hash
+        FROM users
+        WHERE id = $1
+        "#,
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let (password_hash,) =
+        row.ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
+
+    verify_optional_password(user_id, password_hash.as_deref(), payload.password.as_deref())
+}
+
+fn verify_optional_password(
+    user_id: i64,
+    password_hash: Option<&str>,
+    supplied: Option<&str>,
+) -> Result<(), AccountError> {
+    if let Some(hash) = password_hash.filter(|value| !value.is_empty()) {
+        let supplied = supplied.unwrap_or("");
+        if supplied.is_empty() {
+            return Err(AccountError::BadRequest(
+                "Enter your current password to delete your account.".to_owned(),
+            ));
+        }
+        let valid = verify_password(supplied, hash).map_err(|error| {
+            tracing::error!(user_id, error = %error, "Password verification failed during account deletion");
+            AccountError::Unauthorized("Incorrect password.".to_owned())
+        })?;
+        if !valid {
+            return Err(AccountError::Unauthorized(
+                "Incorrect password.".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Permanently deletes the signed-in user's account and all associated library, integration,
 /// session, and verification records inside a single PostgreSQL transaction.
 pub async fn delete_user_account(
@@ -502,23 +559,7 @@ pub async fn delete_user_account(
     let (email, password_hash) =
         row.ok_or_else(|| AccountError::NotFound("Account not found.".to_owned()))?;
 
-    if let Some(hash) = password_hash.as_deref().filter(|value| !value.is_empty()) {
-        let supplied = payload.password.as_deref().unwrap_or("");
-        if supplied.is_empty() {
-            return Err(AccountError::BadRequest(
-                "Enter your current password to delete your account.".to_owned(),
-            ));
-        }
-        let valid = verify_password(supplied, hash).map_err(|error| {
-            tracing::error!(user_id, error = %error, "Password verification failed during account deletion");
-            AccountError::Unauthorized("Incorrect password.".to_owned())
-        })?;
-        if !valid {
-            return Err(AccountError::Unauthorized(
-                "Incorrect password.".to_owned(),
-            ));
-        }
-    }
+    verify_optional_password(user_id, password_hash.as_deref(), payload.password.as_deref())?;
 
     // Remove non-FK auth artifacts tied to this user before deleting the user row.
     // All library, session, account, and platform-integration tables cascade from `users(id)`.

@@ -13,7 +13,10 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
 import { router, useLocalSearchParams } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
-import { OTHER_COLLECTION_ID } from "@saves-central/core";
+import {
+  OTHER_COLLECTION_ID,
+  getBillingErrorInfo,
+} from "@saves-central/core";
 import { USE_PREVIEW_DATA } from "@/api/config";
 import {
   moveItemToCollection,
@@ -27,7 +30,8 @@ import {
 } from "@/api/share";
 import { PlatformBadge } from "@/components/platforms";
 import { Button, Chip, Input } from "@/components/ui";
-import { useAuth, useLibrary } from "@/state";
+import { ProUpgradeCard } from "@/features/billing";
+import { useAuth, useBilling, useLibrary } from "@/state";
 import {
   centeredFrameStyle,
   colors,
@@ -125,6 +129,11 @@ export function ShareIntakeScreen({
   ]);
 
   const { user, hydrated, isPreviewMode } = useAuth();
+  const {
+    status: billingStatus,
+    loaded: billingLoaded,
+    refreshBilling,
+  } = useBilling();
   const layout = useResponsiveLayout();
   const { collections, refreshLibrary, createManualCollection } = useLibrary();
 
@@ -140,6 +149,8 @@ export function ShareIntakeScreen({
   const [autoSaving, setAutoSaving] = useState(false);
   const [pendingTimedOut, setPendingTimedOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [proRequiredBlocked, setProRequiredBlocked] = useState(false);
+  const [collectionLimitReached, setCollectionLimitReached] = useState(false);
   const [confirmation, setConfirmation] = useState<SavedConfirmation | null>(
     null,
   );
@@ -158,6 +169,20 @@ export function ShareIntakeScreen({
   const [followUpError, setFollowUpError] = useState<string | null>(null);
 
   const lastAutoSaveKeyRef = useRef<string | null>(null);
+
+  // Reset server-side 402 gate if the user upgrades to Pro and returns.
+  useEffect(() => {
+    if (billingStatus?.entitlements.mobileShareEnabled) {
+      setProRequiredBlocked(false);
+    }
+  }, [billingStatus?.entitlements.mobileShareEnabled]);
+
+  const isMobileShareGated =
+    !USE_PREVIEW_DATA &&
+    !isPreviewMode &&
+    Boolean(user) &&
+    (proRequiredBlocked ||
+      (billingStatus !== null && !billingStatus.entitlements.mobileShareEnabled));
 
   // Sync fresh incoming share params (including consecutive shares while modal is open).
   useEffect(() => {
@@ -303,6 +328,21 @@ export function ShareIntakeScreen({
         setNoteExpanded(false);
         setNoteSavedFeedback(false);
       } catch (caught) {
+        const billingError = getBillingErrorInfo(caught);
+        if (
+          billingError &&
+          (billingError.code === "pro_required" ||
+            billingError.feature === "mobile_share" ||
+            billingError.status === 402)
+        ) {
+          setProRequiredBlocked(true);
+          setError(null);
+          refreshBilling().catch(() => {});
+          Haptics.notificationAsync(
+            Haptics.NotificationFeedbackType.Error,
+          ).catch(() => {});
+          return;
+        }
         setError(
           caught instanceof Error
             ? caught.message
@@ -316,13 +356,16 @@ export function ShareIntakeScreen({
         setAutoSaving(false);
       }
     },
-    [collections, isPreviewMode, refreshLibrary],
+    [collections, isPreviewMode, refreshBilling, refreshLibrary],
   );
 
-  // Instant-save incoming OS shares straight to Other as soon as auth is ready.
+  // Instant-save incoming OS shares straight to Other as soon as auth & billing are ready.
   useEffect(() => {
     if (!resolvedAutoSave) return;
-    if (!USE_PREVIEW_DATA && !isPreviewMode && (!hydrated || !user)) return;
+    if (!USE_PREVIEW_DATA && !isPreviewMode && (!hydrated || !user || !billingLoaded)) {
+      return;
+    }
+    if (isMobileShareGated) return;
 
     const normalized = normalizeShareUrl(incomingRawUrl);
     if (!normalized || !detectPlatformFromUrl(normalized)) return;
@@ -347,6 +390,8 @@ export function ShareIntakeScreen({
     resolvedShareNonce,
     hydrated,
     user,
+    billingLoaded,
+    isMobileShareGated,
     isPreviewMode,
     incomingRawUrl,
     incomingCaption,
@@ -370,17 +415,26 @@ export function ShareIntakeScreen({
     if (!trimmed) return;
     setSavingCollection(true);
     setError(null);
+    setCollectionLimitReached(false);
     try {
       const created = await createManualCollection(detectedPlatform, trimmed);
       setSelectedCollectionId(created.id);
       setNewCollectionName("");
       setCreatingCollection(false);
+      refreshBilling().catch(() => {});
     } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not create collection.",
-      );
+      const billingError = getBillingErrorInfo(caught);
+      if (billingError?.code === "manual_collection_limit_reached") {
+        setCollectionLimitReached(true);
+        setCreatingCollection(false);
+        refreshBilling().catch(() => {});
+      } else {
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not create collection.",
+        );
+      }
     } finally {
       setSavingCollection(false);
     }
@@ -469,6 +523,7 @@ export function ShareIntakeScreen({
 
     setFollowUpSavingCol(true);
     setFollowUpError(null);
+    setCollectionLimitReached(false);
     try {
       const created = await createManualCollection(
         confirmation.platform,
@@ -476,13 +531,21 @@ export function ShareIntakeScreen({
       );
       setFollowUpNewColName("");
       setFollowUpCreatingCol(false);
+      refreshBilling().catch(() => {});
       await handleFollowUpMoveCollection(created.id, created.name);
     } catch (caught) {
-      setFollowUpError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not create collection.",
-      );
+      const billingError = getBillingErrorInfo(caught);
+      if (billingError?.code === "manual_collection_limit_reached") {
+        setCollectionLimitReached(true);
+        setFollowUpCreatingCol(false);
+        refreshBilling().catch(() => {});
+      } else {
+        setFollowUpError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not create collection.",
+        );
+      }
     } finally {
       setFollowUpSavingCol(false);
     }
@@ -544,7 +607,10 @@ export function ShareIntakeScreen({
   const frameStyle = centeredFrameStyle(layout.readingMaxWidth);
   const waitingForPendingShare =
     resolvedPendingShare && !urlInput && !pendingTimedOut && !confirmation;
-  const waitingForAuth = !USE_PREVIEW_DATA && !isPreviewMode && !hydrated;
+  const waitingForAuth =
+    !USE_PREVIEW_DATA &&
+    !isPreviewMode &&
+    (!hydrated || (Boolean(user) && resolvedAutoSave && !billingLoaded));
 
   return (
     <SafeAreaView
@@ -615,6 +681,30 @@ export function ShareIntakeScreen({
                 onPress={() => router.push("/(auth)/login")}
               />
             </View>
+          ) : isMobileShareGated ? (
+            <>
+              {urlInput.trim() ? (
+                <View style={styles.pendingUrlBox}>
+                  {detectedPlatform ? (
+                    <PlatformBadge platform={detectedPlatform} />
+                  ) : null}
+                  <Text style={styles.confirmationUrl} numberOfLines={2}>
+                    {urlInput.trim()}
+                  </Text>
+                </View>
+              ) : null}
+              <ProUpgradeCard
+                feature="mobile_share"
+                priceMonthlyCents={billingStatus?.priceMonthlyCents}
+                currency={billingStatus?.currency}
+                ctaLabel="Upgrade to Pro"
+                secondaryLabel="Not now"
+                onUpgradePress={() => {
+                  router.push("/settings/billing" as never);
+                }}
+                onSecondaryPress={handleClose}
+              />
+            </>
           ) : autoSaving ? (
             <View style={styles.statusCard}>
               {detectedPlatform ? (
@@ -819,6 +909,17 @@ export function ShareIntakeScreen({
                 )}
               </View>
 
+              {collectionLimitReached ? (
+                <ProUpgradeCard
+                  compact
+                  feature="manual_collections"
+                  priceMonthlyCents={billingStatus?.priceMonthlyCents}
+                  currency={billingStatus?.currency}
+                  secondaryLabel="Dismiss"
+                  onSecondaryPress={() => setCollectionLimitReached(false)}
+                />
+              ) : null}
+
               {followUpError ? (
                 <View style={styles.errorBox}>
                   <Ionicons
@@ -965,6 +1066,17 @@ export function ShareIntakeScreen({
                     ))}
                   </View>
                 </View>
+              ) : null}
+
+              {collectionLimitReached ? (
+                <ProUpgradeCard
+                  compact
+                  feature="manual_collections"
+                  priceMonthlyCents={billingStatus?.priceMonthlyCents}
+                  currency={billingStatus?.currency}
+                  secondaryLabel="Dismiss"
+                  onSecondaryPress={() => setCollectionLimitReached(false)}
+                />
               ) : null}
 
               {error ? (
