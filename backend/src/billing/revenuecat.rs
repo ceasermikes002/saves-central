@@ -76,6 +76,40 @@ struct RcSubscriptionObject {
     period_type: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RcV2SubscriptionListResponse {
+    #[serde(default)]
+    items: Vec<RcV2SubscriptionItem>,
+}
+
+#[derive(Deserialize)]
+struct RcV2SubscriptionItem {
+    id: String,
+    product_id: Option<String>,
+    store: Option<String>,
+    store_subscription_identifier: Option<String>,
+    status: Option<String>,
+    #[serde(default)]
+    gives_access: Option<bool>,
+    auto_renewal_status: Option<String>,
+    starts_at: Option<i64>,
+    current_period_starts_at: Option<i64>,
+    current_period_ends_at: Option<i64>,
+    entitlements: Option<RcV2EntitlementList>,
+}
+
+#[derive(Deserialize)]
+struct RcV2EntitlementList {
+    #[serde(default)]
+    items: Vec<RcV2EntitlementRef>,
+}
+
+#[derive(Deserialize)]
+struct RcV2EntitlementRef {
+    id: Option<String>,
+    lookup_key: Option<String>,
+}
+
 impl BillingSyncProvider for RevenueCatClient {
     async fn sync_customer_subscriptions(
         &self,
@@ -84,6 +118,12 @@ impl BillingSyncProvider for RevenueCatClient {
         let Some(api_key) = self.config.api_key.as_deref() else {
             return Ok(ProviderSyncOutcome::default());
         };
+
+        if let Some(project_id) = self.config.project_id.as_deref() {
+            return self
+                .sync_v2_customer_subscriptions(api_key, project_id, user_id)
+                .await;
+        }
 
         let url = format!("{}/v1/subscribers/{user_id}", self.config.api_base_url);
         let response = self
@@ -141,6 +181,86 @@ impl BillingSyncProvider for RevenueCatClient {
             user_id,
             &parsed.subscriber,
             &self.config.entitlement_id,
+            self.config.allow_test_store,
+            Utc::now(),
+            raw,
+        );
+
+        Ok(ProviderSyncOutcome {
+            provider_customer_id: Some(user_id.to_string()),
+            subscriptions,
+        })
+    }
+}
+
+impl RevenueCatClient {
+    /// Syncs subscriptions via RevenueCat REST API v2 using a `sk_...` v2 secret key and project ID.
+    async fn sync_v2_customer_subscriptions(
+        &self,
+        api_key: &str,
+        project_id: &str,
+        user_id: i64,
+    ) -> Result<ProviderSyncOutcome, BillingError> {
+        let url = format!(
+            "{}/v2/projects/{project_id}/customers/{user_id}/subscriptions",
+            self.config.api_base_url
+        );
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(api_key)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|error| BillingError::ProviderNetwork {
+                provider: "revenuecat",
+                detail: format!("fetch RevenueCat v2 customer subscriptions: {error}"),
+            })?;
+
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(ProviderSyncOutcome::default());
+        }
+
+        let body = response
+            .text()
+            .await
+            .map_err(|error| BillingError::ProviderNetwork {
+                provider: "revenuecat",
+                detail: format!("read RevenueCat v2 customer subscriptions body: {error}"),
+            })?;
+
+        if !status.is_success() {
+            return Err(BillingError::ProviderUpstream {
+                provider: "revenuecat",
+                status: status.as_u16(),
+                detail: format!(
+                    "fetch RevenueCat v2 customer subscriptions failed with HTTP {}: {}",
+                    status.as_u16(),
+                    truncate_detail(&body)
+                ),
+            });
+        }
+
+        let raw: Value = serde_json::from_str(&body).map_err(|error| {
+            BillingError::ProviderUpstream {
+                provider: "revenuecat",
+                status: status.as_u16(),
+                detail: format!("parse RevenueCat v2 subscriptions JSON: {error}"),
+            }
+        })?;
+        let parsed: RcV2SubscriptionListResponse =
+            serde_json::from_value(raw.clone()).map_err(|error| BillingError::ProviderUpstream {
+                provider: "revenuecat",
+                status: status.as_u16(),
+                detail: format!("decode RevenueCat v2 subscriptions: {error}"),
+            })?;
+
+        let subscriptions = normalize_v2_subscriptions(
+            user_id,
+            parsed.items,
+            &self.config.entitlement_id,
+            self.config.allow_test_store,
             Utc::now(),
             raw,
         );
@@ -312,6 +432,7 @@ struct RcWebhookEvent {
 pub fn parse_revenuecat_webhook_event(
     raw_body: &[u8],
     configured_entitlement_id: &str,
+    allow_test_store: bool,
 ) -> Result<ParsedRevenueCatWebhookEvent, BillingError> {
     let raw_value: Value = serde_json::from_slice(raw_body).map_err(|error| {
         BillingError::BadRequest(format!("Invalid RevenueCat webhook JSON: {error}"))
@@ -346,7 +467,11 @@ pub fn parse_revenuecat_webhook_event(
         });
     }
 
-    let Some(provider) = event.store.as_deref().and_then(map_rc_store_to_provider) else {
+    let Some(provider) = event
+        .store
+        .as_deref()
+        .and_then(|store| map_rc_store_to_provider_with_test_store(store, allow_test_store))
+    else {
         return Ok(ParsedRevenueCatWebhookEvent {
             event_id: event.id,
             event_type: event.event_type,
@@ -440,6 +565,7 @@ fn normalize_subscriber_subscriptions(
     user_id: i64,
     subscriber: &RcSubscriberObject,
     entitlement_id: &str,
+    allow_test_store: bool,
     now: DateTime<Utc>,
     raw: Value,
 ) -> Vec<NormalizedSubscription> {
@@ -453,7 +579,11 @@ fn normalize_subscriber_subscriptions(
         {
             continue;
         }
-        let Some(provider) = sub.store.as_deref().and_then(map_rc_store_to_provider) else {
+        let Some(provider) = sub
+            .store
+            .as_deref()
+            .and_then(|store| map_rc_store_to_provider_with_test_store(store, allow_test_store))
+        else {
             continue;
         };
 
@@ -509,12 +639,104 @@ fn normalize_subscriber_subscriptions(
     results
 }
 
+fn normalize_v2_subscriptions(
+    user_id: i64,
+    items: Vec<RcV2SubscriptionItem>,
+    configured_entitlement_id: &str,
+    allow_test_store: bool,
+    now: DateTime<Utc>,
+    raw: Value,
+) -> Vec<NormalizedSubscription> {
+    let mut results = Vec::new();
+
+    for item in items {
+        if let Some(ent_list) = item.entitlements.as_ref()
+            && !ent_list.items.is_empty()
+            && !ent_list.items.iter().any(|ent| {
+                ent.lookup_key.as_deref() == Some(configured_entitlement_id)
+                    || ent.id.as_deref() == Some(configured_entitlement_id)
+            })
+        {
+            continue;
+        }
+
+        let Some(provider) = item
+            .store
+            .as_deref()
+            .and_then(|store| map_rc_store_to_provider_with_test_store(store, allow_test_store))
+        else {
+            continue;
+        };
+
+        let current_period_start = item
+            .current_period_starts_at
+            .or(item.starts_at)
+            .and_then(ms_to_datetime);
+        let current_period_end = item.current_period_ends_at.and_then(ms_to_datetime);
+        let will_not_renew = item
+            .auto_renewal_status
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("will_not_renew") || s.eq_ignore_ascii_case("will_pause"));
+
+        let is_expired_by_time = current_period_end.is_some_and(|exp| exp <= now);
+        let status_str = item.status.as_deref().unwrap_or("").to_ascii_lowercase();
+        let gives_access = item.gives_access.unwrap_or(!is_expired_by_time);
+
+        let status = if !gives_access
+            || matches!(status_str.as_str(), "expired" | "paused" | "incomplete")
+            || is_expired_by_time
+        {
+            SubscriptionStatus::Expired
+        } else if matches!(status_str.as_str(), "in_grace_period" | "in_billing_retry") {
+            SubscriptionStatus::PastDue
+        } else if will_not_renew {
+            SubscriptionStatus::Canceled
+        } else if status_str == "trialing" {
+            SubscriptionStatus::Trialing
+        } else {
+            SubscriptionStatus::Active
+        };
+
+        let provider_subscription_id = item
+            .store_subscription_identifier
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or(item.id);
+
+        results.push(NormalizedSubscription {
+            provider,
+            provider_subscription_id,
+            provider_customer_id: Some(user_id.to_string()),
+            product_id: item.product_id,
+            plan: BillingPlan::Pro,
+            status,
+            current_period_start,
+            current_period_end,
+            cancel_at_period_end: will_not_renew || status == SubscriptionStatus::Expired,
+            discount_percent: None,
+            discount_ends_at: None,
+            raw_payload: Some(raw.clone()),
+        });
+    }
+
+    results
+}
+
 /// Maps RevenueCat store identifiers (`APP_STORE`, `MAC_APP_STORE`, `PLAY_STORE`, and lowercase
-/// REST v1 variants) to our canonical provider kind.
+/// REST variants) to our canonical provider kind. Rejects `TEST_STORE` by default.
 pub fn map_rc_store_to_provider(store: &str) -> Option<BillingProviderKind> {
+    map_rc_store_to_provider_with_test_store(store, false)
+}
+
+/// Maps RevenueCat store identifiers to our canonical provider kind, optionally accepting
+/// RevenueCat's `TEST_STORE` in non-production environments.
+pub fn map_rc_store_to_provider_with_test_store(
+    store: &str,
+    allow_test_store: bool,
+) -> Option<BillingProviderKind> {
     match store.trim().to_ascii_uppercase().as_str() {
         "APP_STORE" | "MAC_APP_STORE" => Some(BillingProviderKind::Apple),
         "PLAY_STORE" => Some(BillingProviderKind::Google),
+        "TEST_STORE" if allow_test_store => Some(BillingProviderKind::Apple),
         _ => None,
     }
 }
@@ -600,10 +822,12 @@ mod tests {
     fn test_rc_config(auth: Option<&str>, hmac: Option<&str>) -> RevenueCatConfig {
         RevenueCatConfig {
             api_key: Some("rc_secret_key".to_owned()),
+            project_id: None,
             webhook_auth_header: auth.map(str::to_owned),
             webhook_signing_secret: hmac.map(str::to_owned),
             entitlement_id: "pro".to_owned(),
             api_base_url: "https://api.revenuecat.com".to_owned(),
+            allow_test_store: false,
         }
     }
 
@@ -670,8 +894,8 @@ mod tests {
                 "original_transaction_id": "1000000999"
             }
         }"#;
-        let parsed =
-            parse_revenuecat_webhook_event(apple_purchase, "pro").expect("parse apple purchase");
+        let parsed = parse_revenuecat_webhook_event(apple_purchase, "pro", false)
+            .expect("parse apple purchase");
         assert_eq!(parsed.event_id, "evt_apple_1");
         assert_eq!(parsed.user_id, Some(77));
         let sub = parsed.subscription.expect("normalized subscription");
@@ -695,8 +919,8 @@ mod tests {
                 "original_transaction_id": "GPA.1234-5678"
             }
         }"#;
-        let parsed_play =
-            parse_revenuecat_webhook_event(google_cancel, "pro").expect("parse google cancel");
+        let parsed_play = parse_revenuecat_webhook_event(google_cancel, "pro", false)
+            .expect("parse google cancel");
         assert_eq!(parsed_play.user_id, Some(88));
         let play_sub = parsed_play.subscription.expect("google sub");
         assert_eq!(play_sub.provider, BillingProviderKind::Google);
@@ -771,10 +995,12 @@ mod tests {
 
         let client = RevenueCatClient::new(RevenueCatConfig {
             api_key: Some("rc_sk_test".to_owned()),
+            project_id: None,
             webhook_auth_header: None,
             webhook_signing_secret: None,
             entitlement_id: "pro".to_owned(),
             api_base_url: format!("http://{addr}"),
+            allow_test_store: false,
         })
         .unwrap();
 
@@ -782,6 +1008,79 @@ mod tests {
         assert_eq!(sync.subscriptions.len(), 1);
         assert_eq!(sync.subscriptions[0].provider, BillingProviderKind::Apple);
         assert_eq!(sync.subscriptions[0].provider_subscription_id, "txn_55_01");
+        assert_eq!(sync.subscriptions[0].status, SubscriptionStatus::Active);
+        assert!(!sync.subscriptions[0].cancel_at_period_end);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn revenuecat_client_syncs_v2_customer_subscriptions_with_test_store() {
+        use axum::{Json, Router, extract::Path, routing::get};
+        use chrono::Duration;
+        use serde_json::json;
+
+        assert_eq!(map_rc_store_to_provider("TEST_STORE"), None);
+        assert_eq!(
+            map_rc_store_to_provider_with_test_store("TEST_STORE", true),
+            Some(BillingProviderKind::Apple)
+        );
+
+        let now = Utc::now();
+        let starts_ms = (now - Duration::days(1)).timestamp_millis();
+        let ends_ms = (now + Duration::days(29)).timestamp_millis();
+
+        let app = Router::new().route(
+            "/v2/projects/{project_id}/customers/{customer_id}/subscriptions",
+            get(move |Path((project_id, customer_id)): Path<(String, String)>| async move {
+                assert_eq!(project_id, "proj1722365e");
+                assert_eq!(customer_id, "77");
+                Json(json!({
+                    "object": "list",
+                    "items": [
+                        {
+                            "id": "sub_v2_test_01",
+                            "product_id": "prodc1afb2599d",
+                            "store": "test_store",
+                            "store_subscription_identifier": "rc_test_txn_77",
+                            "status": "active",
+                            "gives_access": true,
+                            "auto_renewal_status": "will_renew",
+                            "starts_at": starts_ms,
+                            "current_period_starts_at": starts_ms,
+                            "current_period_ends_at": ends_ms,
+                            "entitlements": {
+                                "items": [
+                                    { "id": "entl195dae488b", "lookup_key": "saves_central_pro" }
+                                ]
+                            }
+                        }
+                    ]
+                }))
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = RevenueCatClient::new(RevenueCatConfig {
+            api_key: Some("sk_v2_test".to_owned()),
+            project_id: Some("proj1722365e".to_owned()),
+            webhook_auth_header: None,
+            webhook_signing_secret: None,
+            entitlement_id: "saves_central_pro".to_owned(),
+            api_base_url: format!("http://{addr}"),
+            allow_test_store: true,
+        })
+        .unwrap();
+
+        let sync = client.sync_customer_subscriptions(77).await.unwrap();
+        assert_eq!(sync.subscriptions.len(), 1);
+        assert_eq!(sync.subscriptions[0].provider, BillingProviderKind::Apple);
+        assert_eq!(sync.subscriptions[0].provider_subscription_id, "rc_test_txn_77");
         assert_eq!(sync.subscriptions[0].status, SubscriptionStatus::Active);
         assert!(!sync.subscriptions[0].cancel_at_period_end);
 

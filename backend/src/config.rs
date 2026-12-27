@@ -148,16 +148,23 @@ impl fmt::Debug for PolarConfig {
 #[derive(Clone)]
 pub struct RevenueCatConfig {
     pub api_key: Option<String>,
+    /// Optional RevenueCat project ID (`proj...`). When set, subscriber sync uses REST API v2
+    /// (`/v2/projects/{project_id}/customers/{id}/subscriptions`); otherwise it uses REST API v1.
+    pub project_id: Option<String>,
     pub webhook_auth_header: Option<String>,
     pub webhook_signing_secret: Option<String>,
     pub entitlement_id: String,
     pub api_base_url: String,
+    /// Allows RevenueCat Test Store (`TEST_STORE`) transactions to unlock Pro locally.
+    /// Defaults to `true` in `APP_ENV=development` and `false` in `APP_ENV=production`.
+    pub allow_test_store: bool,
 }
 
 impl fmt::Debug for RevenueCatConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RevenueCatConfig")
             .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("project_id", &self.project_id)
             .field(
                 "webhook_auth_header",
                 &self.webhook_auth_header.as_ref().map(|_| "[redacted]"),
@@ -168,6 +175,7 @@ impl fmt::Debug for RevenueCatConfig {
             )
             .field("entitlement_id", &self.entitlement_id)
             .field("api_base_url", &self.api_base_url)
+            .field("allow_test_store", &self.allow_test_store)
             .finish()
     }
 }
@@ -377,7 +385,7 @@ impl AppConfig {
         };
 
         let x_oauth = load_x_oauth_config(&frontend_url)?;
-        let billing = load_billing_config()?;
+        let billing = load_billing_config(app_env)?;
 
         Ok(Self {
             app_env,
@@ -486,7 +494,7 @@ fn load_x_oauth_config(frontend_url: &str) -> Result<Option<XOAuthConfig>, Confi
 ///
 /// All provider credentials are optional so local development and test suites run without
 /// live Polar or RevenueCat keys.
-fn load_billing_config() -> Result<BillingConfig, ConfigError> {
+fn load_billing_config(app_env: AppEnv) -> Result<BillingConfig, ConfigError> {
     let free_ai_search_limit = optional_positive_i32("BILLING_FREE_AI_SEARCH_LIMIT")?
         .unwrap_or(DEFAULT_BILLING_FREE_AI_SEARCH_LIMIT);
     let pro_ai_search_limit = optional_positive_i32("BILLING_PRO_AI_SEARCH_LIMIT")?
@@ -497,7 +505,7 @@ fn load_billing_config() -> Result<BillingConfig, ConfigError> {
 
     let polar = load_polar_config()?;
     let polar_webhook_secret = optional_non_empty("POLAR_WEBHOOK_SECRET");
-    let revenuecat = load_revenuecat_config();
+    let revenuecat = load_revenuecat_config(app_env)?;
 
     Ok(BillingConfig {
         free_ai_search_limit,
@@ -549,13 +557,14 @@ fn load_polar_config() -> Result<Option<PolarConfig>, ConfigError> {
     }
 }
 
-fn load_revenuecat_config() -> Option<RevenueCatConfig> {
+fn load_revenuecat_config(app_env: AppEnv) -> Result<Option<RevenueCatConfig>, ConfigError> {
     let api_key = optional_non_empty("REVENUECAT_API_KEY");
+    let project_id = optional_non_empty("REVENUECAT_PROJECT_ID");
     let webhook_auth_header = optional_non_empty("REVENUECAT_WEBHOOK_AUTH_HEADER");
     let webhook_signing_secret = optional_non_empty("REVENUECAT_WEBHOOK_SIGNING_SECRET");
 
     if api_key.is_none() && webhook_auth_header.is_none() && webhook_signing_secret.is_none() {
-        return None;
+        return Ok(None);
     }
 
     let entitlement_id = optional_non_empty("REVENUECAT_ENTITLEMENT_ID")
@@ -564,14 +573,23 @@ fn load_revenuecat_config() -> Option<RevenueCatConfig> {
         .unwrap_or_else(|| DEFAULT_REVENUECAT_API_BASE_URL.to_owned())
         .trim_end_matches('/')
         .to_owned();
+    let allow_test_store = match optional_non_empty("REVENUECAT_ALLOW_TEST_STORE") {
+        Some(raw) => parse_bool(&raw).ok_or_else(|| ConfigError::InvalidEnv {
+            key: "REVENUECAT_ALLOW_TEST_STORE",
+            detail: "expected 'true' or 'false'".to_owned(),
+        })?,
+        None => matches!(app_env, AppEnv::Development),
+    };
 
-    Some(RevenueCatConfig {
+    Ok(Some(RevenueCatConfig {
         api_key,
+        project_id,
         webhook_auth_header,
         webhook_signing_secret,
         entitlement_id,
         api_base_url,
-    })
+        allow_test_store,
+    }))
 }
 
 fn optional_positive_i32(key: &'static str) -> Result<Option<i32>, ConfigError> {

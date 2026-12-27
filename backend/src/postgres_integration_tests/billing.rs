@@ -123,10 +123,12 @@ async fn verifies_billing_entitlements_webhooks_sync_and_account_deletion() {
                 polar_webhook_secret: Some(polar_webhook_secret.to_owned()),
                 revenuecat: Some(RevenueCatConfig {
                     api_key: None,
+                    project_id: None,
                     webhook_auth_header: Some(rc_auth_header.to_owned()),
                     webhook_signing_secret: None,
                     entitlement_id: "pro".to_owned(),
                     api_base_url: format!("http://{mock_addr}"),
+                    allow_test_store: false,
                 }),
             };
 

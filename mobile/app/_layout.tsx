@@ -15,7 +15,9 @@ import {
   Outfit_700Bold,
   useFonts,
 } from "@expo-google-fonts/outfit";
+import Purchases, { LOG_LEVEL } from "react-native-purchases";
 import { extractSharePayload } from "@/api/share";
+import { registerRevenueCatSdk } from "@/features/billing";
 import { AnimatedSplashScreen } from "@/features/splash";
 import {
   AuthProvider,
@@ -28,6 +30,10 @@ import { colors, fonts } from "@/theme";
 // Keep the native launch screen visible until Outfit fonts are loaded and
 // AnimatedSplashScreen paints its first frame for a zero-flash hand-off.
 SplashScreen.preventAutoHideAsync().catch(() => {});
+
+// Register the native RevenueCat SDK with our billing adapter; runtime calls
+// remain guarded for Expo Go / web / unconfigured API keys.
+registerRevenueCatSdk(Purchases, LOG_LEVEL);
 
 function RootNavigator() {
   const { hydrated } = useAuth();

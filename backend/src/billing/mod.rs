@@ -865,7 +865,11 @@ impl BillingService {
         })?;
 
         verify_revenuecat_webhook(rc_config, headers, raw_body, Utc::now())?;
-        let parsed = parse_revenuecat_webhook_event(raw_body, &rc_config.entitlement_id)?;
+        let parsed = parse_revenuecat_webhook_event(
+            raw_body,
+            &rc_config.entitlement_id,
+            rc_config.allow_test_store,
+        )?;
 
         let is_new =
             record_webhook_event(pool, "revenuecat", &parsed.event_id, &parsed.event_type).await?;
