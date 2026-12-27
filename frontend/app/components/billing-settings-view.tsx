@@ -35,6 +35,21 @@ const PRO_FEATURES = [
   "Unlimited manual collections",
 ] as const;
 
+// Deduplicates post-checkout reconciliation across React 19 Strict Mode double-mounts
+// so the unmount of mount #1 never aborts the sync or leaves `syncing` stuck true.
+const inFlightCheckoutSyncs = new Map<string, Promise<BillingStatusResponse>>();
+
+function getOrStartCheckoutSync(syncKey: string): Promise<BillingStatusResponse> {
+  const existing = inFlightCheckoutSyncs.get(syncKey);
+  if (existing) return existing;
+
+  const promise = syncBillingStatus({ provider: "polar" }).finally(() => {
+    inFlightCheckoutSyncs.delete(syncKey);
+  });
+  inFlightCheckoutSyncs.set(syncKey, promise);
+  return promise;
+}
+
 function formatDate(iso: string | null | undefined): string | null {
   if (!iso) return null;
   const parsed = new Date(iso);
@@ -141,8 +156,10 @@ export function BillingSettingsView() {
   const { user } = useSettingsUser();
   const checkoutParam = searchParams.get("checkout");
   const checkoutIdParam = searchParams.get("checkout_id");
-  const returningFromCheckout =
-    checkoutParam === "success" || Boolean(checkoutIdParam);
+  const checkoutKey =
+    checkoutParam === "success" || checkoutIdParam
+      ? (checkoutIdParam ?? checkoutParam ?? "success")
+      : null;
 
   const [billing, setBilling] = useState<BillingStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -154,7 +171,8 @@ export function BillingSettingsView() {
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const checkoutSyncHandledRef = useRef(false);
+  const completedCheckoutKeyRef = useRef<string | null>(null);
+  const loadedUserIdRef = useRef<number | null>(null);
   const countFormatter = useMemo(() => new Intl.NumberFormat(), []);
 
   const loadBilling = useCallback(async (signal?: AbortSignal) => {
@@ -163,6 +181,7 @@ export function BillingSettingsView() {
     try {
       const data = await getBillingStatus(signal);
       if (signal?.aborted) return;
+      loadedUserIdRef.current = user.id;
       setBilling(data);
       publishBillingStatus(data, user.id);
     } catch (caught: unknown) {
@@ -180,18 +199,20 @@ export function BillingSettingsView() {
   }, [user.id]);
 
   useEffect(() => {
-    const controller = new AbortController();
+    let cancelled = false;
 
-    if (returningFromCheckout && !checkoutSyncHandledRef.current) {
-      checkoutSyncHandledRef.current = true;
+    if (checkoutKey && completedCheckoutKeyRef.current !== checkoutKey) {
       setLoading(true);
       setSyncing(true);
       setLoadError(null);
       setActionError(null);
 
-      syncBillingStatus({ provider: "polar" }, controller.signal)
+      const syncKey = `${user.id}:${checkoutKey}`;
+      getOrStartCheckoutSync(syncKey)
         .then((data) => {
-          if (controller.signal.aborted) return;
+          if (cancelled) return;
+          completedCheckoutKeyRef.current = checkoutKey;
+          loadedUserIdRef.current = user.id;
           setBilling(data);
           publishBillingStatus(data, user.id);
           setNotice(
@@ -199,35 +220,44 @@ export function BillingSettingsView() {
               ? "Welcome to Saves Central Pro — your subscription is active and your limits have been updated."
               : "Checkout completed. We're finalizing your subscription with Polar — click Refresh status in a moment if Pro hasn't appeared yet.",
           );
+          setSyncing(false);
+          setLoading(false);
           router.replace("/settings/billing", { scroll: false });
         })
         .catch(async (caught: unknown) => {
-          if (controller.signal.aborted) return;
+          if (cancelled) return;
+          completedCheckoutKeyRef.current = checkoutKey;
           setActionError(
             caught instanceof Error
               ? caught.message
               : "Checkout finished, but we couldn't sync your status automatically. Click Refresh status to retry.",
           );
+          setSyncing(false);
           router.replace("/settings/billing", { scroll: false });
-          await loadBilling(controller.signal);
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) {
-            setSyncing(false);
-            setLoading(false);
-          }
+          await loadBilling();
         });
 
       return () => {
-        controller.abort();
+        cancelled = true;
       };
     }
 
+    // After `router.replace("/settings/billing")` clears the checkout query params,
+    // keep the freshly synced billing state without flashing a loading state.
+    if (loadedUserIdRef.current === user.id) {
+      setSyncing(false);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setSyncing(false);
     void loadBilling(controller.signal);
     return () => {
+      cancelled = true;
       controller.abort();
     };
-  }, [returningFromCheckout, loadBilling, router, user.id]);
+  }, [checkoutKey, loadBilling, router, user.id]);
 
   const handleStartCheckout = async () => {
     if (startingCheckout || openingPortal || syncing) return;
