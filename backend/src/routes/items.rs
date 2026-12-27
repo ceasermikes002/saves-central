@@ -272,7 +272,13 @@ pub(crate) async fn ai_search_items(
 
     let matched_ids: Vec<Uuid> = outcome.matches.iter().map(|entry| entry.item_id).collect();
     let hydrated =
-        saved_items_repo::fetch_saved_items_by_ids(&state.pool, user.id, &matched_ids).await?;
+        match saved_items_repo::fetch_saved_items_by_ids(&state.pool, user.id, &matched_ids).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                state.billing.release_ai_search_quota(&state.pool, &quota).await;
+                return Err(error.into());
+            }
+        };
     let mut by_id: HashMap<Uuid, LibraryItemResponse> = hydrated
         .into_iter()
         .map(|item| (item.id, item))

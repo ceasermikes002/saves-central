@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { AvatarPack } from "@winkfold/avatars";
@@ -27,7 +27,10 @@ import { PasswordInput } from "./password-input";
 import { ProBadge } from "./pro-badge";
 import { useSettingsUser } from "./settings-shell";
 import { UserAvatar } from "./user-avatar";
-import { useBillingStatus } from "../hooks/use-billing-status";
+import {
+  clearBillingStatusCache,
+  useBillingStatus,
+} from "../hooks/use-billing-status";
 
 const MAX_DISPLAY_NAME_LENGTH = 80;
 const DELETE_CONFIRMATION_WORD = "DELETE";
@@ -143,6 +146,7 @@ export function ProfileSettingsView() {
         password: deletePassword,
         confirmation: deleteConfirmation.trim(),
       });
+      clearBillingStatusCache();
       router.replace("/");
       router.refresh();
     } catch (caught) {
@@ -156,12 +160,34 @@ export function ProfileSettingsView() {
   };
 
   const activeUser = overview?.user ?? user;
-  const { isPro, isEarlyAdopter, loaded: billingLoaded } = useBillingStatus(
-    activeUser.id,
+  const {
+    status: billingStatus,
+    isPro,
+    isEarlyAdopter,
+    loaded: billingLoaded,
+  } = useBillingStatus(activeUser.id);
+  const subscription = billingStatus?.subscription ?? null;
+  const isSubscriptionActiveForDeletion = Boolean(
+    subscription &&
+      (subscription.status === "active" ||
+        subscription.status === "trialing" ||
+        subscription.status === "past_due"),
   );
+  const hasActivePolarSubscription = Boolean(
+    isSubscriptionActiveForDeletion && subscription?.provider === "polar",
+  );
+  const activeMobileStorePlatform = isSubscriptionActiveForDeletion
+    ? subscription?.management_platform === "ios" ||
+      subscription?.provider === "apple"
+      ? "ios"
+      : subscription?.management_platform === "android" ||
+          subscription?.provider === "google"
+        ? "android"
+        : null
+    : null;
   const hasPassword = overview?.hasPassword ?? true;
   const memberSince = formatMemberDate(overview?.user.createdAt ?? null);
-  const countFormatter = new Intl.NumberFormat();
+  const countFormatter = useMemo(() => new Intl.NumberFormat(), []);
   const normalizedDraft = nameDraft.trim();
   const currentSavedName = (activeUser.name ?? "").trim();
   const hasNameChanges = normalizedDraft !== currentSavedName;
@@ -580,6 +606,34 @@ export function ProfileSettingsView() {
               className="settings-danger-form"
               onSubmit={handleDeleteAccount}
             >
+              {hasActivePolarSubscription && (
+                <p className="billing-delete-notice" role="status">
+                  Your active Saves Central Pro web subscription will be
+                  canceled automatically when your account is deleted.
+                </p>
+              )}
+
+              {activeMobileStorePlatform && (
+                <div className="billing-delete-warning" role="alert">
+                  <strong>
+                    Active{" "}
+                    {activeMobileStorePlatform === "ios"
+                      ? "Apple App Store"
+                      : "Google Play"}{" "}
+                    subscription
+                  </strong>
+                  <p>
+                    Your Pro subscription is billed via{" "}
+                    {activeMobileStorePlatform === "ios"
+                      ? "Apple App Store"
+                      : "Google Play"}{" "}
+                    and will not be canceled automatically. Cancel it in your
+                    device&apos;s subscription settings before deleting your
+                    account to avoid future charges.
+                  </p>
+                </div>
+              )}
+
               {hasPassword && (
                 <div className="settings-field">
                   <label

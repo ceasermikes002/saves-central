@@ -569,34 +569,41 @@ function nonNegativeNumber(value: unknown, fallback: number): number {
     : fallback;
 }
 
+function normalizedEnumToken(value: unknown): string {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
 function parseBillingPlan(value: unknown, isProFallback: boolean): BillingPlan {
-  if (value === "pro" || value === "free") {
-    return value;
+  const normalized = normalizedEnumToken(value);
+  if (normalized === "pro" || normalized === "free") {
+    return normalized;
   }
   return isProFallback ? "pro" : "free";
 }
 
 function parseBillingProvider(value: unknown): BillingProvider {
+  const normalized = normalizedEnumToken(value);
   if (
-    value === "polar" ||
-    value === "apple" ||
-    value === "google" ||
-    value === "early_adopter"
+    normalized === "polar" ||
+    normalized === "apple" ||
+    normalized === "google" ||
+    normalized === "early_adopter"
   ) {
-    return value;
+    return normalized;
   }
   return "polar";
 }
 
 function parseSubscriptionStatus(value: unknown): SubscriptionStatus {
+  const normalized = normalizedEnumToken(value);
   if (
-    value === "active" ||
-    value === "trialing" ||
-    value === "past_due" ||
-    value === "canceled" ||
-    value === "expired"
+    normalized === "active" ||
+    normalized === "trialing" ||
+    normalized === "past_due" ||
+    normalized === "canceled" ||
+    normalized === "expired"
   ) {
-    return value;
+    return normalized;
   }
   return "expired";
 }
@@ -605,13 +612,14 @@ function parseManagementPlatform(
   value: unknown,
   provider: BillingProvider,
 ): ManagementPlatform {
+  const normalized = normalizedEnumToken(value);
   if (
-    value === "web" ||
-    value === "ios" ||
-    value === "android" ||
-    value === "early_adopter"
+    normalized === "web" ||
+    normalized === "ios" ||
+    normalized === "android" ||
+    normalized === "early_adopter"
   ) {
-    return value;
+    return normalized;
   }
   switch (provider) {
     case "apple":
@@ -625,11 +633,20 @@ function parseManagementPlatform(
   }
 }
 
+function parseDiscountPercent(value: unknown): number | null {
+  const parsed = nullableNumber(value);
+  if (parsed === null || parsed < 0 || parsed > 100) {
+    return null;
+  }
+  return parsed;
+}
+
 function parseBillingSubscriptionSummary(
   value: unknown,
 ): BillingSubscriptionSummary | null {
   if (!isRecord(value)) return null;
-  const id = nullableString(value.id);
+  const rawId = nullableString(value.id);
+  const id = rawId?.trim() ?? "";
   if (!id) return null;
 
   const provider = parseBillingProvider(value.provider);
@@ -651,7 +668,7 @@ function parseBillingSubscriptionSummary(
     cancelAtPeriodEnd: Boolean(
       value.cancel_at_period_end ?? value.cancelAtPeriodEnd,
     ),
-    discountPercent: nullableNumber(
+    discountPercent: parseDiscountPercent(
       value.discount_percent ?? value.discountPercent,
     ),
     discountEndsAt: nullableString(
@@ -688,8 +705,18 @@ function parseBillingEntitlements(
     value.manual_collections_limit !== undefined
       ? value.manual_collections_limit
       : value.manualCollectionsLimit;
+  // Explicit `null` denotes unlimited collections; omitted/malformed values fall back
+  // to the plan's baseline cap so a partial Free payload never unlocks unlimited access.
   const manualCollectionsLimit =
-    rawCollectionsLimit === null ? null : nullableNumber(rawCollectionsLimit);
+    rawCollectionsLimit === null
+      ? null
+      : typeof rawCollectionsLimit === "number" &&
+          Number.isFinite(rawCollectionsLimit) &&
+          rawCollectionsLimit >= 0
+        ? rawCollectionsLimit
+        : isPro
+          ? null
+          : 5;
 
   return {
     aiSearchLimit,
@@ -747,14 +774,18 @@ export function parseBillingStatus(value: unknown): BillingStatus {
     throw new Error("The billing status response was invalid.");
   }
 
-  const rawIsPro =
+  const explicitIsPro =
     typeof value.is_pro === "boolean"
       ? value.is_pro
       : typeof value.isPro === "boolean"
         ? value.isPro
-        : value.plan === "pro";
-  const plan = parseBillingPlan(value.plan, rawIsPro);
-  const isPro = typeof value.is_pro === "boolean" ? value.is_pro : plan === "pro";
+        : null;
+  const plan = parseBillingPlan(
+    value.plan,
+    explicitIsPro ?? normalizedEnumToken(value.plan) === "pro",
+  );
+  const isPro = explicitIsPro ?? plan === "pro";
+  const currency = nullableString(value.currency)?.trim().toUpperCase() || "USD";
 
   return {
     plan,
@@ -763,7 +794,7 @@ export function parseBillingStatus(value: unknown): BillingStatus {
       value.price_monthly_cents ?? value.priceMonthlyCents,
       900,
     ),
-    currency: nullableString(value.currency) ?? "USD",
+    currency,
     subscription: parseBillingSubscriptionSummary(value.subscription),
     entitlements: parseBillingEntitlements(value.entitlements, isPro),
     providers: parseBillingProviderAvailability(value.providers),

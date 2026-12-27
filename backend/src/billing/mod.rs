@@ -8,10 +8,13 @@ pub mod provider;
 pub mod revenuecat;
 
 use self::{
-    polar::{PolarClient, parse_polar_webhook_event, verify_polar_webhook_signature},
+    polar::{
+        PolarClient, parse_polar_webhook_event, polar_subscription_matches_product,
+        verify_polar_webhook_signature,
+    },
     provider::{
         BillingCheckoutProvider, BillingSyncProvider, CheckoutInput, CheckoutSessionResult,
-        NormalizedSubscription, PortalInput, PortalSessionResult,
+        NormalizedSubscription, PortalInput, PortalSessionResult, ProviderSyncOutcome,
     },
     revenuecat::{
         RevenueCatClient, parse_revenuecat_webhook_event, verify_revenuecat_webhook,
@@ -23,7 +26,8 @@ use crate::config::{
 use axum::http::HeaderMap;
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use serde_json::Value;
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use std::fmt;
 use url::Url;
 use uuid::Uuid;
@@ -221,6 +225,17 @@ pub struct AiSearchQuotaReservation {
     pub remaining: i32,
 }
 
+/// Parameters for creating a Polar hosted checkout session from an HTTP route.
+#[derive(Debug, Clone, Copy)]
+pub struct CreateCheckoutParams<'a> {
+    pub frontend_url: &'a str,
+    pub user_id: i64,
+    pub email: &'a str,
+    pub name: Option<&'a str>,
+    pub success_url: Option<&'a str>,
+    pub return_url: Option<&'a str>,
+}
+
 /// Optional provider target for `POST /api/v1/billing/sync`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -233,6 +248,7 @@ pub enum SyncProviderTarget {
 #[derive(Debug)]
 pub enum BillingError {
     BadRequest(String),
+    NotFound(String),
     ProRequired {
         feature: &'static str,
         message: String,
@@ -266,7 +282,7 @@ pub enum BillingError {
 impl fmt::Display for BillingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadRequest(msg) => f.write_str(msg),
+            Self::BadRequest(msg) | Self::NotFound(msg) => f.write_str(msg),
             Self::ProRequired { message, .. } => f.write_str(message),
             Self::AiSearchLimitReached {
                 is_pro,
@@ -501,18 +517,21 @@ impl BillingService {
         Err(BillingError::ProRequired { feature, message })
     }
 
-    /// Enforces the Free account manual-collection cap (`source = 'manual'`).
+    /// Enforces the Free account manual-collection cap (`source = 'manual'`) inside an active
+    /// database transaction holding the per-user quota advisory lock.
     ///
     /// Imported and synced collections (`source != 'manual'`) are never capped.
-    pub async fn check_manual_collection_limit(
+    pub async fn check_manual_collection_limit_in_tx(
         &self,
-        pool: &PgPool,
+        conn: &mut PgConnection,
         user_id: i64,
     ) -> Result<(), BillingError> {
-        if self.is_user_pro(pool, user_id).await? {
+        let rows = list_user_subscriptions(&mut *conn, user_id).await?;
+        let (is_pro, _) = select_effective_subscription(&rows, Utc::now());
+        if is_pro {
             return Ok(());
         }
-        let used = count_manual_collections(pool, user_id).await?;
+        let used = count_manual_collections(&mut *conn, user_id).await?;
         let limit = self.config.free_manual_collection_limit;
         if used >= i64::from(limit) {
             return Err(BillingError::ManualCollectionLimitReached { limit });
@@ -534,6 +553,14 @@ impl BillingService {
         let limit = self.ai_search_limit_for(is_pro);
         let period_ym = utc_period_ym(now);
         let resets_at = next_utc_month_start(now);
+
+        if limit <= 0 {
+            return Err(BillingError::AiSearchLimitReached {
+                is_pro,
+                limit,
+                resets_at,
+            });
+        }
 
         let used: Option<i32> = sqlx::query_scalar(
             r#"
@@ -607,12 +634,7 @@ impl BillingService {
     pub async fn create_checkout(
         &self,
         pool: &PgPool,
-        frontend_url: &str,
-        user_id: i64,
-        email: &str,
-        name: Option<&str>,
-        success_url: Option<&str>,
-        return_url: Option<&str>,
+        params: CreateCheckoutParams<'_>,
     ) -> Result<CheckoutSessionResult, BillingError> {
         let polar = self.polar.as_ref().ok_or_else(|| {
             BillingError::ProviderUnavailable(
@@ -621,7 +643,7 @@ impl BillingService {
         })?;
 
         let now = Utc::now();
-        let rows = list_user_subscriptions(pool, user_id).await?;
+        let rows = list_user_subscriptions(pool, params.user_id).await?;
 
         // Cross-platform double-billing guard: only active PAID subscriptions block checkout.
         if let Some(active_paid) = find_active_paid_subscription(&rows, now) {
@@ -637,13 +659,16 @@ impl BillingService {
             };
         }
 
-        let validated_success_url = match success_url {
-            Some(raw) => validate_frontend_redirect_url(raw, frontend_url, "success_url")?,
-            None => format!("{frontend_url}/settings?billing=success&checkout_id={{CHECKOUT_ID}}"),
+        let validated_success_url = match params.success_url {
+            Some(raw) => validate_frontend_redirect_url(raw, params.frontend_url, "success_url")?,
+            None => format!(
+                "{}/settings?billing=success&checkout_id={{CHECKOUT_ID}}",
+                params.frontend_url
+            ),
         };
-        let validated_return_url = match return_url {
-            Some(raw) => validate_frontend_redirect_url(raw, frontend_url, "return_url")?,
-            None => format!("{frontend_url}/settings"),
+        let validated_return_url = match params.return_url {
+            Some(raw) => validate_frontend_redirect_url(raw, params.frontend_url, "return_url")?,
+            None => format!("{}/settings", params.frontend_url),
         };
 
         let has_early_adopter_grant = rows
@@ -657,9 +682,9 @@ impl BillingService {
 
         polar
             .create_checkout(&CheckoutInput {
-                user_id,
-                email: email.to_owned(),
-                name: name.map(str::to_owned),
+                user_id: params.user_id,
+                email: params.email.to_owned(),
+                name: params.name.map(str::to_owned),
                 success_url: validated_success_url,
                 return_url: validated_return_url,
                 discount_id,
@@ -706,6 +731,10 @@ impl BillingService {
 
     /// Reconciles subscription state directly with configured provider REST API(s) and returns
     /// the refreshed [`BillingStatusResponse`].
+    ///
+    /// When `target` is `None` (sync all configured providers), a remote outage on one provider
+    /// does not fail the entire sync as long as another configured provider succeeds (including a
+    /// clean `404` meaning the user has no account on that store).
     pub async fn sync_subscriptions(
         &self,
         pool: &PgPool,
@@ -714,21 +743,31 @@ impl BillingService {
     ) -> Result<BillingStatusResponse, BillingError> {
         let sync_polar = matches!(target, None | Some(SyncProviderTarget::Polar));
         let sync_rc = matches!(target, None | Some(SyncProviderTarget::Revenuecat));
+        let mut attempted = 0usize;
+        let mut succeeded = 0usize;
+        let mut first_remote_error: Option<BillingError> = None;
 
         if sync_polar && let Some(polar) = self.polar.as_ref() {
-            let outcome = polar.sync_customer_subscriptions(user_id).await?;
-            if let Some(customer_id) = outcome.provider_customer_id.as_deref() {
-                upsert_billing_customer(pool, user_id, "polar", customer_id).await?;
+            attempted += 1;
+            match polar.sync_customer_subscriptions(user_id).await {
+                Ok(outcome) => {
+                    persist_provider_sync_outcome(pool, user_id, "polar", &["polar"], &outcome)
+                        .await?;
+                    succeeded += 1;
+                }
+                Err(error) if target.is_some() => return Err(error),
+                Err(error) => {
+                    tracing::warn!(
+                        user_id,
+                        provider = "polar",
+                        error = %error,
+                        "Polar sync failed during multi-provider reconciliation; continuing with remaining providers"
+                    );
+                    if first_remote_error.is_none() {
+                        first_remote_error = Some(error);
+                    }
+                }
             }
-            let active_ids: Vec<String> = outcome
-                .subscriptions
-                .iter()
-                .map(|sub| sub.provider_subscription_id.clone())
-                .collect();
-            for sub in &outcome.subscriptions {
-                upsert_subscription(pool, user_id, sub).await?;
-            }
-            expire_absent_provider_subscriptions(pool, user_id, &["polar"], &active_ids).await?;
         } else if target == Some(SyncProviderTarget::Polar) {
             return Err(BillingError::ProviderUnavailable(
                 "Polar billing sync is not configured on this server.".to_owned(),
@@ -737,25 +776,32 @@ impl BillingService {
 
         if sync_rc && let Some(rc) = self.revenuecat.as_ref() {
             if rc.can_sync_via_api() {
-                let outcome = rc.sync_customer_subscriptions(user_id).await?;
-                if let Some(customer_id) = outcome.provider_customer_id.as_deref() {
-                    upsert_billing_customer(pool, user_id, "revenuecat", customer_id).await?;
+                attempted += 1;
+                match rc.sync_customer_subscriptions(user_id).await {
+                    Ok(outcome) => {
+                        persist_provider_sync_outcome(
+                            pool,
+                            user_id,
+                            "revenuecat",
+                            &["apple", "google"],
+                            &outcome,
+                        )
+                        .await?;
+                        succeeded += 1;
+                    }
+                    Err(error) if target.is_some() => return Err(error),
+                    Err(error) => {
+                        tracing::warn!(
+                            user_id,
+                            provider = "revenuecat",
+                            error = %error,
+                            "RevenueCat sync failed during multi-provider reconciliation; continuing with remaining providers"
+                        );
+                        if first_remote_error.is_none() {
+                            first_remote_error = Some(error);
+                        }
+                    }
                 }
-                let active_ids: Vec<String> = outcome
-                    .subscriptions
-                    .iter()
-                    .map(|sub| sub.provider_subscription_id.clone())
-                    .collect();
-                for sub in &outcome.subscriptions {
-                    upsert_subscription(pool, user_id, sub).await?;
-                }
-                expire_absent_provider_subscriptions(
-                    pool,
-                    user_id,
-                    &["apple", "google"],
-                    &active_ids,
-                )
-                .await?;
             } else if target == Some(SyncProviderTarget::Revenuecat) {
                 return Err(BillingError::ProviderUnavailable(
                     "RevenueCat API sync key is not configured on this server.".to_owned(),
@@ -767,10 +813,12 @@ impl BillingService {
             ));
         }
 
+        resolve_multi_provider_sync_errors(attempted, succeeded, first_remote_error)?;
         self.get_status(pool, user_id).await
     }
 
-    /// Verifies, deduplicates, and processes a Polar webhook delivery.
+    /// Verifies, deduplicates, and processes a Polar webhook delivery inside a single atomic
+    /// PostgreSQL transaction so failed upserts roll back deduplication and allow retries.
     pub async fn handle_polar_webhook(
         &self,
         pool: &PgPool,
@@ -784,10 +832,39 @@ impl BillingService {
         })?;
 
         let verified = verify_polar_webhook_signature(secret, headers, raw_body, Utc::now())?;
-        let parsed = parse_polar_webhook_event(raw_body)?;
+        let mut parsed = parse_polar_webhook_event(raw_body)?;
 
-        let is_new =
-            record_webhook_event(pool, "polar", &verified.webhook_id, &parsed.event_type).await?;
+        let expected_product_id = self.config.polar.as_ref().map(|p| p.product_id.as_str());
+        for sub in &mut parsed.subscriptions {
+            if sub.event_timestamp.is_none() {
+                sub.event_timestamp = Some(verified.webhook_timestamp);
+            }
+        }
+        let mut matching_subscriptions = Vec::with_capacity(parsed.subscriptions.len());
+        for sub in parsed.subscriptions {
+            if polar_subscription_matches_product(sub.product_id.as_deref(), expected_product_id) {
+                matching_subscriptions.push(sub);
+            } else {
+                tracing::warn!(
+                    webhook_id = %verified.webhook_id,
+                    event_type = %parsed.event_type,
+                    subscription_id = %sub.provider_subscription_id,
+                    received_product_id = ?sub.product_id,
+                    expected_product_id = ?expected_product_id,
+                    "Ignoring Polar webhook subscription for unrelated product_id"
+                );
+            }
+        }
+
+        let mut tx = pool.begin().await?;
+
+        let is_new = record_webhook_event(
+            &mut *tx,
+            "polar",
+            &verified.webhook_id,
+            &parsed.event_type,
+        )
+        .await?;
         if !is_new {
             tracing::debug!(
                 webhook_id = %verified.webhook_id,
@@ -800,12 +877,39 @@ impl BillingService {
         let user_id = match parsed.user_id {
             Some(id) => Some(id),
             None => match parsed.provider_customer_id.as_deref() {
-                Some(cust_id) => find_user_id_by_billing_customer(pool, "polar", cust_id).await?,
+                Some(cust_id) => {
+                    find_user_id_by_billing_customer(&mut *tx, "polar", cust_id).await?
+                }
                 None => None,
             },
         };
 
+        if let Some(refund) = parsed.order_refund.as_ref() {
+            // Polar separates invoice refunds (`order.refunded`) from subscription termination
+            // (`subscription.revoked`). Log for billing audit without prematurely revoking access.
+            if let Some(uid) = user_id
+                && user_exists(&mut *tx, uid).await?
+                && let Some(customer_id) = parsed.provider_customer_id.as_deref()
+            {
+                upsert_billing_customer(&mut *tx, uid, "polar", customer_id).await?;
+            }
+            tx.commit().await?;
+            tracing::info!(
+                user_id = ?user_id,
+                webhook_id = %verified.webhook_id,
+                order_id = %refund.order_id,
+                subscription_id = ?refund.subscription_id,
+                product_id = ?refund.product_id,
+                refund_status = ?refund.status,
+                refunded_amount = ?refund.refunded_amount,
+                total_amount = ?refund.total_amount,
+                "Recorded Polar order.refunded event (subscription revocation handled by subscription.revoked)"
+            );
+            return Ok(());
+        }
+
         let Some(user_id) = user_id else {
+            tx.commit().await?;
             tracing::warn!(
                 webhook_id = %verified.webhook_id,
                 event_type = %parsed.event_type,
@@ -815,7 +919,8 @@ impl BillingService {
             return Ok(());
         };
 
-        if !user_exists(pool, user_id).await? {
+        if !user_exists(&mut *tx, user_id).await? {
+            tx.commit().await?;
             tracing::warn!(
                 user_id,
                 webhook_id = %verified.webhook_id,
@@ -825,33 +930,42 @@ impl BillingService {
         }
 
         if let Some(customer_id) = parsed.provider_customer_id.as_deref() {
-            upsert_billing_customer(pool, user_id, "polar", customer_id).await?;
+            upsert_billing_customer(&mut *tx, user_id, "polar", customer_id).await?;
         }
 
-        for sub in &parsed.subscriptions {
-            upsert_subscription(pool, user_id, sub).await?;
+        for sub in &matching_subscriptions {
+            upsert_subscription(&mut tx, user_id, sub).await?;
         }
 
         if parsed.is_customer_state_snapshot {
-            let active_ids: Vec<String> = parsed
-                .subscriptions
+            let active_ids: Vec<String> = matching_subscriptions
                 .iter()
                 .map(|sub| sub.provider_subscription_id.clone())
                 .collect();
-            expire_absent_provider_subscriptions(pool, user_id, &["polar"], &active_ids).await?;
+            expire_absent_provider_subscriptions(
+                &mut *tx,
+                user_id,
+                &["polar"],
+                &active_ids,
+                false,
+            )
+            .await?;
         }
+
+        tx.commit().await?;
 
         tracing::info!(
             user_id,
             webhook_id = %verified.webhook_id,
             event_type = %parsed.event_type,
-            subscription_count = parsed.subscriptions.len(),
+            subscription_count = matching_subscriptions.len(),
             "Processed Polar webhook event"
         );
         Ok(())
     }
 
-    /// Verifies, deduplicates, and processes a RevenueCat webhook delivery.
+    /// Verifies, deduplicates, and processes a RevenueCat webhook delivery atomically so
+    /// failed database mutations roll back deduplication and allow RevenueCat retries.
     pub async fn handle_revenuecat_webhook(
         &self,
         pool: &PgPool,
@@ -871,8 +985,21 @@ impl BillingService {
             rc_config.allow_test_store,
         )?;
 
-        let is_new =
-            record_webhook_event(pool, "revenuecat", &parsed.event_id, &parsed.event_type).await?;
+        if matches!(parsed.event_type.as_str(), "TRANSFER" | "SUBSCRIBER_ALIAS") {
+            return self
+                .handle_revenuecat_transfer_or_alias(pool, &parsed)
+                .await;
+        }
+
+        let mut tx = pool.begin().await?;
+
+        let is_new = record_webhook_event(
+            &mut *tx,
+            "revenuecat",
+            &parsed.event_id,
+            &parsed.event_type,
+        )
+        .await?;
         if !is_new {
             tracing::debug!(
                 event_id = %parsed.event_id,
@@ -883,6 +1010,7 @@ impl BillingService {
         }
 
         let Some(user_id) = parsed.user_id else {
+            tx.commit().await?;
             tracing::warn!(
                 event_id = %parsed.event_id,
                 event_type = %parsed.event_type,
@@ -891,7 +1019,8 @@ impl BillingService {
             return Ok(());
         };
 
-        if !user_exists(pool, user_id).await? {
+        if !user_exists(&mut *tx, user_id).await? {
+            tx.commit().await?;
             tracing::warn!(
                 user_id,
                 event_id = %parsed.event_id,
@@ -902,20 +1031,12 @@ impl BillingService {
 
         if let Some(sub) = parsed.subscription.as_ref() {
             if let Some(cust_id) = sub.provider_customer_id.as_deref() {
-                upsert_billing_customer(pool, user_id, "revenuecat", cust_id).await?;
+                upsert_billing_customer(&mut *tx, user_id, "revenuecat", cust_id).await?;
             }
-            upsert_subscription(pool, user_id, sub).await?;
-        } else if matches!(
-            parsed.event_type.as_str(),
-            "TRANSFER" | "SUBSCRIBER_ALIAS"
-        ) && let Some(rc) = self.revenuecat.as_ref()
-            && rc.can_sync_via_api()
-        {
-            // Follow RevenueCat's hybrid sync pattern for transfer/alias events.
-            let _ = self
-                .sync_subscriptions(pool, user_id, Some(SyncProviderTarget::Revenuecat))
-                .await;
+            upsert_subscription(&mut tx, user_id, sub).await?;
         }
+
+        tx.commit().await?;
 
         tracing::info!(
             user_id,
@@ -926,43 +1047,149 @@ impl BillingService {
         Ok(())
     }
 
-    /// Cancels/revokes any active Polar subscription before permanently deleting a user account.
+    async fn handle_revenuecat_transfer_or_alias(
+        &self,
+        pool: &PgPool,
+        parsed: &revenuecat::ParsedRevenueCatWebhookEvent,
+    ) -> Result<(), BillingError> {
+        let mut sync_targets = Vec::new();
+        if parsed.event_type == "TRANSFER" {
+            for &uid in &parsed.transferred_from_user_ids {
+                if !sync_targets.contains(&uid) {
+                    sync_targets.push(uid);
+                }
+            }
+            for &uid in &parsed.transferred_to_user_ids {
+                if !sync_targets.contains(&uid) {
+                    sync_targets.push(uid);
+                }
+            }
+        } else if let Some(uid) = parsed.user_id {
+            sync_targets.push(uid);
+        }
+
+        // If RevenueCat REST API sync is configured, fetch authoritative state for each affected
+        // local user BEFORE opening the DB transaction so transactions never span HTTP calls and
+        // transient API errors leave the webhook unrecorded for retry.
+        let mut prefetched_outcomes: Vec<(i64, ProviderSyncOutcome)> = Vec::new();
+        let using_api_sync = self
+            .revenuecat
+            .as_ref()
+            .is_some_and(RevenueCatClient::can_sync_via_api);
+
+        if using_api_sync && !sync_targets.is_empty() {
+            if webhook_event_exists(pool, "revenuecat", &parsed.event_id).await? {
+                tracing::debug!(
+                    event_id = %parsed.event_id,
+                    event_type = %parsed.event_type,
+                    "Ignoring duplicate RevenueCat transfer/alias webhook event"
+                );
+                return Ok(());
+            }
+
+            let rc = self
+                .revenuecat
+                .as_ref()
+                .expect("checked using_api_sync above");
+            for &uid in &sync_targets {
+                if user_exists(pool, uid).await? {
+                    let outcome = rc.sync_customer_subscriptions(uid).await?;
+                    prefetched_outcomes.push((uid, outcome));
+                }
+            }
+        }
+
+        let mut tx = pool.begin().await?;
+        let is_new = record_webhook_event(
+            &mut *tx,
+            "revenuecat",
+            &parsed.event_id,
+            &parsed.event_type,
+        )
+        .await?;
+        if !is_new {
+            tracing::debug!(
+                event_id = %parsed.event_id,
+                event_type = %parsed.event_type,
+                "Ignoring duplicate RevenueCat transfer/alias webhook event"
+            );
+            return Ok(());
+        }
+
+        if using_api_sync {
+            for (uid, outcome) in &prefetched_outcomes {
+                apply_provider_sync_outcome_in_tx(
+                    &mut tx,
+                    *uid,
+                    "revenuecat",
+                    &["apple", "google"],
+                    outcome,
+                    true,
+                )
+                .await?;
+            }
+        } else if parsed.event_type == "TRANSFER" {
+            // Webhook-only mode (no RevenueCat API key): immediately expire store subscriptions
+            // on the source user(s) so transferred entitlements never leave orphaned Pro access.
+            let providers: &[&str] = match parsed.transfer_provider {
+                Some(provider) => &[provider.as_str()],
+                None => &["apple", "google"],
+            };
+            for &from_uid in &parsed.transferred_from_user_ids {
+                if parsed.transferred_to_user_ids.contains(&from_uid) {
+                    continue;
+                }
+                if user_exists(&mut *tx, from_uid).await? {
+                    expire_absent_provider_subscriptions(&mut *tx, from_uid, providers, &[], true)
+                        .await?;
+                }
+            }
+        }
+
+        tx.commit().await?;
+
+        tracing::info!(
+            event_id = %parsed.event_id,
+            event_type = %parsed.event_type,
+            transferred_from = ?parsed.transferred_from_user_ids,
+            transferred_to = ?parsed.transferred_to_user_ids,
+            synced_users = prefetched_outcomes.len(),
+            "Processed RevenueCat transfer/alias webhook event"
+        );
+        Ok(())
+    }
+
+    /// Revokes all active, trialing, past-due, and canceled-pending Polar subscriptions before
+    /// permanently deleting a user account.
     ///
-    /// Returns an error if Polar is configured and cancellation fails so the account is never
-    /// deleted while rebilling remains active.
-    pub async fn cancel_active_polar_subscriptions_for_deletion(
+    /// Returns an error if Polar is configured and revocation fails so the account is never
+    /// deleted while billing remains active.
+    pub async fn revoke_active_polar_subscriptions(
         &self,
         pool: &PgPool,
         user_id: i64,
     ) -> Result<(), BillingError> {
+        let now = Utc::now();
         let rows = list_user_subscriptions(pool, user_id).await?;
-        let active_polar: Vec<&SubscriptionRow> = rows
+        let revocable_polar: Vec<&SubscriptionRow> = rows
             .iter()
-            .filter(|row| {
-                row.provider_kind() == BillingProviderKind::Polar
-                    && matches!(
-                        row.status_kind(),
-                        SubscriptionStatus::Active
-                            | SubscriptionStatus::Trialing
-                            | SubscriptionStatus::PastDue
-                    )
-            })
+            .filter(|row| should_revoke_polar_subscription_on_deletion(row, now))
             .collect();
 
-        if active_polar.is_empty() {
+        if revocable_polar.is_empty() {
             return Ok(());
         }
 
         let Some(polar) = self.polar.as_ref() else {
             tracing::warn!(
                 user_id,
-                subscription_count = active_polar.len(),
-                "User has active Polar subscription(s) during account deletion, but Polar API credentials are not configured"
+                subscription_count = revocable_polar.len(),
+                "User has revocable Polar subscription(s) during account deletion, but Polar API credentials are not configured"
             );
             return Ok(());
         };
 
-        for row in active_polar {
+        for row in revocable_polar {
             polar
                 .revoke_subscription(&row.provider_subscription_id)
                 .await
@@ -971,7 +1198,7 @@ impl BillingService {
                         user_id,
                         polar_subscription_id = %row.provider_subscription_id,
                         error = %error,
-                        "Failed to cancel active Polar subscription before account deletion"
+                        "Failed to revoke Polar subscription before account deletion"
                     );
                     BillingError::ProviderUpstream {
                         provider: "polar",
@@ -997,7 +1224,8 @@ impl BillingService {
             tracing::info!(
                 user_id,
                 polar_subscription_id = %row.provider_subscription_id,
-                "Revoked active Polar subscription prior to account deletion"
+                previous_status = %row.status,
+                "Revoked Polar subscription prior to account deletion"
             );
         }
 
@@ -1019,6 +1247,42 @@ impl BillingService {
     }
 }
 
+/// Returns `true` when a Polar subscription row must be revoked with Polar prior to account
+/// deletion. Covers active, trialing, past-due, and canceled-pending (still within paid period)
+/// Polar subscriptions so deleted users are never rebilled or left with dangling subscriptions.
+pub fn should_revoke_polar_subscription_on_deletion(
+    row: &SubscriptionRow,
+    now: DateTime<Utc>,
+) -> bool {
+    if row.provider_kind() != BillingProviderKind::Polar {
+        return false;
+    }
+    match row.status_kind() {
+        SubscriptionStatus::Active
+        | SubscriptionStatus::Trialing
+        | SubscriptionStatus::PastDue => true,
+        SubscriptionStatus::Canceled => row.current_period_end.is_none_or(|end| end > now),
+        SubscriptionStatus::Expired => false,
+    }
+}
+
+/// Decides whether a multi-provider sync (`target: None`) should surface a remote provider error.
+///
+/// If at least one configured provider succeeded, remote outages on other providers are logged
+/// rather than failing the request; if every attempted provider failed, the error is propagated.
+fn resolve_multi_provider_sync_errors(
+    attempted: usize,
+    succeeded: usize,
+    first_remote_error: Option<BillingError>,
+) -> Result<(), BillingError> {
+    if attempted > 0 && succeeded == 0
+        && let Some(err) = first_remote_error
+    {
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Selects the effective subscription driving a user's entitlements at timestamp `now`.
 ///
 /// Precedence order:
@@ -1027,10 +1291,10 @@ impl BillingService {
 /// 2. Active complimentary `early_adopter` grant whose period has not ended.
 /// 3. Otherwise the user is on `Free`, returning the most recently updated historical subscription
 ///    (if any) for UI context.
-pub fn select_effective_subscription<'a>(
-    rows: &'a [SubscriptionRow],
+pub fn select_effective_subscription(
+    rows: &[SubscriptionRow],
     now: DateTime<Utc>,
-) -> (bool, Option<&'a SubscriptionRow>) {
+) -> (bool, Option<&SubscriptionRow>) {
     if let Some(paid) = find_active_paid_subscription(rows, now) {
         return (true, Some(paid));
     }
@@ -1051,10 +1315,10 @@ pub fn select_effective_subscription<'a>(
     (false, fallback)
 }
 
-fn find_active_paid_subscription<'a>(
-    rows: &'a [SubscriptionRow],
+fn find_active_paid_subscription(
+    rows: &[SubscriptionRow],
     now: DateTime<Utc>,
-) -> Option<&'a SubscriptionRow> {
+) -> Option<&SubscriptionRow> {
     rows.iter()
         .filter(|row| row.provider_kind().is_paid_provider() && row.grants_pro_at(now))
         .max_by_key(|row| {
@@ -1123,10 +1387,13 @@ pub fn next_utc_month_start(now: DateTime<Utc>) -> DateTime<Utc> {
         .expect("first day of month is always a valid UTC timestamp")
 }
 
-async fn list_user_subscriptions(
-    pool: &PgPool,
+async fn list_user_subscriptions<'e, E>(
+    executor: E,
     user_id: i64,
-) -> Result<Vec<SubscriptionRow>, sqlx::Error> {
+) -> Result<Vec<SubscriptionRow>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
     sqlx::query_as::<_, SubscriptionRow>(
         r#"
         SELECT id,
@@ -1146,7 +1413,7 @@ async fn list_user_subscriptions(
         "#,
     )
     .bind(user_id)
-    .fetch_all(pool)
+    .fetch_all(executor)
     .await
 }
 
@@ -1171,7 +1438,10 @@ async fn get_monthly_usage(
     Ok(count.unwrap_or(0))
 }
 
-async fn count_manual_collections(pool: &PgPool, user_id: i64) -> Result<i64, sqlx::Error> {
+async fn count_manual_collections<'e, E>(executor: E, user_id: i64) -> Result<i64, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
     sqlx::query_scalar(
         r#"
         SELECT COUNT(*)
@@ -1180,14 +1450,17 @@ async fn count_manual_collections(pool: &PgPool, user_id: i64) -> Result<i64, sq
         "#,
     )
     .bind(user_id)
-    .fetch_one(pool)
+    .fetch_one(executor)
     .await
 }
 
-async fn user_exists(pool: &PgPool, user_id: i64) -> Result<bool, sqlx::Error> {
+async fn user_exists<'e, E>(executor: E, user_id: i64) -> Result<bool, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)")
         .bind(user_id)
-        .fetch_one(pool)
+        .fetch_one(executor)
         .await
 }
 
@@ -1209,11 +1482,14 @@ async fn get_billing_customer_id(
     .await
 }
 
-async fn find_user_id_by_billing_customer(
-    pool: &PgPool,
+async fn find_user_id_by_billing_customer<'e, E>(
+    executor: E,
     provider: &str,
     provider_customer_id: &str,
-) -> Result<Option<i64>, sqlx::Error> {
+) -> Result<Option<i64>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
     sqlx::query_scalar(
         r#"
         SELECT user_id
@@ -1223,16 +1499,19 @@ async fn find_user_id_by_billing_customer(
     )
     .bind(provider)
     .bind(provider_customer_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await
 }
 
-async fn upsert_billing_customer(
-    pool: &PgPool,
+async fn upsert_billing_customer<'e, E>(
+    executor: E,
     user_id: i64,
     provider: &str,
     provider_customer_id: &str,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
     sqlx::query(
         r#"
         INSERT INTO billing_customers (user_id, provider, provider_customer_id, created_at, updated_at)
@@ -1245,16 +1524,241 @@ async fn upsert_billing_customer(
     .bind(user_id)
     .bind(provider)
     .bind(provider_customer_id)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
 
-async fn upsert_subscription(
+/// Persists a single provider's sync outcome atomically inside one PostgreSQL transaction.
+async fn persist_provider_sync_outcome(
     pool: &PgPool,
+    user_id: i64,
+    customer_provider: &str,
+    subscription_providers: &[&str],
+    outcome: &ProviderSyncOutcome,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    apply_provider_sync_outcome_in_tx(
+        &mut tx,
+        user_id,
+        customer_provider,
+        subscription_providers,
+        outcome,
+        false,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn apply_provider_sync_outcome_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_id: i64,
+    customer_provider: &str,
+    subscription_providers: &[&str],
+    outcome: &ProviderSyncOutcome,
+    include_canceled_on_expire: bool,
+) -> Result<(), sqlx::Error> {
+    if let Some(customer_id) = outcome.provider_customer_id.as_deref() {
+        upsert_billing_customer(&mut **tx, user_id, customer_provider, customer_id).await?;
+    }
+    let active_ids: Vec<String> = outcome
+        .subscriptions
+        .iter()
+        .map(|sub| sub.provider_subscription_id.clone())
+        .collect();
+    for sub in &outcome.subscriptions {
+        upsert_subscription(tx, user_id, sub).await?;
+    }
+    expire_absent_provider_subscriptions(
+        &mut **tx,
+        user_id,
+        subscription_providers,
+        &active_ids,
+        include_canceled_on_expire,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Summary of an existing `billing_subscriptions` row used to guard against stale/out-of-order
+/// webhook updates resurrecting revoked or expired subscriptions.
+#[derive(Debug, Clone)]
+pub struct ExistingSubscriptionState {
+    pub provider: BillingProviderKind,
+    pub status: SubscriptionStatus,
+    pub event_timestamp: Option<DateTime<Utc>>,
+    pub is_terminal_revocation: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Extracts event timestamp and terminal-revocation metadata from a previously stored raw payload.
+pub fn extract_existing_subscription_state(
+    provider: BillingProviderKind,
+    status: SubscriptionStatus,
+    raw_payload: Option<&Value>,
+    updated_at: DateTime<Utc>,
+) -> ExistingSubscriptionState {
+    let mut event_timestamp: Option<DateTime<Utc>> = None;
+    let mut is_terminal_revocation = false;
+
+    if let Some(raw) = raw_payload {
+        // Polar webhook payload metadata.
+        if let Some(event_type) = raw.get("type").and_then(Value::as_str)
+            && event_type == "subscription.revoked"
+        {
+            is_terminal_revocation = true;
+        }
+        if let Some(data_status) = raw
+            .get("data")
+            .and_then(|d| d.get("status"))
+            .and_then(Value::as_str)
+            && data_status.eq_ignore_ascii_case("revoked")
+        {
+            is_terminal_revocation = true;
+        }
+        event_timestamp = raw
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+            .map(|dt| dt.with_timezone(&Utc))
+            .or_else(|| {
+                raw.get("data")
+                    .and_then(|d| d.get("modified_at").or_else(|| d.get("ended_at")))
+                    .and_then(Value::as_str)
+                    .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+                    .map(|dt| dt.with_timezone(&Utc))
+            });
+
+        // RevenueCat webhook payload metadata.
+        if let Some(rc_event) = raw.get("event") {
+            if rc_event
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| t == "CANCELLATION")
+                && rc_event
+                    .get("cancel_reason")
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| r.eq_ignore_ascii_case("CUSTOMER_SUPPORT"))
+            {
+                is_terminal_revocation = true;
+            }
+            if event_timestamp.is_none() {
+                event_timestamp = rc_event
+                    .get("event_timestamp_ms")
+                    .or_else(|| rc_event.get("purchased_at_ms"))
+                    .and_then(Value::as_i64)
+                    .and_then(|ms| Utc.timestamp_millis_opt(ms).single());
+            }
+        }
+    }
+
+    ExistingSubscriptionState {
+        provider,
+        status,
+        event_timestamp,
+        is_terminal_revocation,
+        updated_at,
+    }
+}
+
+/// Determines whether an incoming subscription update should overwrite an existing row.
+///
+/// Guarantees:
+/// - Authoritative REST API syncs always reconcile the stored state.
+/// - A terminally revoked Polar subscription (`subscription.revoked`) can never be resurrected by
+///   delayed or out-of-order webhooks (Polar creates a new subscription ID on resubscribe).
+/// - A paused Polar subscription (`subscription.paused`) is *not* terminally revoked and may be
+///   restored by a newer `subscription.resumed` webhook.
+/// - Stale webhooks carrying an older provider timestamp than the stored state are ignored.
+pub fn should_apply_subscription_update(
+    existing: &ExistingSubscriptionState,
+    incoming: &NormalizedSubscription,
+) -> bool {
+    if incoming.is_authoritative_sync {
+        return true;
+    }
+
+    // A terminal revocation (Polar `subscription.revoked` or RevenueCat refund revocation)
+    // always terminates a non-expired subscription even if provider timestamps have minor skew.
+    if incoming.is_terminal_revocation && existing.status != SubscriptionStatus::Expired {
+        return true;
+    }
+
+    // Polar revocations are irreversible for a given subscription ID.
+    if existing.provider == BillingProviderKind::Polar
+        && existing.is_terminal_revocation
+        && incoming.status != SubscriptionStatus::Expired
+    {
+        return false;
+    }
+
+    // Reject stale webhooks whose provider timestamp is strictly older than the stored event.
+    if let (Some(incoming_ts), Some(existing_ts)) =
+        (incoming.event_timestamp, existing.event_timestamp)
+        && incoming_ts < existing_ts
+    {
+        return false;
+    }
+
+    // If the stored row is already expired (e.g. via terminal revocation or prior sync) and the
+    // incoming webhook tries to restore access with a timestamp older than the DB row update (or
+    // with no timestamp after a terminal revocation), reject it.
+    if existing.status == SubscriptionStatus::Expired
+        && incoming.status != SubscriptionStatus::Expired
+    {
+        if existing.is_terminal_revocation && incoming.event_timestamp.is_none() {
+            return false;
+        }
+        if existing.event_timestamp.is_none()
+            && let Some(incoming_ts) = incoming.event_timestamp
+            && incoming_ts < existing.updated_at
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
+async fn upsert_subscription(
+    conn: &mut PgConnection,
     user_id: i64,
     sub: &NormalizedSubscription,
 ) -> Result<(), sqlx::Error> {
+    let existing_row: Option<(String, Option<Value>, DateTime<Utc>)> = sqlx::query_as(
+        r#"
+        SELECT status, raw_payload, updated_at
+        FROM billing_subscriptions
+        WHERE provider = $1 AND provider_subscription_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(sub.provider.as_str())
+    .bind(&sub.provider_subscription_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    if let Some((existing_status, existing_raw, existing_updated_at)) = existing_row {
+        let existing_state = extract_existing_subscription_state(
+            sub.provider,
+            SubscriptionStatus::from_db(&existing_status),
+            existing_raw.as_ref(),
+            existing_updated_at,
+        );
+        if !should_apply_subscription_update(&existing_state, sub) {
+            tracing::info!(
+                user_id,
+                provider = sub.provider.as_str(),
+                provider_subscription_id = %sub.provider_subscription_id,
+                existing_status = %existing_status,
+                incoming_status = sub.status.as_str(),
+                "Ignoring stale or out-of-order subscription update"
+            );
+            return Ok(());
+        }
+    }
+
     sqlx::query(
         r#"
         INSERT INTO billing_subscriptions (
@@ -1300,19 +1804,28 @@ async fn upsert_subscription(
     .bind(sub.discount_percent)
     .bind(sub.discount_ends_at)
     .bind(&sub.raw_payload)
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
 /// Marks locally-active subscriptions for `providers` that are no longer reported by an
-/// authoritative full-state sync snapshot as `expired`.
-async fn expire_absent_provider_subscriptions(
-    pool: &PgPool,
+/// authoritative full-state sync snapshot (or that were transferred away) as `expired`.
+async fn expire_absent_provider_subscriptions<'e, E>(
+    executor: E,
     user_id: i64,
     providers: &[&str],
     present_subscription_ids: &[String],
-) -> Result<(), sqlx::Error> {
+    include_canceled: bool,
+) -> Result<(), sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let statuses: &[&str] = if include_canceled {
+        &["active", "trialing", "past_due", "canceled"]
+    } else {
+        &["active", "trialing", "past_due"]
+    };
     sqlx::query(
         r#"
         UPDATE billing_subscriptions
@@ -1321,25 +1834,52 @@ async fn expire_absent_provider_subscriptions(
             updated_at = NOW()
         WHERE user_id = $1
           AND provider = ANY($2)
-          AND status IN ('active', 'trialing', 'past_due')
-          AND NOT (provider_subscription_id = ANY($3))
+          AND status = ANY($3)
+          AND NOT (provider_subscription_id = ANY($4))
         "#,
     )
     .bind(user_id)
     .bind(providers)
+    .bind(statuses)
     .bind(present_subscription_ids)
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }
 
+async fn webhook_event_exists<'e, E>(
+    executor: E,
+    provider: &str,
+    event_id: &str,
+) -> Result<bool, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    sqlx::query_scalar(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM billing_webhook_events
+            WHERE provider = $1 AND event_id = $2
+        )
+        "#,
+    )
+    .bind(provider)
+    .bind(event_id)
+    .fetch_one(executor)
+    .await
+}
+
 /// Records a webhook event ID atomically; returns `true` if newly seen and `false` if duplicate.
-async fn record_webhook_event(
-    pool: &PgPool,
+async fn record_webhook_event<'e, E>(
+    executor: E,
     provider: &str,
     event_id: &str,
     event_type: &str,
-) -> Result<bool, sqlx::Error> {
+) -> Result<bool, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
     let inserted: Option<String> = sqlx::query_scalar(
         r#"
         INSERT INTO billing_webhook_events (provider, event_id, event_type, received_at)
@@ -1351,7 +1891,7 @@ async fn record_webhook_event(
     .bind(provider)
     .bind(event_id)
     .bind(event_type)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(inserted.is_some())
 }
@@ -1493,5 +2033,163 @@ mod tests {
             next_utc_month_start(mar),
             Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap()
         );
+    }
+
+    #[test]
+    fn revokes_all_active_trialing_past_due_and_canceled_pending_polar_rows_on_deletion() {
+        let now = Utc::now();
+        assert!(should_revoke_polar_subscription_on_deletion(
+            &make_sub("polar", "active", Some(now + Duration::days(10))),
+            now
+        ));
+        assert!(should_revoke_polar_subscription_on_deletion(
+            &make_sub("polar", "trialing", Some(now + Duration::days(5))),
+            now
+        ));
+        assert!(should_revoke_polar_subscription_on_deletion(
+            &make_sub("polar", "past_due", Some(now - Duration::days(1))),
+            now
+        ));
+        assert!(should_revoke_polar_subscription_on_deletion(
+            &make_sub("polar", "canceled", Some(now + Duration::days(5))),
+            now
+        ));
+        assert!(should_revoke_polar_subscription_on_deletion(
+            &make_sub("polar", "canceled", None),
+            now
+        ));
+        assert!(!should_revoke_polar_subscription_on_deletion(
+            &make_sub("polar", "canceled", Some(now - Duration::minutes(1))),
+            now
+        ));
+        assert!(!should_revoke_polar_subscription_on_deletion(
+            &make_sub("polar", "expired", Some(now + Duration::days(5))),
+            now
+        ));
+        assert!(!should_revoke_polar_subscription_on_deletion(
+            &make_sub("apple", "active", Some(now + Duration::days(10))),
+            now
+        ));
+    }
+
+    #[test]
+    fn prevents_stale_or_out_of_order_webhooks_from_resurrecting_revoked_subscriptions() {
+        let now = Utc::now();
+        let t_old = now - Duration::minutes(5);
+        let t_revoked = now - Duration::minutes(2);
+        let t_newer = now - Duration::minutes(1);
+
+        let revoked_payload = serde_json::json!({
+            "type": "subscription.revoked",
+            "timestamp": t_revoked.to_rfc3339(),
+            "data": { "id": "sub_1", "status": "revoked" }
+        });
+        let existing_revoked = extract_existing_subscription_state(
+            BillingProviderKind::Polar,
+            SubscriptionStatus::Expired,
+            Some(&revoked_payload),
+            t_revoked,
+        );
+        assert!(existing_revoked.is_terminal_revocation);
+
+        let make_incoming = |provider, status, ts, sync| NormalizedSubscription {
+            provider,
+            provider_subscription_id: "sub_1".to_owned(),
+            provider_customer_id: Some("cust_1".to_owned()),
+            product_id: Some("prod_pro".to_owned()),
+            plan: BillingPlan::Pro,
+            status,
+            current_period_start: None,
+            current_period_end: Some(now + Duration::days(30)),
+            cancel_at_period_end: false,
+            discount_percent: None,
+            discount_ends_at: None,
+            raw_payload: None,
+            event_timestamp: ts,
+            is_terminal_revocation: false,
+            is_authoritative_sync: sync,
+        };
+
+        // Delayed subscription.active cannot resurrect a terminally revoked Polar subscription.
+        assert!(!should_apply_subscription_update(
+            &existing_revoked,
+            &make_incoming(
+                BillingProviderKind::Polar,
+                SubscriptionStatus::Active,
+                Some(t_old),
+                false
+            )
+        ));
+        assert!(!should_apply_subscription_update(
+            &existing_revoked,
+            &make_incoming(
+                BillingProviderKind::Polar,
+                SubscriptionStatus::Active,
+                Some(t_newer),
+                false
+            )
+        ));
+
+        // Paused Polar subscription is NOT terminally revoked and CAN be resumed by a newer event.
+        let paused_payload = serde_json::json!({
+            "type": "subscription.paused",
+            "timestamp": t_revoked.to_rfc3339(),
+            "data": { "id": "sub_1", "status": "paused" }
+        });
+        let existing_paused = extract_existing_subscription_state(
+            BillingProviderKind::Polar,
+            SubscriptionStatus::Expired,
+            Some(&paused_payload),
+            t_revoked,
+        );
+        assert!(!existing_paused.is_terminal_revocation);
+        assert!(should_apply_subscription_update(
+            &existing_paused,
+            &make_incoming(
+                BillingProviderKind::Polar,
+                SubscriptionStatus::Active,
+                Some(t_newer),
+                false
+            )
+        ));
+        // But an older pre-pause active event must still be rejected.
+        assert!(!should_apply_subscription_update(
+            &existing_paused,
+            &make_incoming(
+                BillingProviderKind::Polar,
+                SubscriptionStatus::Active,
+                Some(t_old),
+                false
+            )
+        ));
+
+        // Authoritative REST sync always reconciles state.
+        assert!(should_apply_subscription_update(
+            &existing_revoked,
+            &make_incoming(
+                BillingProviderKind::Polar,
+                SubscriptionStatus::Active,
+                Some(now),
+                true
+            )
+        ));
+    }
+
+    #[test]
+    fn multi_provider_sync_tolerates_single_provider_outage_when_another_succeeds() {
+        let rc_outage = BillingError::ProviderUpstream {
+            provider: "revenuecat",
+            status: 503,
+            detail: "service unavailable".to_owned(),
+        };
+        assert!(resolve_multi_provider_sync_errors(2, 1, Some(rc_outage)).is_ok());
+
+        let all_failed = BillingError::ProviderUpstream {
+            provider: "polar",
+            status: 502,
+            detail: "bad gateway".to_owned(),
+        };
+        assert!(resolve_multi_provider_sync_errors(2, 0, Some(all_failed)).is_err());
+        assert!(resolve_multi_provider_sync_errors(0, 0, None).is_ok());
     }
 }

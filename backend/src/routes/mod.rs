@@ -61,6 +61,11 @@ async fn health() -> (HeaderMap, Json<Value>) {
     (no_store_headers(), Json(json!({ "status": "ok" })))
 }
 
+/// Maximum request body size accepted on public billing webhook endpoints (512 KB).
+/// Overrides the global 50 MB archive-import body limit so unauthenticated callers cannot send
+/// multi-megabyte payloads to webhook handlers.
+pub const WEBHOOK_MAX_BODY_BYTES: usize = 512 * 1024;
+
 /// Builds the full Axum router with `rs-auth` routes mounted at `/api/v1/auth` and all library
 /// endpoints protected by `require_auth`.
 pub(crate) fn build_app(
@@ -76,13 +81,19 @@ pub(crate) fn build_app(
         .nest("/mobile", auth::mobile_auth_router(auth_state.clone()))
         .with_state(auth_state.clone());
 
+    // Public billing webhooks use a strict 512 KB body cap instead of the 50 MB import limit.
+    let webhook_routes = Router::new()
+        .route("/webhooks/polar", post(billing::polar_webhook))
+        .route("/webhooks/revenuecat", post(billing::revenuecat_webhook))
+        .layer(DefaultBodyLimit::max(WEBHOOK_MAX_BODY_BYTES))
+        .with_state(app_state.clone());
+
     // OAuth callbacks and billing webhooks arrive from external services and authenticate via
     // PKCE state rows or cryptographic webhook signatures rather than session cookies.
     let public_api = Router::new()
         .route("/integrations/x/callback", get(x::x_oauth_callback))
-        .route("/webhooks/polar", post(billing::polar_webhook))
-        .route("/webhooks/revenuecat", post(billing::revenuecat_webhook))
-        .with_state(app_state.clone());
+        .with_state(app_state.clone())
+        .merge(webhook_routes);
 
     let protected_api = Router::new()
         .route(
@@ -132,4 +143,65 @@ pub(crate) fn build_app(
         .nest("/api/v1", public_api.merge(protected_api))
         .layer(middleware::from_fn(logging::log_http_request))
         .layer(DefaultBodyLimit::max(max_import_body_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::{DEFAULT_FRONTEND_URL, DEFAULT_MAX_IMPORT_BODY_BYTES},
+        email,
+    };
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn webhook_routes_enforce_512kb_body_limit() {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/saves_central_test")
+            .expect("lazy test pool");
+        let auth_state = auth::build_auth_state_from_parts(
+            pool.clone(),
+            "test-secret-key-at-least-32-bytes-long".to_owned(),
+            false,
+            false,
+            email::AppEmailSender::Log {
+                frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+            },
+        );
+        let app_state = AppState {
+            pool,
+            frontend_url: DEFAULT_FRONTEND_URL.to_owned(),
+            auth_cookie_secure: false,
+            x_client: None,
+            x_cipher: TokenCipher::from_secret("test-secret-key-at-least-32-bytes-long"),
+            ai_search_client: None,
+            billing: BillingService::disabled_for_test(),
+        };
+        let app = build_app(app_state, auth_state, DEFAULT_MAX_IMPORT_BODY_BYTES);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let oversized_body = vec![b'a'; WEBHOOK_MAX_BODY_BYTES + 1024];
+
+        for path in ["/api/v1/webhooks/polar", "/api/v1/webhooks/revenuecat"] {
+            let resp = client
+                .post(format!("http://{addr}{path}"))
+                .body(oversized_body.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+                "expected 413 Payload Too Large on {path}"
+            );
+        }
+
+        server.abort();
+    }
 }

@@ -42,7 +42,7 @@ pub(crate) async fn delete_account(
     account::verify_delete_account_credentials(&state.pool, user.id, &payload).await?;
     state
         .billing
-        .cancel_active_polar_subscriptions_for_deletion(&state.pool, user.id)
+        .revoke_active_polar_subscriptions(&state.pool, user.id)
         .await?;
     account::delete_user_account(&state.pool, user.id, &payload).await?;
     Ok((

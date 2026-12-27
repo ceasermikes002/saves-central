@@ -1,4 +1,4 @@
-import { proxyToBackend } from "../../../../lib/server/backend-proxy";
+import { proxyWebhookToBackend } from "../../../../lib/server/webhook-proxy";
 
 const POLAR_WEBHOOK_HEADERS = [
   "webhook-id",
@@ -9,25 +9,13 @@ const POLAR_WEBHOOK_HEADERS = [
 /**
  * Raw-body passthrough proxy for Polar Standard Webhooks (`POST /api/v1/webhooks/polar`).
  *
- * Reads the request as raw bytes (`arrayBuffer`) so HMAC-SHA256 signature verification on the
- * Rust backend sees the exact payload delivered by Polar (whether routed through `saves-central.xyz`
- * or `polar webhook listen` in local development).
+ * Enforces the 512 KB payload limit, rejects empty payloads, and forwards exact raw bytes
+ * plus Standard Webhooks signature headers so HMAC-SHA256 verification on the Rust backend
+ * sees the untouched payload delivered by Polar.
  */
 export async function POST(request: Request) {
-  const rawBody = await request.arrayBuffer();
-  const extraHeaders: Record<string, string> = {};
-
-  for (const headerName of POLAR_WEBHOOK_HEADERS) {
-    const value = request.headers.get(headerName);
-    if (value) {
-      extraHeaders[headerName] = value;
-    }
-  }
-
-  return proxyToBackend(request, "/api/v1/webhooks/polar", {
-    method: "POST",
-    body: rawBody,
-    extraHeaders,
+  return proxyWebhookToBackend(request, "/api/v1/webhooks/polar", {
+    allowedHeaders: POLAR_WEBHOOK_HEADERS,
     unavailableMessage: "The billing webhook service is unavailable.",
   });
 }

@@ -284,12 +284,10 @@ impl fmt::Display for AppEnv {
 ///
 /// Returns the list of filenames that existed and were loaded.
 pub fn load_env_files() -> Vec<&'static str> {
-    let app_env = AppEnv::from_env().unwrap_or_else(|_| {
-        if cfg!(debug_assertions) {
-            AppEnv::Development
-        } else {
-            AppEnv::Production
-        }
+    let app_env = AppEnv::from_env().unwrap_or(if cfg!(debug_assertions) {
+        AppEnv::Development
+    } else {
+        AppEnv::Production
     });
 
     let mut loaded = Vec::new();
@@ -503,7 +501,7 @@ fn load_billing_config(app_env: AppEnv) -> Result<BillingConfig, ConfigError> {
         optional_positive_i32("BILLING_FREE_MANUAL_COLLECTION_LIMIT")?
             .unwrap_or(DEFAULT_BILLING_FREE_MANUAL_COLLECTION_LIMIT);
 
-    let polar = load_polar_config()?;
+    let polar = load_polar_config(app_env)?;
     let polar_webhook_secret = optional_non_empty("POLAR_WEBHOOK_SECRET");
     let revenuecat = load_revenuecat_config(app_env)?;
 
@@ -517,23 +515,56 @@ fn load_billing_config(app_env: AppEnv) -> Result<BillingConfig, ConfigError> {
     })
 }
 
-fn load_polar_config() -> Result<Option<PolarConfig>, ConfigError> {
-    let access_token = optional_non_empty("POLAR_ACCESS_TOKEN");
-    let product_id = optional_non_empty("POLAR_PRODUCT_ID");
+fn load_polar_config(app_env: AppEnv) -> Result<Option<PolarConfig>, ConfigError> {
+    resolve_polar_config(
+        app_env,
+        optional_non_empty("POLAR_ACCESS_TOKEN"),
+        optional_non_empty("POLAR_PRODUCT_ID"),
+        optional_non_empty("POLAR_USE_SANDBOX"),
+        optional_non_empty("POLAR_API_BASE_URL"),
+        optional_non_empty("POLAR_EARLY_ADOPTER_DISCOUNT_ID"),
+    )
+}
+
+fn resolve_polar_config(
+    app_env: AppEnv,
+    access_token: Option<String>,
+    product_id: Option<String>,
+    use_sandbox_raw: Option<String>,
+    api_base_url_raw: Option<String>,
+    early_adopter_discount_id: Option<String>,
+) -> Result<Option<PolarConfig>, ConfigError> {
+    let use_sandbox_env = match use_sandbox_raw {
+        Some(raw) => parse_bool(&raw).ok_or_else(|| ConfigError::InvalidEnv {
+            key: "POLAR_USE_SANDBOX",
+            detail: "expected 'true' or 'false'".to_owned(),
+        })?,
+        None => false,
+    };
+
+    if app_env == AppEnv::Production && use_sandbox_env {
+        return Err(ConfigError::InvalidEnv {
+            key: "POLAR_USE_SANDBOX",
+            detail: "cannot be enabled when APP_ENV=production".to_owned(),
+        });
+    }
+
+    if let Some(ref raw_url) = api_base_url_raw
+        && app_env == AppEnv::Production
+        && is_polar_sandbox_url(raw_url)
+    {
+        return Err(ConfigError::InvalidEnv {
+            key: "POLAR_API_BASE_URL",
+            detail: "must not point to sandbox-api.polar.sh when APP_ENV=production".to_owned(),
+        });
+    }
 
     match (access_token, product_id) {
         (None, None) => Ok(None),
         (Some(_), None) => Err(ConfigError::MissingEnv("POLAR_PRODUCT_ID")),
         (None, Some(_)) => Err(ConfigError::MissingEnv("POLAR_ACCESS_TOKEN")),
         (Some(access_token), Some(product_id)) => {
-            let use_sandbox_env = match optional_non_empty("POLAR_USE_SANDBOX") {
-                Some(raw) => parse_bool(&raw).ok_or_else(|| ConfigError::InvalidEnv {
-                    key: "POLAR_USE_SANDBOX",
-                    detail: "expected 'true' or 'false'".to_owned(),
-                })?,
-                None => false,
-            };
-            let api_base_url = optional_non_empty("POLAR_API_BASE_URL")
+            let api_base_url = api_base_url_raw
                 .unwrap_or_else(|| {
                     if use_sandbox_env {
                         SANDBOX_POLAR_API_BASE_URL.to_owned()
@@ -543,8 +574,7 @@ fn load_polar_config() -> Result<Option<PolarConfig>, ConfigError> {
                 })
                 .trim_end_matches('/')
                 .to_owned();
-            let use_sandbox = use_sandbox_env || api_base_url.contains("sandbox-api.polar.sh");
-            let early_adopter_discount_id = optional_non_empty("POLAR_EARLY_ADOPTER_DISCOUNT_ID");
+            let use_sandbox = use_sandbox_env || is_polar_sandbox_url(&api_base_url);
 
             Ok(Some(PolarConfig {
                 access_token,
@@ -557,29 +587,64 @@ fn load_polar_config() -> Result<Option<PolarConfig>, ConfigError> {
     }
 }
 
-fn load_revenuecat_config(app_env: AppEnv) -> Result<Option<RevenueCatConfig>, ConfigError> {
-    let api_key = optional_non_empty("REVENUECAT_API_KEY");
-    let project_id = optional_non_empty("REVENUECAT_PROJECT_ID");
-    let webhook_auth_header = optional_non_empty("REVENUECAT_WEBHOOK_AUTH_HEADER");
-    let webhook_signing_secret = optional_non_empty("REVENUECAT_WEBHOOK_SIGNING_SECRET");
-
-    if api_key.is_none() && webhook_auth_header.is_none() && webhook_signing_secret.is_none() {
-        return Ok(None);
+fn is_polar_sandbox_url(raw: &str) -> bool {
+    if let Ok(parsed) = Url::parse(raw.trim())
+        && let Some(host) = parsed.host_str()
+    {
+        return host.eq_ignore_ascii_case("sandbox-api.polar.sh");
     }
+    raw.to_ascii_lowercase().contains("sandbox-api.polar.sh")
+}
 
-    let entitlement_id = optional_non_empty("REVENUECAT_ENTITLEMENT_ID")
-        .unwrap_or_else(|| DEFAULT_REVENUECAT_ENTITLEMENT_ID.to_owned());
-    let api_base_url = optional_non_empty("REVENUECAT_API_BASE_URL")
-        .unwrap_or_else(|| DEFAULT_REVENUECAT_API_BASE_URL.to_owned())
-        .trim_end_matches('/')
-        .to_owned();
-    let allow_test_store = match optional_non_empty("REVENUECAT_ALLOW_TEST_STORE") {
+fn load_revenuecat_config(app_env: AppEnv) -> Result<Option<RevenueCatConfig>, ConfigError> {
+    resolve_revenuecat_config(
+        app_env,
+        optional_non_empty("REVENUECAT_API_KEY"),
+        optional_non_empty("REVENUECAT_PROJECT_ID"),
+        optional_non_empty("REVENUECAT_WEBHOOK_AUTH_HEADER"),
+        optional_non_empty("REVENUECAT_WEBHOOK_SIGNING_SECRET"),
+        optional_non_empty("REVENUECAT_ENTITLEMENT_ID"),
+        optional_non_empty("REVENUECAT_API_BASE_URL"),
+        optional_non_empty("REVENUECAT_ALLOW_TEST_STORE"),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_revenuecat_config(
+    app_env: AppEnv,
+    api_key: Option<String>,
+    project_id: Option<String>,
+    webhook_auth_header: Option<String>,
+    webhook_signing_secret: Option<String>,
+    entitlement_id_raw: Option<String>,
+    api_base_url_raw: Option<String>,
+    allow_test_store_raw: Option<String>,
+) -> Result<Option<RevenueCatConfig>, ConfigError> {
+    let allow_test_store = match allow_test_store_raw {
         Some(raw) => parse_bool(&raw).ok_or_else(|| ConfigError::InvalidEnv {
             key: "REVENUECAT_ALLOW_TEST_STORE",
             detail: "expected 'true' or 'false'".to_owned(),
         })?,
         None => matches!(app_env, AppEnv::Development),
     };
+
+    if app_env == AppEnv::Production && allow_test_store {
+        return Err(ConfigError::InvalidEnv {
+            key: "REVENUECAT_ALLOW_TEST_STORE",
+            detail: "cannot be enabled when APP_ENV=production".to_owned(),
+        });
+    }
+
+    if api_key.is_none() && webhook_auth_header.is_none() && webhook_signing_secret.is_none() {
+        return Ok(None);
+    }
+
+    let entitlement_id =
+        entitlement_id_raw.unwrap_or_else(|| DEFAULT_REVENUECAT_ENTITLEMENT_ID.to_owned());
+    let api_base_url = api_base_url_raw
+        .unwrap_or_else(|| DEFAULT_REVENUECAT_API_BASE_URL.to_owned())
+        .trim_end_matches('/')
+        .to_owned();
 
     Ok(Some(RevenueCatConfig {
         api_key,
@@ -852,5 +917,121 @@ mod tests {
             resolve_frontend_url(Some("https://saves-central.vercel.app/".to_owned()), true)
                 .expect("valid https frontend URL");
         assert_eq!(resolved, "https://saves-central.vercel.app");
+    }
+
+    #[test]
+    fn production_rejects_polar_sandbox_flag_and_sandbox_url() {
+        let err_flag = resolve_polar_config(
+            AppEnv::Production,
+            Some("polar_oat_live".to_owned()),
+            Some("prod_live".to_owned()),
+            Some("true".to_owned()),
+            None,
+            None,
+        )
+        .expect_err("production must reject POLAR_USE_SANDBOX=true");
+        assert!(matches!(
+            err_flag,
+            ConfigError::InvalidEnv {
+                key: "POLAR_USE_SANDBOX",
+                ..
+            }
+        ));
+
+        let err_url = resolve_polar_config(
+            AppEnv::Production,
+            Some("polar_oat_live".to_owned()),
+            Some("prod_live".to_owned()),
+            None,
+            Some("https://sandbox-api.polar.sh/".to_owned()),
+            None,
+        )
+        .expect_err("production must reject sandbox-api.polar.sh");
+        assert!(matches!(
+            err_url,
+            ConfigError::InvalidEnv {
+                key: "POLAR_API_BASE_URL",
+                ..
+            }
+        ));
+
+        let ok_prod = resolve_polar_config(
+            AppEnv::Production,
+            Some("polar_oat_live".to_owned()),
+            Some("prod_live".to_owned()),
+            Some("false".to_owned()),
+            Some("https://api.polar.sh/".to_owned()),
+            None,
+        )
+        .expect("production Polar config should succeed")
+        .expect("Polar config should be Some");
+        assert!(!ok_prod.use_sandbox);
+        assert_eq!(ok_prod.api_base_url, "https://api.polar.sh");
+    }
+
+    #[test]
+    fn development_allows_polar_sandbox_and_revenuecat_test_store() {
+        let polar_dev = resolve_polar_config(
+            AppEnv::Development,
+            Some("polar_oat_dev".to_owned()),
+            Some("prod_dev".to_owned()),
+            Some("true".to_owned()),
+            None,
+            None,
+        )
+        .expect("dev Polar sandbox should be allowed")
+        .expect("Polar config should be Some");
+        assert!(polar_dev.use_sandbox);
+        assert_eq!(polar_dev.api_base_url, SANDBOX_POLAR_API_BASE_URL);
+
+        let rc_dev = resolve_revenuecat_config(
+            AppEnv::Development,
+            Some("sk_dev".to_owned()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("dev RevenueCat config should succeed")
+        .expect("RevenueCat config should be Some");
+        assert!(rc_dev.allow_test_store);
+    }
+
+    #[test]
+    fn production_rejects_revenuecat_test_store() {
+        let err = resolve_revenuecat_config(
+            AppEnv::Production,
+            Some("sk_live".to_owned()),
+            None,
+            Some("Bearer secret".to_owned()),
+            None,
+            None,
+            None,
+            Some("true".to_owned()),
+        )
+        .expect_err("production must reject REVENUECAT_ALLOW_TEST_STORE=true");
+        assert!(matches!(
+            err,
+            ConfigError::InvalidEnv {
+                key: "REVENUECAT_ALLOW_TEST_STORE",
+                ..
+            }
+        ));
+
+        let ok_prod = resolve_revenuecat_config(
+            AppEnv::Production,
+            Some("sk_live".to_owned()),
+            None,
+            Some("Bearer secret".to_owned()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("production RevenueCat config should default test store to false")
+        .expect("RevenueCat config should be Some");
+        assert!(!ok_prod.allow_test_store);
     }
 }

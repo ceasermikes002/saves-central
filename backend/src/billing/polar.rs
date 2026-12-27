@@ -10,7 +10,7 @@ use super::{
 use crate::config::PolarConfig;
 use axum::http::HeaderMap;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use hmac::{Hmac, Mac};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -147,26 +147,85 @@ impl BillingCheckoutProvider for PolarClient {
         &self,
         input: &PortalInput,
     ) -> Result<PortalSessionResult, BillingError> {
-        let mut payload = if let Some(customer_id) = input.provider_customer_id.as_deref() {
-            json!({ "customer_id": customer_id })
-        } else {
-            json!({ "external_customer_id": input.user_id.to_string() })
+        let request_portal = |payload: Value| async move {
+            let response = self
+                .http
+                .post(self.url("/v1/customer-sessions/"))
+                .bearer_auth(&self.config.access_token)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|error| BillingError::ProviderNetwork {
+                    provider: "polar",
+                    detail: format!("create Polar customer session: {error}"),
+                })?;
+
+            let status = response.status();
+            let body = response
+                .text()
+                .await
+                .map_err(|error| BillingError::ProviderNetwork {
+                    provider: "polar",
+                    detail: format!("create Polar customer session read body: {error}"),
+                })?;
+
+            if status == StatusCode::NOT_FOUND {
+                return Err(BillingError::NotFound(
+                    "No web billing account found yet. Upgrade to Pro first to manage your subscription."
+                        .to_owned(),
+                ));
+            }
+            if !status.is_success() {
+                return Err(BillingError::ProviderUpstream {
+                    provider: "polar",
+                    status: status.as_u16(),
+                    detail: format!(
+                        "create Polar customer session failed with HTTP {}: {}",
+                        status.as_u16(),
+                        truncate_detail(&body)
+                    ),
+                });
+            }
+
+            let parsed: PolarCustomerSessionResponse =
+                serde_json::from_str(&body).map_err(|error| BillingError::ProviderUpstream {
+                    provider: "polar",
+                    status: status.as_u16(),
+                    detail: format!("create Polar customer session returned unexpected JSON: {error}"),
+                })?;
+
+            Ok(PortalSessionResult {
+                portal_url: parsed.customer_portal_url,
+                provider: BillingProviderKind::Polar,
+            })
         };
-        payload["return_url"] = json!(input.return_url);
 
-        let response: PolarCustomerSessionResponse = self
-            .send_json(
-                self.http
-                    .post(self.url("/v1/customer-sessions/"))
-                    .json(&payload),
-                "create Polar customer session",
-            )
-            .await?;
+        if let Some(customer_id) = input.provider_customer_id.as_deref() {
+            let payload = json!({
+                "customer_id": customer_id,
+                "return_url": input.return_url,
+            });
+            match request_portal(payload).await {
+                Ok(session) => return Ok(session),
+                Err(BillingError::NotFound(_)) => {
+                    // Fall back to external_customer_id in case the cached Polar customer UUID
+                    // is stale (e.g., customer recreated in Polar).
+                    tracing::info!(
+                        user_id = input.user_id,
+                        cached_customer_id = customer_id,
+                        "Cached Polar customer_id returned 404; retrying customer session with external_customer_id"
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
 
-        Ok(PortalSessionResult {
-            portal_url: response.customer_portal_url,
-            provider: BillingProviderKind::Polar,
-        })
+        let external_payload = json!({
+            "external_customer_id": input.user_id.to_string(),
+            "return_url": input.return_url,
+        });
+        request_portal(external_payload).await
     }
 
     async fn revoke_subscription(&self, provider_subscription_id: &str) -> Result<(), BillingError> {
@@ -185,8 +244,8 @@ impl BillingCheckoutProvider for PolarClient {
             })?;
 
         let status = response.status();
-        // 404 means the subscription is already absent/revoked on Polar, so deletion is safe.
-        if status.is_success() || status == StatusCode::NOT_FOUND {
+        // 404/410 means the subscription is already absent/revoked on Polar, so deletion is safe.
+        if status.is_success() || status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
             return Ok(());
         }
 
@@ -260,10 +319,35 @@ impl BillingSyncProvider for PolarClient {
                 detail: format!("decode Polar customer state: {error}"),
             })?;
 
+        let sync_time = Utc::now();
+        let expected_product_id = Some(self.config.product_id.as_str());
         let subscriptions = state
             .active_subscriptions
             .into_iter()
-            .map(|sub| normalize_polar_subscription(sub, Some(&state.id), None, Some(raw.clone())))
+            .filter(|sub| {
+                let matches =
+                    polar_subscription_matches_product(sub.product_id.as_deref(), expected_product_id);
+                if !matches {
+                    tracing::warn!(
+                        user_id,
+                        subscription_id = %sub.id,
+                        received_product_id = ?sub.product_id,
+                        expected_product_id = %self.config.product_id,
+                        "Ignoring Polar subscription for unrelated product_id during sync"
+                    );
+                }
+                matches
+            })
+            .map(|sub| {
+                normalize_polar_subscription(
+                    sub,
+                    Some(&state.id),
+                    None,
+                    Some(sync_time),
+                    true,
+                    Some(raw.clone()),
+                )
+            })
             .collect();
 
         Ok(ProviderSyncOutcome {
@@ -273,10 +357,24 @@ impl BillingSyncProvider for PolarClient {
     }
 }
 
+/// Validates that an incoming Polar subscription belongs to the configured `POLAR_PRODUCT_ID`
+/// whenever both IDs are present. Subscriptions without a `product_id` (such as minimal
+/// revocation payloads) are permitted so cancellations/revocations are never dropped.
+pub fn polar_subscription_matches_product(
+    product_id: Option<&str>,
+    expected_product_id: Option<&str>,
+) -> bool {
+    match (product_id.map(str::trim).filter(|s| !s.is_empty()), expected_product_id.map(str::trim).filter(|s| !s.is_empty())) {
+        (Some(actual), Some(expected)) => actual == expected,
+        _ => true,
+    }
+}
+
 /// Verified Standard Webhooks metadata extracted from a Polar webhook request.
 #[derive(Debug, Clone)]
 pub struct VerifiedPolarWebhookHeaders {
     pub webhook_id: String,
+    pub webhook_timestamp: DateTime<Utc>,
 }
 
 /// Verifies Polar Standard Webhooks HMAC-SHA256 headers (`webhook-id`, `webhook-timestamp`,
@@ -362,8 +460,18 @@ pub fn verify_polar_webhook_signature(
         ));
     }
 
+    let webhook_timestamp_dt = Utc
+        .timestamp_opt(timestamp, 0)
+        .single()
+        .ok_or_else(|| {
+            BillingError::InvalidWebhookSignature(
+                "Invalid webhook-timestamp value.".to_owned(),
+            )
+        })?;
+
     Ok(VerifiedPolarWebhookHeaders {
         webhook_id: webhook_id.to_owned(),
+        webhook_timestamp: webhook_timestamp_dt,
     })
 }
 
@@ -394,6 +502,21 @@ fn derive_polar_hmac_keys(secret: &str) -> Result<Vec<Vec<u8>>, BillingError> {
     Ok(keys)
 }
 
+/// Audit summary extracted from Polar `order.refunded` webhooks.
+///
+/// Polar explicitly separates invoice refunds from subscription termination: refunding an order
+/// emits `order.refunded` without cancelling the recurring subscription, and subscription access
+/// is revoked separately via `subscription.revoked`.
+#[derive(Debug, Clone)]
+pub struct PolarOrderRefundInfo {
+    pub order_id: String,
+    pub subscription_id: Option<String>,
+    pub product_id: Option<String>,
+    pub status: Option<String>,
+    pub refunded_amount: Option<i64>,
+    pub total_amount: Option<i64>,
+}
+
 /// Parsed Polar webhook envelope mapped to an actionable subscription update or ignored event.
 #[derive(Debug, Clone)]
 pub struct ParsedPolarWebhookEvent {
@@ -402,12 +525,14 @@ pub struct ParsedPolarWebhookEvent {
     pub provider_customer_id: Option<String>,
     pub subscriptions: Vec<NormalizedSubscription>,
     pub is_customer_state_snapshot: bool,
+    pub order_refund: Option<PolarOrderRefundInfo>,
 }
 
 #[derive(Deserialize)]
 struct PolarWebhookEnvelope {
     #[serde(rename = "type")]
     event_type: String,
+    timestamp: Option<DateTime<Utc>>,
     data: Value,
 }
 
@@ -436,7 +561,21 @@ struct PolarSubscriptionObject {
     #[serde(default)]
     cancel_at_period_end: bool,
     ended_at: Option<DateTime<Utc>>,
+    modified_at: Option<DateTime<Utc>>,
     discount: Option<PolarDiscountRef>,
+    metadata: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PolarOrderObject {
+    id: String,
+    status: Option<String>,
+    refunded_amount: Option<i64>,
+    total_amount: Option<i64>,
+    subscription_id: Option<String>,
+    product_id: Option<String>,
+    customer_id: Option<String>,
+    customer: Option<PolarCustomerRef>,
     metadata: Option<Value>,
 }
 
@@ -461,6 +600,9 @@ pub fn parse_polar_webhook_event(raw_body: &[u8]) -> Result<ParsedPolarWebhookEv
         | "subscription.active"
         | "subscription.canceled"
         | "subscription.uncanceled"
+        | "subscription.past_due"
+        | "subscription.paused"
+        | "subscription.resumed"
         | "subscription.revoked" => {
             let sub: PolarSubscriptionObject =
                 serde_json::from_value(envelope.data).map_err(|error| {
@@ -474,10 +616,13 @@ pub fn parse_polar_webhook_event(raw_body: &[u8]) -> Result<ParsedPolarWebhookEv
                 .customer_id
                 .clone()
                 .or_else(|| sub.customer.as_ref().and_then(|c| c.id.clone()));
+            let event_timestamp = envelope.timestamp.or(sub.modified_at).or(sub.ended_at);
             let normalized = normalize_polar_subscription(
                 sub,
                 provider_customer_id.as_deref(),
                 Some(envelope.event_type.as_str()),
+                event_timestamp,
+                false,
                 Some(raw_value),
             );
 
@@ -487,6 +632,7 @@ pub fn parse_polar_webhook_event(raw_body: &[u8]) -> Result<ParsedPolarWebhookEv
                 provider_customer_id,
                 subscriptions: vec![normalized],
                 is_customer_state_snapshot: false,
+                order_refund: None,
             })
         }
         "customer.state_changed" => {
@@ -505,10 +651,13 @@ pub fn parse_polar_webhook_event(raw_body: &[u8]) -> Result<ParsedPolarWebhookEv
                 .active_subscriptions
                 .into_iter()
                 .map(|sub| {
+                    let event_timestamp = envelope.timestamp.or(sub.modified_at);
                     normalize_polar_subscription(
                         sub,
                         provider_customer_id.as_deref(),
                         None,
+                        event_timestamp,
+                        false,
                         Some(raw_value.clone()),
                     )
                 })
@@ -520,6 +669,40 @@ pub fn parse_polar_webhook_event(raw_body: &[u8]) -> Result<ParsedPolarWebhookEv
                 provider_customer_id,
                 subscriptions,
                 is_customer_state_snapshot: true,
+                order_refund: None,
+            })
+        }
+        "order.refunded" => {
+            let order: PolarOrderObject =
+                serde_json::from_value(envelope.data).map_err(|error| {
+                    BillingError::BadRequest(format!(
+                        "Malformed Polar order.refunded payload: {error}"
+                    ))
+                })?;
+            let user_id = extract_polar_user_id_parts(
+                order.customer.as_ref(),
+                None,
+                order.metadata.as_ref(),
+            );
+            let provider_customer_id = order
+                .customer_id
+                .clone()
+                .or_else(|| order.customer.as_ref().and_then(|c| c.id.clone()));
+
+            Ok(ParsedPolarWebhookEvent {
+                event_type: envelope.event_type,
+                user_id,
+                provider_customer_id,
+                subscriptions: Vec::new(),
+                is_customer_state_snapshot: false,
+                order_refund: Some(PolarOrderRefundInfo {
+                    order_id: order.id,
+                    subscription_id: order.subscription_id,
+                    product_id: order.product_id,
+                    status: order.status,
+                    refunded_amount: order.refunded_amount,
+                    total_amount: order.total_amount,
+                }),
             })
         }
         _ => Ok(ParsedPolarWebhookEvent {
@@ -528,30 +711,37 @@ pub fn parse_polar_webhook_event(raw_body: &[u8]) -> Result<ParsedPolarWebhookEv
             provider_customer_id: None,
             subscriptions: Vec::new(),
             is_customer_state_snapshot: false,
+            order_refund: None,
         }),
     }
 }
 
 fn extract_polar_user_id(sub: &PolarSubscriptionObject) -> Option<i64> {
-    if let Some(id) = sub
-        .customer
-        .as_ref()
+    extract_polar_user_id_parts(
+        sub.customer.as_ref(),
+        sub.external_customer_id.as_deref(),
+        sub.metadata.as_ref(),
+    )
+}
+
+fn extract_polar_user_id_parts(
+    customer: Option<&PolarCustomerRef>,
+    external_customer_id: Option<&str>,
+    metadata: Option<&Value>,
+) -> Option<i64> {
+    if let Some(id) = customer
         .and_then(|c| c.external_id.as_deref())
         .and_then(parse_user_id_str)
     {
         return Some(id);
     }
-    if let Some(id) = sub
-        .external_customer_id
-        .as_deref()
-        .and_then(parse_user_id_str)
-    {
+    if let Some(id) = external_customer_id.and_then(parse_user_id_str) {
         return Some(id);
     }
-    if let Some(meta) = sub.metadata.as_ref().and_then(|v| v.as_object())
+    if let Some(meta) = metadata.and_then(|v| v.as_object())
         && let Some(raw_uid) = meta.get("user_id")
     {
-        if let Some(num) = raw_uid.as_i64() {
+        if let Some(num) = raw_uid.as_i64().filter(|id| *id > 0) {
             return Some(num);
         }
         if let Some(s) = raw_uid.as_str().and_then(parse_user_id_str) {
@@ -569,13 +759,34 @@ fn normalize_polar_subscription(
     sub: PolarSubscriptionObject,
     fallback_customer_id: Option<&str>,
     event_type: Option<&str>,
+    event_timestamp: Option<DateTime<Utc>>,
+    is_authoritative_sync: bool,
     raw_payload: Option<Value>,
 ) -> NormalizedSubscription {
-    let is_revoked = event_type == Some("subscription.revoked");
-    let status = if is_revoked {
-        SubscriptionStatus::Expired
-    } else {
-        map_polar_status(&sub.status)
+    let is_revoked = event_type == Some("subscription.revoked")
+        || sub.status.trim().eq_ignore_ascii_case("revoked");
+    let status = match event_type {
+        Some("subscription.revoked") => SubscriptionStatus::Expired,
+        Some("subscription.paused") => SubscriptionStatus::Expired,
+        Some("subscription.past_due") => SubscriptionStatus::PastDue,
+        Some("subscription.resumed" | "subscription.active" | "subscription.uncanceled") => {
+            if sub.status.trim().eq_ignore_ascii_case("trialing") {
+                SubscriptionStatus::Trialing
+            } else {
+                SubscriptionStatus::Active
+            }
+        }
+        Some("subscription.canceled") => {
+            if matches!(
+                sub.status.trim().to_ascii_lowercase().as_str(),
+                "revoked" | "expired"
+            ) {
+                SubscriptionStatus::Expired
+            } else {
+                SubscriptionStatus::Canceled
+            }
+        }
+        _ => map_polar_status(&sub.status),
     };
 
     let current_period_end = if is_revoked {
@@ -584,8 +795,16 @@ fn normalize_polar_subscription(
         sub.current_period_end
     };
 
-    let cancel_at_period_end =
-        sub.cancel_at_period_end || matches!(status, SubscriptionStatus::Canceled | SubscriptionStatus::Expired);
+    let cancel_at_period_end = match event_type {
+        Some("subscription.resumed" | "subscription.uncanceled") => sub.cancel_at_period_end,
+        _ => {
+            sub.cancel_at_period_end
+                || matches!(
+                    status,
+                    SubscriptionStatus::Canceled | SubscriptionStatus::Expired
+                )
+        }
+    };
 
     let discount_percent = sub
         .discount
@@ -611,6 +830,9 @@ fn normalize_polar_subscription(
         discount_percent,
         discount_ends_at: None,
         raw_payload,
+        event_timestamp,
+        is_terminal_revocation: is_revoked,
+        is_authoritative_sync,
     }
 }
 
@@ -620,8 +842,16 @@ fn map_polar_status(raw: &str) -> SubscriptionStatus {
         "trialing" => SubscriptionStatus::Trialing,
         "past_due" | "unpaid" => SubscriptionStatus::PastDue,
         "canceled" | "cancelled" => SubscriptionStatus::Canceled,
-        "incomplete" | "incomplete_expired" | "revoked" | "expired" => SubscriptionStatus::Expired,
-        _ => SubscriptionStatus::Active,
+        "paused" | "incomplete" | "incomplete_expired" | "revoked" | "expired" => {
+            SubscriptionStatus::Expired
+        }
+        other => {
+            tracing::warn!(
+                raw_status = other,
+                "Unrecognized Polar subscription status; failing closed to expired"
+            );
+            SubscriptionStatus::Expired
+        }
     }
 }
 
@@ -871,5 +1101,213 @@ mod tests {
         assert_eq!(revoked.user_id, Some(42));
         assert_eq!(revoked.subscriptions[0].status, SubscriptionStatus::Expired);
         assert!(revoked.subscriptions[0].cancel_at_period_end);
+        assert!(revoked.subscriptions[0].is_terminal_revocation);
+    }
+
+    #[test]
+    fn parses_polar_past_due_paused_resumed_and_order_refunded_events() {
+        let past_due_payload = br#"{
+            "type": "subscription.past_due",
+            "timestamp": "2026-12-10T12:00:00Z",
+            "data": {
+                "id": "sub_polar_life",
+                "status": "past_due",
+                "product_id": "prod_pro",
+                "current_period_end": "2026-12-25T00:00:00Z",
+                "customer": { "id": "cust_1", "external_id": "42" }
+            }
+        }"#;
+        let past_due = parse_polar_webhook_event(past_due_payload).expect("parse past_due");
+        assert_eq!(past_due.subscriptions[0].status, SubscriptionStatus::PastDue);
+        assert!(!past_due.subscriptions[0].is_terminal_revocation);
+        assert!(past_due.subscriptions[0].event_timestamp.is_some());
+
+        let paused_payload = br#"{
+            "type": "subscription.paused",
+            "timestamp": "2026-12-11T12:00:00Z",
+            "data": {
+                "id": "sub_polar_life",
+                "status": "paused",
+                "product_id": "prod_pro",
+                "current_period_end": "2026-12-25T00:00:00Z",
+                "customer": { "id": "cust_1", "external_id": "42" }
+            }
+        }"#;
+        let paused = parse_polar_webhook_event(paused_payload).expect("parse paused");
+        assert_eq!(paused.subscriptions[0].status, SubscriptionStatus::Expired);
+        assert!(paused.subscriptions[0].cancel_at_period_end);
+        assert!(!paused.subscriptions[0].is_terminal_revocation);
+
+        let resumed_payload = br#"{
+            "type": "subscription.resumed",
+            "timestamp": "2026-12-12T12:00:00Z",
+            "data": {
+                "id": "sub_polar_life",
+                "status": "active",
+                "product_id": "prod_pro",
+                "cancel_at_period_end": false,
+                "current_period_end": "2027-01-12T00:00:00Z",
+                "customer": { "id": "cust_1", "external_id": "42" }
+            }
+        }"#;
+        let resumed = parse_polar_webhook_event(resumed_payload).expect("parse resumed");
+        assert_eq!(resumed.subscriptions[0].status, SubscriptionStatus::Active);
+        assert!(!resumed.subscriptions[0].cancel_at_period_end);
+
+        let refund_payload = br#"{
+            "type": "order.refunded",
+            "timestamp": "2026-12-13T12:00:00Z",
+            "data": {
+                "id": "ord_123",
+                "status": "refunded",
+                "refunded_amount": 900,
+                "total_amount": 900,
+                "subscription_id": "sub_polar_life",
+                "product_id": "prod_pro",
+                "customer": { "id": "cust_1", "external_id": "42" }
+            }
+        }"#;
+        let refunded = parse_polar_webhook_event(refund_payload).expect("parse order.refunded");
+        assert_eq!(refunded.user_id, Some(42));
+        assert!(refunded.subscriptions.is_empty());
+        let info = refunded.order_refund.expect("order_refund details");
+        assert_eq!(info.order_id, "ord_123");
+        assert_eq!(info.subscription_id.as_deref(), Some("sub_polar_life"));
+        assert_eq!(info.refunded_amount, Some(900));
+
+        // Unknown statuses fail closed to Expired rather than granting Pro access.
+        assert_eq!(map_polar_status("paused"), SubscriptionStatus::Expired);
+        assert_eq!(map_polar_status("unexpected_status"), SubscriptionStatus::Expired);
+    }
+
+    #[test]
+    fn validates_polar_product_id_integrity() {
+        assert!(polar_subscription_matches_product(
+            Some("prod_pro"),
+            Some("prod_pro")
+        ));
+        assert!(!polar_subscription_matches_product(
+            Some("prod_unrelated"),
+            Some("prod_pro")
+        ));
+        assert!(polar_subscription_matches_product(None, Some("prod_pro")));
+        assert!(polar_subscription_matches_product(
+            Some("prod_anything"),
+            None
+        ));
+    }
+
+    #[tokio::test]
+    async fn polar_portal_uses_external_customer_id_and_maps_404_to_not_found() {
+        use axum::{Json, Router, routing::post};
+
+        let app = Router::new().route(
+            "/v1/customer-sessions/",
+            post(|Json(body): Json<Value>| async move {
+                match body.get("external_customer_id").and_then(Value::as_str) {
+                    Some("42") => (
+                        axum::http::StatusCode::CREATED,
+                        Json(json!({
+                            "id": "cs_ext_42",
+                            "customer_portal_url": "https://polar.sh/portal/ext_42"
+                        })),
+                    ),
+                    _ => (
+                        axum::http::StatusCode::NOT_FOUND,
+                        Json(json!({ "detail": "Customer not found" })),
+                    ),
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = PolarClient::new(PolarConfig {
+            access_token: "polar_oat_test".to_owned(),
+            product_id: "prod_pro".to_owned(),
+            early_adopter_discount_id: None,
+            api_base_url: format!("http://{addr}"),
+            use_sandbox: true,
+        })
+        .unwrap();
+
+        let portal = client
+            .create_portal_session(&PortalInput {
+                user_id: 42,
+                provider_customer_id: None,
+                return_url: "https://saves.app/settings".to_owned(),
+            })
+            .await
+            .expect("external_customer_id lookup should succeed");
+        assert_eq!(portal.portal_url, "https://polar.sh/portal/ext_42");
+
+        let err = client
+            .create_portal_session(&PortalInput {
+                user_id: 999,
+                provider_customer_id: None,
+                return_url: "https://saves.app/settings".to_owned(),
+            })
+            .await
+            .expect_err("missing customer should return NotFound");
+        assert!(matches!(err, BillingError::NotFound(_)));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn polar_sync_ignores_unrelated_product_subscriptions() {
+        use axum::{Json, Router, extract::Path, routing::get};
+
+        let app = Router::new().route(
+            "/v1/customers/external/{external_id}/state",
+            get(|Path(_ext_id): Path<String>| async move {
+                (
+                    axum::http::StatusCode::OK,
+                    Json(json!({
+                        "id": "cust_multi",
+                        "active_subscriptions": [
+                            {
+                                "id": "sub_other_product",
+                                "status": "active",
+                                "product_id": "prod_other_app",
+                                "cancel_at_period_end": false
+                            },
+                            {
+                                "id": "sub_saves_pro",
+                                "status": "active",
+                                "product_id": "prod_pro",
+                                "cancel_at_period_end": false
+                            }
+                        ]
+                    })),
+                )
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = PolarClient::new(PolarConfig {
+            access_token: "polar_oat_test".to_owned(),
+            product_id: "prod_pro".to_owned(),
+            early_adopter_discount_id: None,
+            api_base_url: format!("http://{addr}"),
+            use_sandbox: true,
+        })
+        .unwrap();
+
+        let sync = client.sync_customer_subscriptions(42).await.unwrap();
+        assert_eq!(sync.subscriptions.len(), 1);
+        assert_eq!(sync.subscriptions[0].provider_subscription_id, "sub_saves_pro");
+        assert!(sync.subscriptions[0].is_authoritative_sync);
+
+        server.abort();
     }
 }

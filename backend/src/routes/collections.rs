@@ -5,7 +5,7 @@ use crate::{
     repositories::collections::{
         self as collections_repo, CollectionItemsParams, CollectionItemsResponse,
         CollectionSummary, DeleteCollectionResult, MoveItemsResult, ReassignItemResult,
-        UndoItemMoveResult, parse_platform,
+        RepoError, UndoItemMoveResult, parse_platform,
     },
     routes::{AppState, PlatformQuery, no_store_headers},
 };
@@ -63,6 +63,9 @@ pub(crate) async fn get_collections(
 }
 
 /// Creates a new manual collection for the requested platform.
+///
+/// Serializes quota check and insertion inside a single PostgreSQL transaction protected by a
+/// per-user advisory lock so parallel requests cannot race past the Free tier manual collection cap.
 pub(crate) async fn create_collection(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
@@ -70,13 +73,20 @@ pub(crate) async fn create_collection(
     Json(payload): Json<CollectionNamePayload>,
 ) -> Result<(StatusCode, Json<CollectionSummary>), ApiError> {
     let platform = parse_platform(payload.platform.as_deref().or(query.platform.as_deref()))?;
+    let mut tx = state.pool.begin().await.map_err(RepoError::from)?;
+    collections_repo::acquire_manual_collection_quota_lock(&mut tx, user.id).await?;
     state
         .billing
-        .check_manual_collection_limit(&state.pool, user.id)
+        .check_manual_collection_limit_in_tx(&mut tx, user.id)
         .await?;
-    let created =
-        collections_repo::create_manual_collection(&state.pool, user.id, platform, &payload.name)
-            .await?;
+    let created = collections_repo::create_manual_collection_in_tx(
+        &mut tx,
+        user.id,
+        platform,
+        &payload.name,
+    )
+    .await?;
+    tx.commit().await.map_err(RepoError::from)?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 

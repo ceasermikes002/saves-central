@@ -103,15 +103,18 @@ export function getBillingErrorInfo(error: unknown): BillingErrorInfo | null {
     message?: unknown;
   };
   const status = typeof candidate.status === "number" ? candidate.status : 0;
-  const code = typeof candidate.code === "string" ? candidate.code : null;
+  const code =
+    typeof candidate.code === "string" ? candidate.code.trim().toLowerCase() : null;
   const rawFeature =
-    typeof candidate.feature === "string" ? candidate.feature : null;
+    typeof candidate.feature === "string"
+      ? candidate.feature.trim().toLowerCase()
+      : null;
   const message =
     typeof candidate.message === "string" && candidate.message.trim()
-      ? candidate.message
+      ? candidate.message.trim()
       : "This feature requires Saves Central Pro.";
 
-  const feature: BillingFeature | null =
+  const parsedFeature: BillingFeature | null =
     rawFeature === "mobile_share" ||
     rawFeature === "ai_search" ||
     rawFeature === "manual_collections" ||
@@ -120,25 +123,33 @@ export function getBillingErrorInfo(error: unknown): BillingErrorInfo | null {
       : null;
 
   if (code && BILLING_ERROR_CODES.has(code)) {
+    const typedCode = code as BillingErrorCode;
+    const inferredFeature: BillingFeature | null =
+      parsedFeature ??
+      (typedCode === "ai_search_limit_reached"
+        ? "ai_search"
+        : typedCode === "manual_collection_limit_reached"
+          ? "manual_collections"
+          : null);
     return {
       status,
-      code: code as BillingErrorCode,
-      feature,
+      code: typedCode,
+      feature: inferredFeature,
       message,
     };
   }
 
   if (status === 402) {
     const inferredCode: BillingErrorCode =
-      feature === "ai_search"
+      parsedFeature === "ai_search"
         ? "ai_search_limit_reached"
-        : feature === "manual_collections"
+        : parsedFeature === "manual_collections"
           ? "manual_collection_limit_reached"
           : "pro_required";
     return {
       status,
       code: inferredCode,
-      feature,
+      feature: parsedFeature,
       message,
     };
   }

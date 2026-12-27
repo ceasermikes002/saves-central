@@ -140,6 +140,39 @@ const PRO_BENEFITS = [
   "MCP Server access for AI assistants & workflows",
 ] as const;
 
+const PRIVACY_POLICY_URL = `${SITE_BASE_URL}/privacy-policy`;
+const APPLE_STANDARD_EULA_URL =
+  "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
+const GOOGLE_PLAY_TERMS_URL = "https://play.google.com/about/play-terms/";
+const TERMS_OF_USE_URL =
+  Platform.OS === "ios"
+    ? APPLE_STANDARD_EULA_URL
+    : Platform.OS === "android"
+      ? GOOGLE_PLAY_TERMS_URL
+      : PRIVACY_POLICY_URL;
+
+function formatPeriodDurationLabel(periodLabel: string): string {
+  switch (periodLabel) {
+    case "year":
+      return "1 year";
+    case "week":
+      return "1 week";
+    default:
+      return "1 month";
+  }
+}
+
+function formatPeriodAdjective(periodLabel: string): string {
+  switch (periodLabel) {
+    case "year":
+      return "Annual";
+    case "week":
+      return "Weekly";
+    default:
+      return "Monthly";
+  }
+}
+
 export function BillingScreen(): React.JSX.Element {
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
@@ -163,6 +196,9 @@ export function BillingScreen(): React.JSX.Element {
   } = useBilling();
 
   const primaryPackage = packages[0] ?? null;
+  const periodLabel = primaryPackage?.periodLabel ?? "month";
+  const periodDurationLabel = formatPeriodDurationLabel(periodLabel);
+  const periodAdjective = formatPeriodAdjective(periodLabel);
 
   const monthlyPriceLabel = useMemo(() => {
     if (primaryPackage?.priceString) {
@@ -176,6 +212,10 @@ export function BillingScreen(): React.JSX.Element {
 
   const subscription = status?.subscription ?? null;
   const entitlements = status?.entitlements ?? null;
+  const isPastDue = subscription?.status === "past_due";
+  const isStoreManaged =
+    subscription?.managementPlatform === "ios" ||
+    subscription?.managementPlatform === "android";
 
   const renewalDateLabel = formatBillingDate(subscription?.currentPeriodEnd);
   const discountEndDateLabel = formatBillingDate(
@@ -184,18 +224,25 @@ export function BillingScreen(): React.JSX.Element {
   const aiResetDateLabel = formatBillingDate(entitlements?.aiSearchResetsAt);
 
   const showNativeManageButton =
-    isPro &&
+    (isPro || isPastDue) &&
     !isManagedOnWeb &&
     !isEarlyAdopter &&
-    (subscription?.managementPlatform === "ios" ||
-      subscription?.managementPlatform === "android");
+    isStoreManaged;
 
-  const storeDisplayName =
-    Platform.OS === "ios"
-      ? "App Store"
-      : Platform.OS === "android"
-        ? "Google Play"
-        : "store";
+  const autoRenewalDisclosure = useMemo(() => {
+    const planSummary = `Saves Central Pro (${periodDurationLabel}, ${monthlyPriceLabel}/${periodLabel})`;
+    if (Platform.OS === "ios") {
+      return `${planSummary} auto-renews unless canceled at least 24 hours before the end of the current period. Payment is charged to your Apple Account at confirmation of purchase. Manage or cancel anytime in your App Store account settings.`;
+    }
+    if (Platform.OS === "android") {
+      return `${planSummary} auto-renews unless canceled before the end of the current period. Manage or cancel anytime in your Google Play subscription settings.`;
+    }
+    return `${planSummary} renews automatically. Cancel anytime in your store account settings.`;
+  }, [monthlyPriceLabel, periodDurationLabel, periodLabel]);
+
+  const openExternalLegalUrl = (url: string) => {
+    WebBrowser.openBrowserAsync(url).catch(() => {});
+  };
 
   const handlePurchase = async () => {
     if (purchasing) return;
@@ -372,6 +419,54 @@ export function BillingScreen(): React.JSX.Element {
         )}
       </View>
 
+      {/* Past-Due Billing Issue Banner */}
+      {isPastDue && subscription ? (
+        <View style={styles.pastDueCard}>
+          <View style={styles.pastDueHeader}>
+            <View style={styles.pastDueIcon}>
+              <Ionicons
+                name="alert-circle"
+                size={18}
+                color={colors.destructive}
+              />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.pastDueTitle}>Payment issue detected</Text>
+              <Text style={styles.pastDueSubtitle}>
+                {formatManagementPlatformLabel(subscription.managementPlatform)}
+              </Text>
+            </View>
+          </View>
+          <Text style={styles.pastDueBody}>
+            {isStoreManaged
+              ? `We couldn't renew your Saves Central Pro subscription through ${formatManagementPlatformLabel(subscription.managementPlatform)}. Update your payment method to keep Pro access uninterrupted.`
+              : "We couldn't renew your web-managed Saves Central Pro subscription. Sign in to Saves Central on the web to update your payment method."}
+          </Text>
+          {isStoreManaged ? (
+            <Button
+              label={
+                subscription.managementPlatform === "ios"
+                  ? "Update payment in App Store"
+                  : "Update payment in Google Play"
+              }
+              variant="destructive"
+              size="sm"
+              fullWidth
+              icon={
+                <Ionicons
+                  name="card-outline"
+                  size={16}
+                  color={colors.destructive}
+                />
+              }
+              onPress={() => {
+                void handleManageSubscription();
+              }}
+            />
+          ) : null}
+        </View>
+      ) : null}
+
       {/* Early Adopter 100% 1-Year Discount Card */}
       {isEarlyAdopter && subscription ? (
         <View style={styles.earlyAdopterCard}>
@@ -412,12 +507,19 @@ export function BillingScreen(): React.JSX.Element {
         </View>
       ) : null}
 
-      {/* Upgrade CTA Card (Free users only; hidden when managed on web) */}
-      {!isPro && !isManagedOnWeb ? (
+      {/* Upgrade CTA Card (Free users only; hidden when managed on web or past due) */}
+      {!isPro && !isManagedOnWeb && !isPastDue ? (
         <View style={styles.upgradeCard}>
           <View style={styles.upgradeHeader}>
-            <Text style={styles.sectionHeading}>Upgrade to Pro</Text>
-            <Text style={styles.upgradePrice}>{monthlyPriceLabel}/month</Text>
+            <View style={styles.upgradeTitleBlock}>
+              <Text style={styles.sectionHeading}>Saves Central Pro</Text>
+              <Text style={styles.upgradeDuration}>
+                {periodAdjective} auto-renewing subscription ({periodDurationLabel})
+              </Text>
+            </View>
+            <Text style={styles.upgradePrice}>
+              {monthlyPriceLabel}/{periodLabel}
+            </Text>
           </View>
           <Text style={styles.upgradeSubtitle}>
             Unlock mobile share saving, unlimited organization, and higher AI
@@ -441,7 +543,7 @@ export function BillingScreen(): React.JSX.Element {
             label={
               purchasing
                 ? "Processing…"
-                : `Upgrade to Pro — ${monthlyPriceLabel}/mo`
+                : `Subscribe to Pro — ${monthlyPriceLabel}/${periodLabel}`
             }
             variant="accent"
             size="lg"
@@ -469,10 +571,25 @@ export function BillingScreen(): React.JSX.Element {
           ) : null}
 
           {/* Subscription transparency & auto-renewal disclosure (App Store 3.1.2) */}
-          <Text style={styles.disclosureText}>
-            Renews monthly. Cancel anytime in your {storeDisplayName} account
-            settings.
-          </Text>
+          <Text style={styles.disclosureText}>{autoRenewalDisclosure}</Text>
+
+          <View style={styles.inlineLegalRow}>
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => openExternalLegalUrl(TERMS_OF_USE_URL)}
+              style={styles.inlineLegalButton}
+            >
+              <Text style={styles.inlineLegalText}>Terms of Use</Text>
+            </Pressable>
+            <Text style={styles.inlineLegalDot}>·</Text>
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => openExternalLegalUrl(PRIVACY_POLICY_URL)}
+              style={styles.inlineLegalButton}
+            >
+              <Text style={styles.inlineLegalText}>Privacy Policy</Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -568,18 +685,25 @@ export function BillingScreen(): React.JSX.Element {
         />
       </View>
 
-      <Pressable
-        accessibilityRole="link"
-        onPress={() => {
-          WebBrowser.openBrowserAsync(`${SITE_BASE_URL}/privacy-policy`).catch(
-            () => {},
-          );
-        }}
-        style={styles.legalLinkRow}
-      >
-        <Text style={styles.legalLinkText}>Privacy Policy</Text>
-        <Ionicons name="open-outline" size={13} color={colors.muted} />
-      </Pressable>
+      <View style={styles.legalLinksContainer}>
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => openExternalLegalUrl(TERMS_OF_USE_URL)}
+          style={styles.legalLinkRow}
+        >
+          <Text style={styles.legalLinkText}>Terms of Use</Text>
+          <Ionicons name="open-outline" size={13} color={colors.muted} />
+        </Pressable>
+        <Text style={styles.inlineLegalDot}>·</Text>
+        <Pressable
+          accessibilityRole="link"
+          onPress={() => openExternalLegalUrl(PRIVACY_POLICY_URL)}
+          style={styles.legalLinkRow}
+        >
+          <Text style={styles.legalLinkText}>Privacy Policy</Text>
+          <Ionicons name="open-outline" size={13} color={colors.muted} />
+        </Pressable>
+      </View>
     </ScrollView>
   );
 }
@@ -708,6 +832,42 @@ const styles = StyleSheet.create({
     ...typography.micro,
     color: colors.muted,
   },
+  pastDueCard: {
+    backgroundColor: colors.destructiveTint,
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    borderColor: "#F5C2C0",
+    padding: spacing.md,
+    gap: spacing.sm,
+  },
+  pastDueHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+  },
+  pastDueIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: radii.md,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: "#F5C2C0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pastDueTitle: {
+    ...typography.cardTitle,
+    color: colors.destructive,
+  },
+  pastDueSubtitle: {
+    ...typography.micro,
+    color: colors.destructive,
+  },
+  pastDueBody: {
+    ...typography.caption,
+    color: colors.ink,
+    lineHeight: 19,
+  },
   earlyAdopterCard: {
     backgroundColor: colors.accentTint,
     borderRadius: radii.lg,
@@ -775,9 +935,17 @@ const styles = StyleSheet.create({
   },
   upgradeHeader: {
     flexDirection: "row",
-    alignItems: "baseline",
+    alignItems: "flex-start",
     justifyContent: "space-between",
     gap: spacing.sm,
+  },
+  upgradeTitleBlock: {
+    flex: 1,
+    gap: 2,
+  },
+  upgradeDuration: {
+    ...typography.micro,
+    color: colors.muted,
   },
   sectionHeading: {
     ...typography.sectionTitle,
@@ -958,6 +1126,33 @@ const styles = StyleSheet.create({
   },
   actionsStack: {
     gap: spacing.xs + 2,
+  },
+  inlineLegalRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xs,
+    paddingTop: 2,
+  },
+  inlineLegalButton: {
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+  },
+  inlineLegalText: {
+    ...typography.micro,
+    color: colors.inkSecondary,
+    textDecorationLine: "underline",
+  },
+  inlineLegalDot: {
+    ...typography.caption,
+    color: colors.muted,
+  },
+  legalLinksContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    paddingVertical: spacing.xs,
   },
   legalLinkRow: {
     flexDirection: "row",

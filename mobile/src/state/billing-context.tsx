@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { AppState, type AppStateStatus } from "react-native";
 import {
   USE_PREVIEW_DATA,
   fetchBillingStatus,
@@ -17,6 +18,12 @@ import type { MobileBillingPackage } from "@/features/billing/types";
 import type { BillingStatus, BillingSyncProvider } from "@/types";
 import { useAuth } from "./auth-context";
 import { PREVIEW_BILLING_STATUS } from "./preview-data";
+
+/** Minimum interval between automatic foreground billing refreshes. */
+const FOREGROUND_REFRESH_COOLDOWN_MS = 30_000;
+
+/** Debounce window for RevenueCat `CustomerInfoUpdateListener` backend syncs. */
+const CUSTOMER_INFO_SYNC_DEBOUNCE_MS = 1_500;
 
 export interface PurchaseProOutcome {
   purchased: boolean;
@@ -57,6 +64,11 @@ const BillingContext = createContext<BillingContextValue | null>(null);
 export function BillingProvider({ children }: { children: React.ReactNode }) {
   const { user, hydrated } = useAuth();
   const adapterRef = useRef(createMobileBillingAdapter());
+  const purchasingRef = useRef(false);
+  const restoringRef = useRef(false);
+  const listenerSyncInFlightRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
+  const appStateRef = useRef<string>(AppState.currentState ?? "active");
 
   const [status, setStatus] = useState<BillingStatus | null>(
     USE_PREVIEW_DATA ? PREVIEW_BILLING_STATUS : null,
@@ -86,6 +98,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
     setError(null);
     try {
       const next = await fetchBillingStatus();
+      lastRefreshAtRef.current = Date.now();
       setStatus(next);
       return next;
     } catch (caught) {
@@ -113,6 +126,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
       setError(null);
       try {
         const next = await syncBillingStatus(provider);
+        lastRefreshAtRef.current = Date.now();
         setStatus(next);
         setLoaded(true);
         return next;
@@ -139,6 +153,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
     const adapter = adapterRef.current;
 
     if (!user) {
+      lastRefreshAtRef.current = 0;
       setStatus(null);
       setPackages([]);
       setError(null);
@@ -159,6 +174,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
       const statusPromise = fetchBillingStatus(controller.signal)
         .then((next) => {
           if (active) {
+            lastRefreshAtRef.current = Date.now();
             setStatus(next);
           }
         })
@@ -212,6 +228,101 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
     };
   }, [hydrated, user]);
 
+  // Listen for out-of-band RevenueCat entitlement changes (background renewals,
+  // deferred Ask to Buy approvals, StoreKit updates) and push a debounced sync
+  // to the backend while signed in.
+  useEffect(() => {
+    if (USE_PREVIEW_DATA || !user || !iapConfigured) return;
+
+    let active = true;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const adapter = adapterRef.current;
+
+    const unsubscribe = adapter.onCustomerInfoUpdated(() => {
+      if (!active || purchasingRef.current || restoringRef.current) {
+        return;
+      }
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+      }
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        if (
+          !active ||
+          purchasingRef.current ||
+          restoringRef.current ||
+          listenerSyncInFlightRef.current
+        ) {
+          return;
+        }
+        listenerSyncInFlightRef.current = true;
+        syncBillingStatus("revenuecat")
+          .then((next) => {
+            if (active) {
+              lastRefreshAtRef.current = Date.now();
+              setStatus(next);
+              setLoaded(true);
+            }
+          })
+          .catch(() => {
+            // Keep existing state; next foreground refresh or manual pull will reconcile.
+          })
+          .finally(() => {
+            listenerSyncInFlightRef.current = false;
+          });
+      }, CUSTOMER_INFO_SYNC_DEBOUNCE_MS);
+    });
+
+    return () => {
+      active = false;
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+      }
+      unsubscribe();
+    };
+  }, [user, iapConfigured]);
+
+  // Throttled foreground refresh so web purchases or cancellations/payment fixes
+  // made in iOS/Android system settings reflect automatically on app return.
+  useEffect(() => {
+    if (USE_PREVIEW_DATA || !hydrated || !user) return;
+
+    let active = true;
+    appStateRef.current = AppState.currentState ?? "active";
+
+    const subscription = AppState.addEventListener("change", (nextState: AppStateStatus) => {
+      const prevState = appStateRef.current;
+      appStateRef.current = nextState;
+
+      const returnedToForeground =
+        prevState !== "active" && nextState === "active";
+      if (!returnedToForeground || !active) return;
+
+      const now = Date.now();
+      if (now - lastRefreshAtRef.current < FOREGROUND_REFRESH_COOLDOWN_MS) {
+        return;
+      }
+      lastRefreshAtRef.current = now;
+
+      fetchBillingStatus()
+        .then((next) => {
+          if (active) {
+            setStatus(next);
+            setLoaded(true);
+            setError(null);
+          }
+        })
+        .catch(() => {
+          // Silent background refresh failure should not disrupt the active screen.
+        });
+    });
+
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [hydrated, user]);
+
   const isPro = Boolean(status?.isPro);
   const isManagedOnWeb = status?.subscription?.managementPlatform === "web";
   const isEarlyAdopter = status?.subscription?.provider === "early_adopter";
@@ -247,6 +358,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      purchasingRef.current = true;
       setPurchasing(true);
       setError(null);
       try {
@@ -259,6 +371,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
         // RevenueCat entitlement right away without waiting for webhook lag.
         const synced = await syncBillingStatus("revenuecat").catch(() => null);
         if (synced) {
+          lastRefreshAtRef.current = Date.now();
           setStatus(synced);
           setLoaded(true);
         } else {
@@ -273,6 +386,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
             : "Could not complete your purchase. Please try again.";
         return { purchased: false, cancelled: false, error: message };
       } finally {
+        purchasingRef.current = false;
         setPurchasing(false);
       }
     },
@@ -288,6 +402,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      restoringRef.current = true;
       setRestoring(true);
       setError(null);
       const adapter = adapterRef.current;
@@ -303,6 +418,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
         // server-side entitlements match Apple / Google / RevenueCat state.
         const synced = await syncBillingStatus("revenuecat").catch(() => null);
         if (synced) {
+          lastRefreshAtRef.current = Date.now();
           setStatus(synced);
           setLoaded(true);
         }
@@ -338,6 +454,7 @@ export function BillingProvider({ children }: { children: React.ReactNode }) {
               : "Could not restore purchases right now. Please try again.",
         };
       } finally {
+        restoringRef.current = false;
         setRestoring(false);
       }
     }, []);

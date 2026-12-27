@@ -40,5 +40,8 @@ export interface MobileBillingAdapter {
   getAvailablePackages(): Promise<MobileBillingPackage[]>;
   purchasePro(pkg?: MobileBillingPackage): Promise<MobilePurchaseResult>;
   restorePurchases(): Promise<MobileRestoreResult>;
+  onCustomerInfoUpdated(
+    listener: (hasProEntitlement: boolean) => void,
+  ): () => void;
   openSubscriptionManagement(): Promise<void>;
 }

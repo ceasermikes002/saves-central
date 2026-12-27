@@ -15,7 +15,10 @@ import {
   type BillingStatusResponse,
   type BillingSubscriptionSummary,
 } from "../lib/billing-api";
-import { publishBillingStatus } from "../hooks/use-billing-status";
+import {
+  publishBillingStatus,
+  useBillingStatus,
+} from "../hooks/use-billing-status";
 import { ProBadge } from "./pro-badge";
 import { useSettingsUser } from "./settings-shell";
 
@@ -39,13 +42,50 @@ const PRO_FEATURES = [
 // so the unmount of mount #1 never aborts the sync or leaves `syncing` stuck true.
 const inFlightCheckoutSyncs = new Map<string, Promise<BillingStatusResponse>>();
 
+// Polar can occasionally take 1–3s after redirect to finish provisioning `active_subscriptions`.
+const CHECKOUT_SYNC_RETRY_DELAYS_MS = [1500, 2500] as const;
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, ms);
+  });
+}
+
+function isPolarProActive(status: BillingStatusResponse): boolean {
+  return status.is_pro && status.subscription?.provider === "polar";
+}
+
 function getOrStartCheckoutSync(syncKey: string): Promise<BillingStatusResponse> {
   const existing = inFlightCheckoutSyncs.get(syncKey);
   if (existing) return existing;
 
-  const promise = syncBillingStatus({ provider: "polar" }).finally(() => {
+  const promise = (async () => {
+    let latest = await syncBillingStatus({ provider: "polar" });
+    if (isPolarProActive(latest)) {
+      return latest;
+    }
+
+    for (const delay of CHECKOUT_SYNC_RETRY_DELAYS_MS) {
+      await delayMs(delay);
+      try {
+        latest = await syncBillingStatus({ provider: "polar" });
+        if (isPolarProActive(latest)) {
+          return latest;
+        }
+      } catch (caught: unknown) {
+        // Re-throw session expiry so auth redirect is never masked, but preserve
+        // the last valid response on transient retry failures.
+        if (caught instanceof BillingApiError && caught.status === 401) {
+          throw caught;
+        }
+      }
+    }
+
+    return latest;
+  })().finally(() => {
     inFlightCheckoutSyncs.delete(syncKey);
   });
+
   inFlightCheckoutSyncs.set(syncKey, promise);
   return promise;
 }
@@ -174,6 +214,14 @@ export function BillingSettingsView() {
   const completedCheckoutKeyRef = useRef<string | null>(null);
   const loadedUserIdRef = useRef<number | null>(null);
   const countFormatter = useMemo(() => new Intl.NumberFormat(), []);
+  const { status: sharedBilling } = useBillingStatus(user.id);
+
+  // Reflect background visibility-change revalidations without disturbing an active sync.
+  useEffect(() => {
+    if (sharedBilling && !syncing && loadedUserIdRef.current === user.id) {
+      setBilling(sharedBilling);
+    }
+  }, [sharedBilling, syncing, user.id]);
 
   const loadBilling = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -216,9 +264,9 @@ export function BillingSettingsView() {
           setBilling(data);
           publishBillingStatus(data, user.id);
           setNotice(
-            data.is_pro
+            isPolarProActive(data)
               ? "Welcome to Saves Central Pro — your subscription is active and your limits have been updated."
-              : "Checkout completed. We're finalizing your subscription with Polar — click Refresh status in a moment if Pro hasn't appeared yet.",
+              : "Finalizing your subscription with Polar — click Refresh status in a moment if Pro hasn't appeared yet.",
           );
           setSyncing(false);
           setLoading(false);
@@ -349,6 +397,14 @@ export function BillingSettingsView() {
   const mobileStore = isManagedOnMobileStore(subscription);
   const isEarlyAdopter = subscription?.provider === "early_adopter";
   const isPolarManaged = subscription?.provider === "polar";
+  const isPastDue = subscription?.status === "past_due";
+  const isCancelingAtPeriodEnd = Boolean(
+    subscription &&
+      subscription.cancel_at_period_end &&
+      !isEarlyAdopter &&
+      subscription.status !== "canceled" &&
+      subscription.status !== "expired",
+  );
   const monthlyPrice = billing
     ? formatMonthlyPrice(billing.price_monthly_cents, billing.currency)
     : "$9";
@@ -367,10 +423,10 @@ export function BillingSettingsView() {
       billing.providers.web_checkout_enabled,
   );
 
+  // Only users with an existing Polar subscription have a Polar customer portal record;
+  // Founding Members without a Polar subscription set up renewal via Polar checkout instead.
   const canOpenPolarPortal = Boolean(
-    billing &&
-      billing.providers.web_portal_enabled &&
-      (isPolarManaged || isEarlyAdopter),
+    billing && billing.providers.web_portal_enabled && isPolarManaged,
   );
 
   const aiUsed = billing?.entitlements.ai_search_used ?? 0;
@@ -390,7 +446,11 @@ export function BillingSettingsView() {
   return (
     <div className="settings-workbench billing-workbench">
       {notice && (
-        <div className="import-notice billing-status-banner" role="status">
+        <div
+          className="import-notice billing-status-banner"
+          role="status"
+          aria-live="polite"
+        >
           <span>{notice}</span>
           <button
             type="button"
@@ -445,14 +505,99 @@ export function BillingSettingsView() {
         </section>
       ) : billing ? (
         <>
+          {isPastDue && (
+            <section
+              className="billing-callout billing-callout-danger"
+              role="alert"
+              aria-labelledby="billing-past-due-heading"
+            >
+              <div className="billing-callout-head">
+                <Badge variant="destructive">Payment past due</Badge>
+                <strong id="billing-past-due-heading">
+                  Action needed: renewal payment failed
+                </strong>
+              </div>
+              <p className="billing-callout-copy">
+                {mobileStore === "ios"
+                  ? "Your recent Saves Central Pro renewal payment through Apple didn't go through. Update your payment method in your Apple device settings (Settings → Apple Account → Payment & Shipping) to keep Pro access uninterrupted."
+                  : mobileStore === "android"
+                    ? "Your recent Saves Central Pro renewal payment through Google Play didn't go through. Update your payment method in the Google Play Store (Payments & subscriptions → Payment methods) to keep Pro access uninterrupted."
+                    : periodEndLabel && billing.is_pro
+                      ? `Your recent Saves Central Pro renewal payment didn't go through. Update your payment method before ${periodEndLabel} to keep Pro access uninterrupted.`
+                      : "Your recent Saves Central Pro renewal payment didn't go through. Update your payment method in Polar to restore uninterrupted Pro access."}
+              </p>
+              {canOpenPolarPortal && (
+                <div className="billing-actions-row">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleOpenPortal()}
+                    className="import-primary-button"
+                  >
+                    {openingPortal
+                      ? "Opening Polar portal…"
+                      : "Update payment method"}
+                  </Button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {isCancelingAtPeriodEnd && (
+            <section
+              className="billing-callout billing-callout-warning"
+              aria-labelledby="billing-canceling-heading"
+            >
+              <div className="billing-callout-head">
+                <Badge variant="outline" className="import-warning-badge">
+                  Cancels soon
+                </Badge>
+                <strong id="billing-canceling-heading">
+                  {periodEndLabel
+                    ? `Your Pro subscription ends on ${periodEndLabel}`
+                    : "Your Pro subscription is set to cancel"}
+                </strong>
+              </div>
+              <p className="billing-callout-copy">
+                {mobileStore === "ios"
+                  ? periodEndLabel
+                    ? `You'll keep full Saves Central Pro access until ${periodEndLabel}. To resume your plan, renew in your Apple device settings (Settings → Apple Account → Subscriptions).`
+                    : "Your Apple App Store subscription is set to cancel at the end of the billing period. Renew it in your Apple device settings to keep Pro access."
+                  : mobileStore === "android"
+                    ? periodEndLabel
+                      ? `You'll keep full Saves Central Pro access until ${periodEndLabel}. To resume your plan, resubscribe in the Google Play Store under Payments & subscriptions.`
+                      : "Your Google Play subscription is set to cancel at the end of the billing period. Renew it in Google Play under Payments & subscriptions to keep Pro access."
+                    : periodEndLabel
+                      ? `You'll keep full Saves Central Pro access until ${periodEndLabel}. Resume your subscription anytime before then to continue without interruption.`
+                      : "Your subscription is set to cancel at the end of your current billing period. Resume anytime in Polar to keep Pro access."}
+              </p>
+              {canOpenPolarPortal && (
+                <div className="billing-actions-row">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void handleOpenPortal()}
+                  >
+                    {openingPortal
+                      ? "Opening Polar portal…"
+                      : "Resume subscription"}
+                  </Button>
+                </div>
+              )}
+            </section>
+          )}
+
           {isEarlyAdopter && (
             <section
               className="billing-callout billing-callout-founding"
-              aria-label="Founding Member discount"
+              aria-labelledby="billing-founding-heading"
             >
               <div className="billing-callout-head">
                 <ProBadge size="md" earlyAdopter label="FOUNDING PRO" />
-                <strong>
+                <strong id="billing-founding-heading">
                   {subscription.discount_percent ?? 100}% off Pro
                   {discountEndLabel ? ` until ${discountEndLabel}` : " for 1 year"}
                 </strong>
@@ -461,37 +606,22 @@ export function BillingSettingsView() {
                 Thank you for joining Saves Central early. You have full Pro
                 access at no charge
                 {discountEndLabel ? ` through ${discountEndLabel}` : ""}. You
-                can add a payment method or manage your renewal via Polar
-                anytime before your discount ends.
+                can set up your Polar renewal anytime with your Founding Member
+                discount applied automatically before your free year ends.
               </p>
-              {(billing.providers.web_portal_enabled ||
-                billing.providers.web_checkout_enabled) && (
+              {billing.providers.web_checkout_enabled && (
                 <div className="billing-actions-row">
-                  {billing.providers.web_portal_enabled ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void handleOpenPortal()}
-                    >
-                      {openingPortal
-                        ? "Opening Polar portal…"
-                        : "Add payment method & manage renewal"}
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => void handleStartCheckout()}
-                    >
-                      {startingCheckout
-                        ? "Redirecting to Polar…"
-                        : "Set up Polar renewal"}
-                    </Button>
-                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void handleStartCheckout()}
+                  >
+                    {startingCheckout
+                      ? "Redirecting to Polar…"
+                      : "Set up Polar renewal"}
+                  </Button>
                 </div>
               )}
             </section>
@@ -500,7 +630,7 @@ export function BillingSettingsView() {
           {mobileStore && (
             <section
               className="billing-callout billing-callout-mobile"
-              aria-label="Mobile store subscription notice"
+              aria-labelledby="billing-mobile-store-heading"
             >
               <div className="billing-callout-head">
                 <Badge variant="outline" className="import-warning-badge">
@@ -508,7 +638,7 @@ export function BillingSettingsView() {
                     ? "Apple App Store"
                     : "Google Play"}
                 </Badge>
-                <strong>
+                <strong id="billing-mobile-store-heading">
                   Managed via{" "}
                   {mobileStore === "ios" ? "Apple App Store" : "Google Play"}
                 </strong>
@@ -607,8 +737,10 @@ export function BillingSettingsView() {
 
               <p className="billing-hero-description">
                 {billing.is_pro
-                  ? subscription?.status === "past_due"
-                    ? "Your latest payment didn't go through. Update your payment method in the billing portal to avoid losing Pro access."
+                  ? isPastDue
+                    ? mobileStore
+                      ? `Your latest renewal payment via ${formatPlatformName(mobileStore)} didn't go through. Update your payment method in your device settings to avoid losing Pro access.`
+                      : "Your latest payment didn't go through. Update your payment method in the Polar billing portal to avoid losing Pro access."
                     : subscription?.cancel_at_period_end && periodEndLabel
                       ? `Your subscription is set to cancel on ${periodEndLabel}. You'll keep Pro access until then.`
                       : isEarlyAdopter
@@ -836,7 +968,10 @@ export function BillingSettingsView() {
                 <ul className="billing-feature-list">
                   {FREE_FEATURES.map((feature) => (
                     <li key={feature}>
-                      <span className="billing-feature-check">
+                      <span
+                        className="billing-feature-check"
+                        aria-hidden="true"
+                      >
                         <CheckIcon />
                       </span>
                       <span>{feature}</span>
@@ -866,7 +1001,10 @@ export function BillingSettingsView() {
                 <ul className="billing-feature-list">
                   {PRO_FEATURES.map((feature) => (
                     <li key={feature}>
-                      <span className="billing-feature-check">
+                      <span
+                        className="billing-feature-check"
+                        aria-hidden="true"
+                      >
                         <CheckIcon />
                       </span>
                       <span>{feature}</span>

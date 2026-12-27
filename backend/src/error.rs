@@ -16,9 +16,9 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 use uuid::Uuid;
 
-/// Error details serialized into an HTTP error response.
+/// Boxed inner error payload so `Result<T, ApiError>` stays pointer-sized across all Axum routes.
 #[derive(Debug)]
-pub(crate) struct ApiError {
+pub(crate) struct ApiErrorInner {
     pub(crate) status: StatusCode,
     pub(crate) id: Option<Uuid>,
     pub(crate) conflicting_collection: Option<String>,
@@ -29,10 +29,22 @@ pub(crate) struct ApiError {
     pub(crate) message: String,
 }
 
+/// Error details serialized into an HTTP error response.
+#[derive(Debug)]
+pub(crate) struct ApiError(Box<ApiErrorInner>);
+
+impl std::ops::Deref for ApiError {
+    type Target = ApiErrorInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 impl ApiError {
     /// Creates an error response with a status code and message.
     pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(ApiErrorInner {
             status,
             id: None,
             conflicting_collection: None,
@@ -41,12 +53,12 @@ impl ApiError {
             feature: None,
             management_platform: None,
             message: message.into(),
-        }
+        }))
     }
 
     /// Creates an error response tied to a failed import batch.
     pub(crate) fn for_batch(status: StatusCode, id: Uuid, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(ApiErrorInner {
             status,
             id: Some(id),
             conflicting_collection: None,
@@ -55,7 +67,7 @@ impl ApiError {
             feature: None,
             management_platform: None,
             message: message.into(),
-        }
+        }))
     }
 
     /// Creates a structured billing/entitlement error response with machine-readable metadata.
@@ -66,7 +78,7 @@ impl ApiError {
         management_platform: Option<&str>,
         message: impl Into<String>,
     ) -> Self {
-        Self {
+        Self(Box::new(ApiErrorInner {
             status,
             id: None,
             conflicting_collection: None,
@@ -75,7 +87,7 @@ impl ApiError {
             feature: feature.map(str::to_owned),
             management_platform: management_platform.map(str::to_owned),
             message: message.into(),
-        }
+        }))
     }
 }
 
@@ -87,7 +99,7 @@ impl From<XSyncError> for ApiError {
             XSyncError::AlreadyInProgress => Self::new(StatusCode::CONFLICT, error.to_string()),
             XSyncError::CooldownActive {
                 next_manual_sync_at,
-            } => Self {
+            } => Self(Box::new(ApiErrorInner {
                 status: StatusCode::TOO_MANY_REQUESTS,
                 id: None,
                 conflicting_collection: None,
@@ -99,7 +111,7 @@ impl From<XSyncError> for ApiError {
                     "Manual X sync is limited to once every 24 hours. Try again after {}.",
                     next_manual_sync_at.to_rfc3339()
                 ),
-            },
+            })),
             XSyncError::InvalidOAuthState => Self::new(StatusCode::BAD_REQUEST, error.to_string()),
             XSyncError::Api(api_err) => match api_err {
                 XApiError::RateLimited { .. } => {
@@ -196,6 +208,13 @@ impl From<BillingError> for ApiError {
     fn from(error: BillingError) -> Self {
         match error {
             BillingError::BadRequest(message) => Self::new(StatusCode::BAD_REQUEST, message),
+            BillingError::NotFound(message) => Self::with_code(
+                StatusCode::NOT_FOUND,
+                "billing_customer_not_found",
+                None,
+                None,
+                message,
+            ),
             BillingError::ProRequired { feature, message } => Self::with_code(
                 StatusCode::PAYMENT_REQUIRED,
                 "pro_required",
@@ -290,7 +309,7 @@ impl From<RepoError> for ApiError {
             RepoError::Conflict {
                 message,
                 conflicting_collection,
-            } => Self {
+            } => Self(Box::new(ApiErrorInner {
                 status: StatusCode::CONFLICT,
                 id: None,
                 conflicting_collection,
@@ -299,7 +318,7 @@ impl From<RepoError> for ApiError {
                 feature: None,
                 management_platform: None,
                 message,
-            },
+            })),
             RepoError::Database(error) => {
                 tracing::error!(error = %error, "Database operation failed");
                 Self::new(
@@ -314,47 +333,62 @@ impl From<RepoError> for ApiError {
 impl IntoResponse for ApiError {
     /// Converts the error into its configured status code and JSON body.
     fn into_response(self) -> Response {
-        if self.status.is_server_error() {
+        let inner = self.0;
+        if inner.status.is_server_error() {
             tracing::error!(
-                status = self.status.as_u16(),
-                batch_id = ?self.id,
-                code = ?self.code,
-                feature = ?self.feature,
-                error = %self.message,
+                status = inner.status.as_u16(),
+                batch_id = ?inner.id,
+                code = ?inner.code,
+                feature = ?inner.feature,
+                error = %inner.message,
                 "Returning server error response"
             );
         } else {
             tracing::warn!(
-                status = self.status.as_u16(),
-                batch_id = ?self.id,
-                conflicting_collection = ?self.conflicting_collection,
-                code = ?self.code,
-                feature = ?self.feature,
-                management_platform = ?self.management_platform,
-                error = %self.message,
+                status = inner.status.as_u16(),
+                batch_id = ?inner.id,
+                conflicting_collection = ?inner.conflicting_collection,
+                code = ?inner.code,
+                feature = ?inner.feature,
+                management_platform = ?inner.management_platform,
+                error = %inner.message,
                 "Returning client error response"
             );
         }
-        let mut body = json!({ "error": self.message });
-        if let Some(id) = self.id {
+        let mut body = json!({ "error": inner.message });
+        if let Some(id) = inner.id {
             body["id"] = json!(id);
             body["status"] = json!("failed");
         }
-        if let Some(conflicting_collection) = self.conflicting_collection {
+        if let Some(conflicting_collection) = inner.conflicting_collection {
             body["conflicting_collection"] = json!(conflicting_collection);
         }
-        if let Some(next_manual_sync_at) = self.next_manual_sync_at {
+        if let Some(next_manual_sync_at) = inner.next_manual_sync_at {
             body["next_manual_sync_at"] = json!(next_manual_sync_at);
         }
-        if let Some(code) = self.code {
+        if let Some(code) = inner.code {
             body["code"] = json!(code);
         }
-        if let Some(feature) = self.feature {
+        if let Some(feature) = inner.feature {
             body["feature"] = json!(feature);
         }
-        if let Some(management_platform) = self.management_platform {
+        if let Some(management_platform) = inner.management_platform {
             body["management_platform"] = json!(management_platform);
         }
-        (self.status, Json(body)).into_response()
+        (inner.status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_billing_not_found_to_404_instead_of_502() {
+        let err = ApiError::from(BillingError::NotFound(
+            "No web billing account found yet.".to_owned(),
+        ));
+        assert_eq!(err.status, StatusCode::NOT_FOUND);
+        assert_eq!(err.code.as_deref(), Some("billing_customer_not_found"));
     }
 }

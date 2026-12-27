@@ -13,11 +13,16 @@
   background: rgba(180, 248, 26, 0.16);
 }
 
+.billing-status-banner > span {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .billing-status-dismiss {
   display: grid;
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
   place-items: center;
   padding: 0;
   border: 0;
@@ -59,6 +64,61 @@
   background: #fdf9ec;
 }
 
+.billing-callout-danger {
+  border-color: #f0c9c6;
+  background: #fdf4f3;
+}
+
+.billing-callout-danger .billing-callout-head strong {
+  color: var(--destructive);
+}
+
+.billing-callout-danger .billing-callout-copy {
+  color: #7a1b14;
+}
+
+.billing-callout-warning {
+  border-color: #e8d5a8;
+  background: #fdf9ec;
+}
+
+.billing-callout-warning .billing-callout-copy {
+  color: #5c3e08;
+}
+
+.billing-delete-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--foreground);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.billing-delete-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid #d8be80;
+  border-radius: 8px;
+  background: #fdf9ec;
+  color: #5c3e08;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.billing-delete-warning strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.billing-delete-warning p {
+  margin: 0;
+}
+
 .billing-callout-head {
   display: flex;
   flex-wrap: wrap;
@@ -93,6 +153,7 @@
 
 .billing-hero-plan {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 6px;
 }
@@ -188,6 +249,7 @@
 
 .billing-meter-numbers {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   color: var(--foreground);
@@ -370,6 +432,7 @@
 }
 
 .ai-quota-pill-link {
+  border-radius: 4px;
   color: var(--brand-ink);
   font-weight: 600;
   text-decoration: underline;
@@ -434,6 +497,11 @@
 }
 
 @media (max-width: 680px) {
+  .billing-callout,
+  .billing-plan-card {
+    padding: 16px;
+  }
+
   .billing-hero-date {
     align-items: flex-start;
   }
@@ -617,6 +685,7 @@
 }
 
 .profile-plan-link {
+  border-radius: 4px;
   color: var(--foreground);
   font-size: 12px;
   font-weight: 500;
@@ -646,6 +715,7 @@
 
 .landing-pricing-card {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 22px;
   padding: 28px 30px;
@@ -674,6 +744,7 @@
 
 .landing-pricing-title-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;

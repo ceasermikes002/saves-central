@@ -283,7 +283,12 @@ pub fn verify_revenuecat_webhook(
 ) -> Result<(), BillingError> {
     let mut verified_any = false;
 
-    if let Some(expected_auth) = config.webhook_auth_header.as_deref() {
+    if let Some(expected_auth) = config
+        .webhook_auth_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         let provided = headers
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
@@ -306,7 +311,12 @@ pub fn verify_revenuecat_webhook(
         verified_any = true;
     }
 
-    if let Some(signing_secret) = config.webhook_signing_secret.as_deref() {
+    if let Some(signing_secret) = config
+        .webhook_signing_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
         verify_revenuecat_hmac(signing_secret, headers, raw_body, now)?;
         verified_any = true;
     }
@@ -399,6 +409,9 @@ pub struct ParsedRevenueCatWebhookEvent {
     pub event_id: String,
     pub event_type: String,
     pub user_id: Option<i64>,
+    pub transferred_from_user_ids: Vec<i64>,
+    pub transferred_to_user_ids: Vec<i64>,
+    pub transfer_provider: Option<BillingProviderKind>,
     pub subscription: Option<NormalizedSubscription>,
 }
 
@@ -415,12 +428,17 @@ struct RcWebhookEvent {
     app_user_id: Option<String>,
     #[serde(default)]
     aliases: Vec<String>,
+    #[serde(default)]
+    transferred_from: Vec<String>,
+    #[serde(default)]
+    transferred_to: Vec<String>,
     product_id: Option<String>,
     entitlement_id: Option<String>,
     #[serde(default)]
     entitlement_ids: Option<Vec<String>>,
     store: Option<String>,
     period_type: Option<String>,
+    event_timestamp_ms: Option<i64>,
     purchased_at_ms: Option<i64>,
     expiration_at_ms: Option<i64>,
     original_transaction_id: Option<String>,
@@ -449,6 +467,49 @@ pub fn parse_revenuecat_webhook_event(
             event_id: event.id,
             event_type: event.event_type,
             user_id,
+            transferred_from_user_ids: Vec::new(),
+            transferred_to_user_ids: Vec::new(),
+            transfer_provider: None,
+            subscription: None,
+        });
+    }
+
+    if event.event_type == "TRANSFER" {
+        // If `store` is present on a TRANSFER event, validate it against allowed stores so a
+        // disallowed TEST_STORE transfer in production cannot revoke real App Store/Play access.
+        let transfer_provider = match event.store.as_deref() {
+            Some(store) => {
+                let mapped = map_rc_store_to_provider_with_test_store(store, allow_test_store);
+                if mapped.is_none() {
+                    return Ok(ParsedRevenueCatWebhookEvent {
+                        event_id: event.id,
+                        event_type: event.event_type,
+                        user_id: None,
+                        transferred_from_user_ids: Vec::new(),
+                        transferred_to_user_ids: Vec::new(),
+                        transfer_provider: None,
+                        subscription: None,
+                    });
+                }
+                mapped
+            }
+            None => None,
+        };
+        let transferred_from_user_ids = collect_positive_user_ids(&event.transferred_from);
+        let transferred_to_user_ids = collect_positive_user_ids(&event.transferred_to);
+        let primary_user_id = transferred_to_user_ids
+            .first()
+            .copied()
+            .or_else(|| transferred_from_user_ids.first().copied())
+            .or(user_id);
+
+        return Ok(ParsedRevenueCatWebhookEvent {
+            event_id: event.id,
+            event_type: event.event_type,
+            user_id: primary_user_id,
+            transferred_from_user_ids,
+            transferred_to_user_ids,
+            transfer_provider,
             subscription: None,
         });
     }
@@ -463,6 +524,9 @@ pub fn parse_revenuecat_webhook_event(
             event_id: event.id,
             event_type: event.event_type,
             user_id,
+            transferred_from_user_ids: Vec::new(),
+            transferred_to_user_ids: Vec::new(),
+            transfer_provider: None,
             subscription: None,
         });
     }
@@ -476,10 +540,14 @@ pub fn parse_revenuecat_webhook_event(
             event_id: event.id,
             event_type: event.event_type,
             user_id,
+            transferred_from_user_ids: Vec::new(),
+            transferred_to_user_ids: Vec::new(),
+            transfer_provider: None,
             subscription: None,
         });
     };
 
+    let mut is_terminal_revocation = false;
     let (status, cancel_at_period_end) = match event.event_type.as_str() {
         "INITIAL_PURCHASE"
         | "RENEWAL"
@@ -506,6 +574,7 @@ pub fn parse_revenuecat_webhook_event(
                 .cancel_reason
                 .as_deref()
                 .is_some_and(|reason| reason.eq_ignore_ascii_case("CUSTOMER_SUPPORT"));
+            is_terminal_revocation = is_refund;
             let status = if is_refund {
                 SubscriptionStatus::Expired
             } else {
@@ -520,6 +589,9 @@ pub fn parse_revenuecat_webhook_event(
                 event_id: event.id,
                 event_type: event.event_type,
                 user_id,
+                transferred_from_user_ids: Vec::new(),
+                transferred_to_user_ids: Vec::new(),
+                transfer_provider: None,
                 subscription: None,
             });
         }
@@ -537,6 +609,10 @@ pub fn parse_revenuecat_webhook_event(
 
     let current_period_start = event.purchased_at_ms.and_then(ms_to_datetime);
     let current_period_end = event.expiration_at_ms.and_then(ms_to_datetime);
+    let event_timestamp = event
+        .event_timestamp_ms
+        .and_then(ms_to_datetime)
+        .or(current_period_start);
 
     let subscription = NormalizedSubscription {
         provider,
@@ -551,12 +627,18 @@ pub fn parse_revenuecat_webhook_event(
         discount_percent: None,
         discount_ends_at: None,
         raw_payload: Some(raw_value),
+        event_timestamp,
+        is_terminal_revocation,
+        is_authoritative_sync: false,
     };
 
     Ok(ParsedRevenueCatWebhookEvent {
         event_id: event.id,
         event_type: event.event_type,
         user_id,
+        transferred_from_user_ids: Vec::new(),
+        transferred_to_user_ids: Vec::new(),
+        transfer_provider: None,
         subscription: Some(subscription),
     })
 }
@@ -633,6 +715,9 @@ fn normalize_subscriber_subscriptions(
             discount_percent: None,
             discount_ends_at: None,
             raw_payload: Some(raw.clone()),
+            event_timestamp: Some(now),
+            is_terminal_revocation: sub.refunded_at.is_some(),
+            is_authoritative_sync: true,
         });
     }
 
@@ -715,6 +800,9 @@ fn normalize_v2_subscriptions(
             discount_percent: None,
             discount_ends_at: None,
             raw_payload: Some(raw.clone()),
+            event_timestamp: Some(now),
+            is_terminal_revocation: false,
+            is_authoritative_sync: true,
         });
     }
 
@@ -772,6 +860,18 @@ fn parse_positive_user_id(raw: &str) -> Option<i64> {
     raw.trim().parse::<i64>().ok().filter(|id| *id > 0)
 }
 
+fn collect_positive_user_ids(raw_ids: &[String]) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for raw in raw_ids {
+        if let Some(id) = parse_positive_user_id(raw)
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 fn ms_to_datetime(ms: i64) -> Option<DateTime<Utc>> {
     Utc.timestamp_millis_opt(ms).single()
 }
@@ -787,10 +887,10 @@ fn decode_hex(input: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(input.len() / 2);
-    let bytes = input.as_bytes();
-    for pair in bytes.chunks_exact(2) {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
+    let (pairs, _) = input.as_bytes().as_chunks::<2>();
+    for &[hi_byte, lo_byte] in pairs {
+        let hi = hex_nibble(hi_byte)?;
+        let lo = hex_nibble(lo_byte)?;
         out.push((hi << 4) | lo);
     }
     Some(out)
@@ -876,6 +976,77 @@ mod tests {
 
         // Reject tampered body for HMAC.
         assert!(verify_revenuecat_webhook(&config, &headers, br#"{"tampered":true}"#, now).is_err());
+
+        // Fail closed when both auth header and signing secret are unset or blank.
+        let unconfigured = test_rc_config(None, None);
+        let err = verify_revenuecat_webhook(&unconfigured, &headers, body, now)
+            .expect_err("must fail closed when no verification secret is configured");
+        assert!(matches!(err, BillingError::ProviderUnavailable(_)));
+
+        let blank_configured = test_rc_config(Some("   "), Some("  "));
+        let err_blank = verify_revenuecat_webhook(&blank_configured, &headers, body, now)
+            .expect_err("must fail closed when verification secrets are whitespace-only");
+        assert!(matches!(err_blank, BillingError::ProviderUnavailable(_)));
+    }
+
+    #[test]
+    fn parses_revenuecat_transfer_and_refund_cancellation_events() {
+        let transfer_payload = br#"{
+            "api_version": "1.0",
+            "event": {
+                "id": "evt_transfer_1",
+                "type": "TRANSFER",
+                "store": "APP_STORE",
+                "event_timestamp_ms": 1795881600000,
+                "transferred_from": ["$RCAnonymousID:anon1", "42", "42"],
+                "transferred_to": ["99"]
+            }
+        }"#;
+        let parsed = parse_revenuecat_webhook_event(transfer_payload, "pro", false)
+            .expect("parse transfer event");
+        assert_eq!(parsed.event_type, "TRANSFER");
+        assert_eq!(parsed.transferred_from_user_ids, vec![42]);
+        assert_eq!(parsed.transferred_to_user_ids, vec![99]);
+        assert_eq!(parsed.transfer_provider, Some(BillingProviderKind::Apple));
+        assert!(parsed.subscription.is_none());
+
+        // Disallowed TEST_STORE transfer must be ignored when allow_test_store is false.
+        let test_store_transfer = br#"{
+            "api_version": "1.0",
+            "event": {
+                "id": "evt_transfer_test_store",
+                "type": "TRANSFER",
+                "store": "TEST_STORE",
+                "transferred_from": ["42"],
+                "transferred_to": ["99"]
+            }
+        }"#;
+        let ignored = parse_revenuecat_webhook_event(test_store_transfer, "pro", false)
+            .expect("parse disallowed test store transfer");
+        assert!(ignored.transferred_from_user_ids.is_empty());
+        assert!(ignored.transferred_to_user_ids.is_empty());
+
+        // Customer support refund cancellation sets Expired + is_terminal_revocation = true.
+        let refund_cancel = br#"{
+            "api_version": "1.0",
+            "event": {
+                "id": "evt_refund_1",
+                "type": "CANCELLATION",
+                "app_user_id": "42",
+                "product_id": "com.savescentral.pro.monthly",
+                "entitlement_ids": ["pro"],
+                "store": "APP_STORE",
+                "cancel_reason": "CUSTOMER_SUPPORT",
+                "event_timestamp_ms": 1795881600000,
+                "original_transaction_id": "orig_txn_42"
+            }
+        }"#;
+        let parsed_refund = parse_revenuecat_webhook_event(refund_cancel, "pro", false)
+            .expect("parse refund cancellation");
+        let sub = parsed_refund.subscription.expect("refund subscription");
+        assert_eq!(sub.status, SubscriptionStatus::Expired);
+        assert!(sub.is_terminal_revocation);
+        assert!(sub.event_timestamp.is_some());
     }
 
     #[test]

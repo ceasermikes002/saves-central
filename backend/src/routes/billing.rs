@@ -3,7 +3,7 @@
 
 use crate::{
     billing::{
-        BillingStatusResponse, SyncProviderTarget,
+        BillingStatusResponse, CreateCheckoutParams, SyncProviderTarget,
         provider::{CheckoutSessionResult, PortalSessionResult},
     },
     error::ApiError,
@@ -53,12 +53,14 @@ pub(crate) async fn create_checkout(
         .billing
         .create_checkout(
             &state.pool,
-            &state.frontend_url,
-            user.id,
-            &user.email,
-            user.name.as_deref(),
-            payload.success_url.as_deref(),
-            payload.return_url.as_deref(),
+            CreateCheckoutParams {
+                frontend_url: &state.frontend_url,
+                user_id: user.id,
+                email: &user.email,
+                name: user.name.as_deref(),
+                success_url: payload.success_url.as_deref(),
+                return_url: payload.return_url.as_deref(),
+            },
         )
         .await?;
     Ok((no_store_headers(), Json(session)))

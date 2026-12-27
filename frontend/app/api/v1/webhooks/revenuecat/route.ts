@@ -1,4 +1,4 @@
-import { proxyToBackend } from "../../../../lib/server/backend-proxy";
+import { proxyWebhookToBackend } from "../../../../lib/server/webhook-proxy";
 
 const REVENUECAT_WEBHOOK_HEADERS = [
   "authorization",
@@ -8,24 +8,12 @@ const REVENUECAT_WEBHOOK_HEADERS = [
 /**
  * Raw-body passthrough proxy for RevenueCat webhooks (`POST /api/v1/webhooks/revenuecat`).
  *
- * Preserves the exact raw payload bytes and RevenueCat authentication/HMAC headers for
- * verification by the Rust backend.
+ * Enforces the 512 KB payload limit, rejects empty payloads, and preserves exact raw payload
+ * bytes and RevenueCat authentication/HMAC headers for verification by the Rust backend.
  */
 export async function POST(request: Request) {
-  const rawBody = await request.arrayBuffer();
-  const extraHeaders: Record<string, string> = {};
-
-  for (const headerName of REVENUECAT_WEBHOOK_HEADERS) {
-    const value = request.headers.get(headerName);
-    if (value) {
-      extraHeaders[headerName] = value;
-    }
-  }
-
-  return proxyToBackend(request, "/api/v1/webhooks/revenuecat", {
-    method: "POST",
-    body: rawBody,
-    extraHeaders,
+  return proxyWebhookToBackend(request, "/api/v1/webhooks/revenuecat", {
+    allowedHeaders: REVENUECAT_WEBHOOK_HEADERS,
     unavailableMessage: "The billing webhook service is unavailable.",
   });
 }

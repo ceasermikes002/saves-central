@@ -48,6 +48,7 @@ export function SettingsScreen() {
     isPro,
     isEarlyAdopter,
     isManagedOnWeb,
+    openSubscriptionManagement,
   } = useBilling();
 
   const [displayName, setDisplayName] = useState(user?.name ?? "");
@@ -124,14 +125,47 @@ export function SettingsScreen() {
   const activePlatforms = PLATFORMS.filter((p) => p.importMode !== "soon");
   const frameStyle = centeredFrameStyle(layout.readingMaxWidth);
 
+  const activeStoreSubscriptionPlatform =
+    billingStatus?.subscription &&
+    (billingStatus.subscription.managementPlatform === "ios" ||
+      billingStatus.subscription.managementPlatform === "android") &&
+    (billingStatus.subscription.status === "active" ||
+      billingStatus.subscription.status === "trialing" ||
+      billingStatus.subscription.status === "past_due") &&
+    !billingStatus.subscription.cancelAtPeriodEnd
+      ? billingStatus.subscription.managementPlatform
+      : null;
+
+  const activeStoreDisplayName =
+    activeStoreSubscriptionPlatform === "ios"
+      ? "App Store"
+      : activeStoreSubscriptionPlatform === "android"
+        ? "Google Play"
+        : null;
+
+  const handleManageStoreSubscription = async () => {
+    try {
+      await openSubscriptionManagement();
+    } catch (caught) {
+      Alert.alert(
+        "Manage Subscription",
+        caught instanceof Error
+          ? caught.message
+          : "Could not open subscription settings.",
+      );
+    }
+  };
+
   const billingSubtitle = billingStatus
-    ? isPro
-      ? isEarlyAdopter
-        ? "Early Adopter · 100% off for 1 year"
-        : isManagedOnWeb
-          ? "Pro · Managed on the web"
-          : `Pro · ${formatMonthlyPrice(billingStatus.priceMonthlyCents, billingStatus.currency)}/mo`
-      : `Free · ${billingStatus.entitlements.aiSearchUsed}/${billingStatus.entitlements.aiSearchLimit} AI searches this month`
+    ? billingStatus.subscription?.status === "past_due"
+      ? "Pro · Payment issue — action needed"
+      : isPro
+        ? isEarlyAdopter
+          ? "Early Adopter · 100% off for 1 year"
+          : isManagedOnWeb
+            ? "Pro · Managed on the web"
+            : `Pro · ${formatMonthlyPrice(billingStatus.priceMonthlyCents, billingStatus.currency)}/mo`
+        : `Free · ${billingStatus.entitlements.aiSearchUsed}/${billingStatus.entitlements.aiSearchLimit} AI searches this month`
     : "Manage your plan, usage & purchases";
 
   return (
@@ -401,6 +435,41 @@ export function SettingsScreen() {
                 This removes your profile, manual collections, and all saved
                 posts. This action cannot be undone.
               </Text>
+              {activeStoreDisplayName ? (
+                <View style={styles.subscriptionWarningBox}>
+                  <View style={styles.subscriptionWarningHeader}>
+                    <Ionicons
+                      name="alert-circle-outline"
+                      size={17}
+                      color={colors.destructive}
+                    />
+                    <Text style={styles.subscriptionWarningTitle}>
+                      Active {activeStoreDisplayName} subscription
+                    </Text>
+                  </View>
+                  <Text style={styles.subscriptionWarningBody}>
+                    Deleting your Saves Central account does not automatically
+                    cancel your {activeStoreDisplayName} subscription. Cancel it
+                    in your store settings first to avoid future renewals.
+                  </Text>
+                  <Button
+                    label="Manage Subscription"
+                    variant="secondary"
+                    size="sm"
+                    fullWidth
+                    icon={
+                      <Ionicons
+                        name="card-outline"
+                        size={15}
+                        color={colors.ink}
+                      />
+                    }
+                    onPress={() => {
+                      void handleManageStoreSubscription();
+                    }}
+                  />
+                </View>
+              ) : null}
               <Input
                 label='Type "DELETE" to confirm'
                 value={deleteKeyword}
@@ -632,6 +701,30 @@ const styles = StyleSheet.create({
   modalSubtitle: {
     ...typography.caption,
     color: colors.muted,
+  },
+  subscriptionWarningBox: {
+    backgroundColor: colors.destructiveTint,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: "#F5C2C0",
+    padding: spacing.sm + 2,
+    gap: spacing.xs + 2,
+  },
+  subscriptionWarningHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.xs,
+  },
+  subscriptionWarningTitle: {
+    ...typography.label,
+    color: colors.destructive,
+    flex: 1,
+  },
+  subscriptionWarningBody: {
+    ...typography.caption,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.ink,
   },
   errorText: {
     ...typography.caption,

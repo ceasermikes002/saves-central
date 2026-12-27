@@ -58,6 +58,13 @@ pub struct NormalizedSubscription {
     pub discount_percent: Option<i32>,
     pub discount_ends_at: Option<DateTime<Utc>>,
     pub raw_payload: Option<Value>,
+    /// Provider-reported event or modification timestamp used to reject out-of-order deliveries.
+    pub event_timestamp: Option<DateTime<Utc>>,
+    /// True when the event represents an irreversible terminal revocation (e.g., Polar
+    /// `subscription.revoked` or a RevenueCat customer-support refund revocation).
+    pub is_terminal_revocation: bool,
+    /// True when the snapshot originates from a direct authoritative REST API sync.
+    pub is_authoritative_sync: bool,
 }
 
 /// Canonical state returned by a provider sync request for a single user.

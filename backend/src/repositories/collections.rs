@@ -31,6 +31,27 @@ pub fn platform_collections_lock_key(platform: &str, user_id: i64) -> String {
     format!("saves_central:{platform}_collections:{user_id}")
 }
 
+/// Builds a per-user advisory lock key serializing manual collection creation across all
+/// platforms so concurrent `POST /api/v1/collections` calls cannot race past the Free tier cap.
+pub fn user_manual_collections_quota_lock_key(user_id: i64) -> String {
+    format!("saves_central:manual_collections_quota:{user_id}")
+}
+
+/// Acquires the per-user transaction-scoped advisory lock that serializes manual collection
+/// quota checks and inserts. Always acquire this BEFORE `platform_collections_lock_key` to keep
+/// lock ordering strictly acyclic and deadlock-free.
+pub async fn acquire_manual_collection_quota_lock(
+    conn: &mut sqlx::PgConnection,
+    user_id: i64,
+) -> Result<(), RepoError> {
+    let lock_key = user_manual_collections_quota_lock_key(user_id);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(&lock_key)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Synthetic ID representing unassigned Instagram posts with zero collection memberships.
 pub const OTHER_COLLECTION_ID: &str = "other";
 
@@ -548,18 +569,18 @@ pub async fn get_collection_items(
     })
 }
 
-/// Creates a new manual collection for `platform` after enforcing emoji and near-duplicate checks.
-pub async fn create_manual_collection(
-    pool: &PgPool,
+/// Creates a new manual collection for `platform` inside an active transaction after enforcing
+/// emoji and near-duplicate checks.
+pub async fn create_manual_collection_in_tx(
+    conn: &mut sqlx::PgConnection,
     user_id: i64,
     platform: &str,
     raw_name: &str,
 ) -> Result<CollectionSummary, RepoError> {
-    let mut transaction = pool.begin().await?;
     let lock_key = platform_collections_lock_key(platform, user_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
-        .execute(&mut *transaction)
+        .execute(&mut *conn)
         .await?;
 
     let existing_names: Vec<String> = sqlx::query_scalar(
@@ -567,7 +588,7 @@ pub async fn create_manual_collection(
     )
     .bind(user_id)
     .bind(platform)
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut *conn)
     .await?;
 
     let clean_name = validate_collection_name(raw_name, &existing_names)?;
@@ -584,10 +605,9 @@ pub async fn create_manual_collection(
     .bind(platform)
     .bind(&clean_name)
     .bind(json!({}))
-    .execute(&mut *transaction)
+    .execute(&mut *conn)
     .await?;
 
-    transaction.commit().await?;
     tracing::info!(user_id, platform, collection_id = %id, name = %clean_name, "Created manual collection");
 
     Ok(CollectionSummary {

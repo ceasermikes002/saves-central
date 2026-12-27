@@ -14,6 +14,8 @@ export interface ProUpgradeCardProps {
   description?: string;
   priceMonthlyCents?: number;
   currency?: string;
+  /** Optional localized store price string (e.g. from StoreKit / Play Billing). */
+  priceLabel?: string;
   compact?: boolean;
   ctaLabel?: string;
   secondaryLabel?: string;
@@ -79,13 +81,15 @@ export function ProUpgradeCard({
   description,
   priceMonthlyCents = 900,
   currency = "USD",
+  priceLabel: explicitPriceLabel,
   compact = false,
   ctaLabel = "View Pro plan",
   secondaryLabel,
   onUpgradePress,
   onSecondaryPress,
 }: ProUpgradeCardProps): React.JSX.Element {
-  const priceLabel = formatMonthlyPrice(priceMonthlyCents, currency);
+  const priceLabel =
+    explicitPriceLabel?.trim() || formatMonthlyPrice(priceMonthlyCents, currency);
   const defaults = getDefaultCopy(feature, priceLabel);
 
   const handleUpgrade = () => {

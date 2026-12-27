@@ -20,10 +20,16 @@ const EMPTY_SNAPSHOT: BillingStoreSnapshot = {
   loading: false,
 };
 
+/** Minimum interval between automatic tab-focus billing revalidations (30 seconds). */
+const VISIBILITY_REVALIDATE_THROTTLE_MS = 30_000;
+
 let snapshot: BillingStoreSnapshot = EMPTY_SNAPSHOT;
+let storeGeneration = 0;
+let lastRevalidatedAtMs = 0;
 let inFlightKey: string | null = null;
 let inFlightRequest: Promise<BillingStatusResponse | null> | null = null;
 const listeners = new Set<() => void>();
+let visibilityListenerAttached = false;
 
 function emitChange(): void {
   for (const listener of listeners) {
@@ -31,10 +37,46 @@ function emitChange(): void {
   }
 }
 
+function handleVisibilityChange(): void {
+  if (typeof document === "undefined" || document.visibilityState !== "visible") {
+    return;
+  }
+  const activeUserKey = snapshot.userKey;
+  if (!activeUserKey || inFlightRequest) {
+    return;
+  }
+  if (Date.now() - lastRevalidatedAtMs < VISIBILITY_REVALIDATE_THROTTLE_MS) {
+    return;
+  }
+  void fetchBillingStatusForUser(activeUserKey, { force: true, silent: true });
+}
+
+function attachVisibilityListenerIfNeeded(): void {
+  if (visibilityListenerAttached || typeof document === "undefined") {
+    return;
+  }
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  visibilityListenerAttached = true;
+}
+
+function detachVisibilityListenerIfUnused(): void {
+  if (
+    !visibilityListenerAttached ||
+    listeners.size > 0 ||
+    typeof document === "undefined"
+  ) {
+    return;
+  }
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
+  visibilityListenerAttached = false;
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  attachVisibilityListenerIfNeeded();
   return () => {
     listeners.delete(listener);
+    detachVisibilityListenerIfUnused();
   };
 }
 
@@ -61,6 +103,8 @@ export function publishBillingStatus(
   userId?: string | number | null,
 ): void {
   const nextUserKey = normalizeUserKey(userId) ?? snapshot.userKey;
+  storeGeneration += 1;
+  lastRevalidatedAtMs = Date.now();
   snapshot = {
     userKey: nextUserKey,
     status,
@@ -72,6 +116,8 @@ export function publishBillingStatus(
 
 /** Clears cached billing status (e.g. on sign-out) to prevent cross-account flashes. */
 export function clearBillingStatusCache(): void {
+  storeGeneration += 1;
+  lastRevalidatedAtMs = 0;
   inFlightKey = null;
   inFlightRequest = null;
   if (snapshot !== EMPTY_SNAPSHOT) {
@@ -82,8 +128,10 @@ export function clearBillingStatusCache(): void {
 
 async function fetchBillingStatusForUser(
   userKey: string,
-  force = false,
+  options: { force?: boolean; silent?: boolean } = {},
 ): Promise<BillingStatusResponse | null> {
+  const { force = false, silent = false } = options;
+
   if (!force && snapshot.userKey === userKey && snapshot.loaded) {
     return snapshot.status;
   }
@@ -91,18 +139,25 @@ async function fetchBillingStatusForUser(
     return inFlightRequest;
   }
 
-  snapshot = {
-    userKey,
-    status: snapshot.userKey === userKey ? snapshot.status : null,
-    loaded: snapshot.userKey === userKey ? snapshot.loaded : false,
-    loading: true,
-  };
-  emitChange();
+  const requestGeneration = storeGeneration;
+  lastRevalidatedAtMs = Date.now();
+
+  if (!silent) {
+    snapshot = {
+      userKey,
+      status: snapshot.userKey === userKey ? snapshot.status : null,
+      loaded: snapshot.userKey === userKey ? snapshot.loaded : false,
+      loading: true,
+    };
+    emitChange();
+  }
 
   inFlightKey = userKey;
   const request = getBillingStatus()
     .then((data) => {
-      if (inFlightKey === userKey) {
+      // Ignore stale responses if a newer fetch, publish, or cache clear happened while in flight.
+      if (inFlightRequest === request && requestGeneration === storeGeneration) {
+        lastRevalidatedAtMs = Date.now();
         snapshot = {
           userKey,
           status: data,
@@ -114,7 +169,11 @@ async function fetchBillingStatusForUser(
       return data;
     })
     .catch(() => {
-      if (inFlightKey === userKey) {
+      if (
+        !silent &&
+        inFlightRequest === request &&
+        requestGeneration === storeGeneration
+      ) {
         snapshot = {
           userKey,
           status: snapshot.userKey === userKey ? snapshot.status : null,
@@ -126,7 +185,7 @@ async function fetchBillingStatusForUser(
       return null;
     })
     .finally(() => {
-      if (inFlightKey === userKey) {
+      if (inFlightRequest === request) {
         inFlightKey = null;
         inFlightRequest = null;
       }
@@ -140,6 +199,10 @@ async function fetchBillingStatusForUser(
  * Shared, deduplicated client hook for reading the signed-in user's billing status
  * across workspace chrome (`LeftNavigation`, `ProfileSettingsView`, etc.) without
  * redundant `/api/v1/billing/status` requests or layout shifts.
+ *
+ * Automatically revalidates in the background when the user returns to a visible tab
+ * (throttled to at most once every 30 seconds while authenticated) so upgrades or
+ * cancellations completed in Polar Portal or on mobile reflect without a page reload.
  */
 export function useBillingStatus(userId: string | number | null | undefined) {
   const userKey = normalizeUserKey(userId);
@@ -153,12 +216,12 @@ export function useBillingStatus(userId: string | number | null | undefined) {
     if (store.userKey === userKey && (store.loaded || store.loading)) {
       return;
     }
-    void fetchBillingStatusForUser(userKey, false);
+    void fetchBillingStatusForUser(userKey, { force: false });
   }, [userKey, store.userKey, store.loaded, store.loading]);
 
   const refresh = useCallback(async () => {
     if (!userKey) return null;
-    return fetchBillingStatusForUser(userKey, true);
+    return fetchBillingStatusForUser(userKey, { force: true });
   }, [userKey]);
 
   const activeStatus =

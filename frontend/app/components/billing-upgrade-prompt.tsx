@@ -63,11 +63,13 @@ export function useAiSearchQuota(active: boolean) {
   useEffect(() => {
     if (!active || fetchedRef.current) return;
     fetchedRef.current = true;
+    let completed = false;
 
     const controller = new AbortController();
     getBillingStatus(controller.signal)
       .then((status) => {
         if (controller.signal.aborted) return;
+        completed = true;
         setQuota({
           used: status.entitlements.ai_search_used,
           limit: status.entitlements.ai_search_limit,
@@ -82,6 +84,11 @@ export function useAiSearchQuota(active: boolean) {
       });
 
     return () => {
+      // Reset synchronously on unmount/Strict Mode double-mount so mount #2 is not blocked
+      // while the aborted mount #1 promise is still settling in the microtask queue.
+      if (!completed) {
+        fetchedRef.current = false;
+      }
       controller.abort();
     };
   }, [active]);

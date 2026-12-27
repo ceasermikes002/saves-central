@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { clearBillingStatusCache } from "../hooks/use-billing-status";
 import { logoutSession } from "../lib/auth-api";
 
 export function LandingSignOutButton() {
@@ -12,6 +13,7 @@ export function LandingSignOutButton() {
     setSigningOut(true);
     try {
       await logoutSession();
+      clearBillingStatusCache();
       router.refresh();
     } catch {
       setSigningOut(false);

@@ -44,6 +44,10 @@ export class UnconfiguredMobileBillingAdapter implements MobileBillingAdapter {
     throw new Error(this.reason);
   }
 
+  onCustomerInfoUpdated(): () => void {
+    return () => {};
+  }
+
   async openSubscriptionManagement(): Promise<void> {
     await openNativeStoreSubscriptionSettings();
   }

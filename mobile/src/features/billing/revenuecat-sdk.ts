@@ -66,9 +66,16 @@ export interface RevenueCatOfferings {
   all?: Record<string, RevenueCatOffering | undefined>;
 }
 
+export type RevenueCatCustomerInfoUpdateListener = (
+  customerInfo: RevenueCatCustomerInfo,
+) => void;
+
 export interface RevenueCatSdk {
   setLogLevel(level: string): Promise<void> | void;
   configure(configuration: { apiKey: string; appUserID?: string | null }): void;
+  isConfigured?: () => Promise<boolean>;
+  isAnonymous?: () => Promise<boolean>;
+  getAppUserID?: () => Promise<string>;
   logIn(appUserID: string): Promise<{ customerInfo: RevenueCatCustomerInfo; created: boolean }>;
   logOut(): Promise<RevenueCatCustomerInfo>;
   getOfferings(): Promise<RevenueCatOfferings>;
@@ -77,6 +84,12 @@ export interface RevenueCatSdk {
   ): Promise<{ customerInfo: RevenueCatCustomerInfo }>;
   restorePurchases(): Promise<RevenueCatCustomerInfo>;
   getCustomerInfo(): Promise<RevenueCatCustomerInfo>;
+  addCustomerInfoUpdateListener?: (
+    listener: RevenueCatCustomerInfoUpdateListener,
+  ) => void;
+  removeCustomerInfoUpdateListener?: (
+    listener: RevenueCatCustomerInfoUpdateListener,
+  ) => boolean;
   showManageSubscriptions?: () => Promise<void>;
 }
 
