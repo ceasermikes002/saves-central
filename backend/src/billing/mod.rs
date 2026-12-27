@@ -1354,7 +1354,7 @@ pub fn validate_frontend_redirect_url(
     })?;
 
     if candidate.scheme() != expected.scheme()
-        || candidate.host_str() != expected.host_str()
+        || !hosts_match_with_optional_www(candidate.host_str(), expected.host_str())
         || candidate.port_or_known_default() != expected.port_or_known_default()
     {
         return Err(BillingError::BadRequest(format!(
@@ -1368,6 +1368,21 @@ pub fn validate_frontend_redirect_url(
     }
 
     Ok(trimmed.to_owned())
+}
+
+/// Returns `true` if `candidate` matches `expected` directly or as its canonical apex/`www.` pair
+/// (e.g. `saves-central.xyz` ↔ `www.saves-central.xyz`), while rejecting arbitrary subdomains.
+fn hosts_match_with_optional_www(candidate: Option<&str>, expected: Option<&str>) -> bool {
+    let (Some(cand), Some(exp)) = (candidate, expected) else {
+        return false;
+    };
+    if cand.eq_ignore_ascii_case(exp) {
+        return true;
+    }
+    let cand_apex = cand.strip_prefix("www.").unwrap_or(cand);
+    let exp_apex = exp.strip_prefix("www.").unwrap_or(exp);
+    // Require a real multi-label domain (at least one dot) so `www.localhost` is never accepted.
+    cand_apex.contains('.') && cand_apex.eq_ignore_ascii_case(exp_apex)
 }
 
 /// Formats `now` as UTC `YYYY-MM` for monthly quota bucketing.
@@ -1989,6 +2004,33 @@ mod tests {
             )
             .unwrap(),
             "https://savescentral.app/settings?billing=success"
+        );
+        // Allow canonical apex <-> www. equivalence (e.g. Vercel 308 redirect from apex to www).
+        assert_eq!(
+            validate_frontend_redirect_url(
+                "https://www.savescentral.app/settings/billing?checkout=success",
+                origin,
+                "success_url"
+            )
+            .unwrap(),
+            "https://www.savescentral.app/settings/billing?checkout=success"
+        );
+        // Reject arbitrary subdomains and www.localhost.
+        assert!(
+            validate_frontend_redirect_url(
+                "https://evil.savescentral.app/settings",
+                origin,
+                "success_url"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_frontend_redirect_url(
+                "http://www.localhost:3000/settings",
+                "http://localhost:3000",
+                "success_url"
+            )
+            .is_err()
         );
 
         // Reject cross-origin, scheme downgrade, port mismatch, and embedded credentials.
