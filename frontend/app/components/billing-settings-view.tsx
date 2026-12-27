@@ -390,9 +390,17 @@ export function BillingSettingsView() {
   return (
     <div className="settings-workbench billing-workbench">
       {notice && (
-        <p className="import-notice billing-status-banner" role="status">
-          {notice}
-        </p>
+        <div className="import-notice billing-status-banner" role="status">
+          <span>{notice}</span>
+          <button
+            type="button"
+            className="billing-status-dismiss"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss billing status message"
+          >
+            ×
+          </button>
+        </div>
       )}
       {actionError && (
         <p className="import-error" role="alert">

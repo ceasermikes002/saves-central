@@ -470,10 +470,8 @@ export function BillingScreen(): React.JSX.Element {
 
           {/* Subscription transparency & auto-renewal disclosure (App Store 3.1.2) */}
           <Text style={styles.disclosureText}>
-            Auto-renewable monthly subscription ({monthlyPriceLabel}/month)
-            billed to your {storeDisplayName} account. Renews automatically
-            unless canceled at least 24 hours before the end of the current
-            billing period in your {storeDisplayName} account settings.
+            Renews monthly. Cancel anytime in your {storeDisplayName} account
+            settings.
           </Text>
         </View>
       ) : null}

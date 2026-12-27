@@ -8347,8 +8347,34 @@ main:focus-visible {
 }
 
 .billing-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   border-color: rgba(5, 4, 6, 0.22);
   background: rgba(180, 248, 26, 0.16);
+}
+
+.billing-status-dismiss {
+  display: grid;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.65;
+}
+
+.billing-status-dismiss:hover,
+.billing-status-dismiss:focus-visible {
+  opacity: 1;
 }
 
 .billing-callout {
