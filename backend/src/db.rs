@@ -32,7 +32,11 @@ pub async fn create_pool(database_url: &str) -> Result<PgPool, sqlx::Error> {
 
 /// Applies the backend's embedded SQL migrations using an existing pool (used by tests).
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    sqlx::migrate!("./migrations").run(pool).await
+    let mut migrator = sqlx::migrate!("./migrations");
+    // Tolerate applied migrations from other branches (e.g. a shared dev DB that ran a
+    // feature-branch migration) while still applying pending migrations and verifying checksums.
+    migrator.set_ignore_missing(true);
+    migrator.run(pool).await
 }
 
 /// Applies embedded SQL migrations over a direct (non-pooled) connection when available.

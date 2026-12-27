@@ -723,6 +723,7 @@ fn normalize_v2_subscriptions(
 
 /// Maps RevenueCat store identifiers (`APP_STORE`, `MAC_APP_STORE`, `PLAY_STORE`, and lowercase
 /// REST variants) to our canonical provider kind. Rejects `TEST_STORE` by default.
+#[cfg(test)]
 pub fn map_rc_store_to_provider(store: &str) -> Option<BillingProviderKind> {
     map_rc_store_to_provider_with_test_store(store, false)
 }
