@@ -1,0 +1,304 @@
+/* === Design Tokens & Theme === */
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --brand-accent: #b4f81a;
+  --brand-accent-hover: #a5e713;
+  --brand-ink: #050406;
+  --background: #FFFDF8;
+  --foreground: var(--brand-ink);
+  --surface: #FFFDF8;
+  --surface-subtle: #f2f2f0;
+  --line: #e4e4e0;
+  --line-strong: #cfcfca;
+  --muted: #666662;
+  --muted-soft: #757570;
+  --destructive: #b42318;
+  --shell-fg-muted: #262528;
+  --shell-fg-faint: #666662;
+}
+
+.dark {
+  --shell-fg-muted: #d4d4d4;
+  --shell-fg-faint: #8e8e8e;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--brand-ink);
+  --color-primary-foreground: var(--surface);
+  --color-secondary: var(--surface-subtle);
+  --color-secondary-foreground: var(--brand-ink);
+  --color-muted: var(--surface-subtle);
+  --color-muted-foreground: var(--muted);
+  --color-border: var(--line);
+  --color-input: var(--surface);
+  --color-destructive: var(--destructive);
+  --font-sans: var(--font-outfit);
+  --color-shell-fg-muted: var(--shell-fg-muted);
+  --color-shell-fg-faint: var(--shell-fg-faint);
+  --color-ring: var(--foreground);
+}
+
+/* === Base Reset & Accessibility === */
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    color-scheme: light;
+    -webkit-tap-highlight-color: rgba(180, 248, 26, 0.28);
+  }
+
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
+
+  html,
+  body {
+    min-height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-outfit), sans-serif;
+    font-size: 14px;
+  }
+
+  button,
+  a,
+  summary {
+    color: inherit;
+    font: inherit;
+    touch-action: manipulation;
+  }
+
+  button {
+    cursor: pointer;
+  }
+}
+
+::selection {
+  background: var(--brand-accent);
+  color: var(--brand-ink);
+}
+
+button:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+main:focus-visible {
+  outline: 2px solid var(--brand-ink);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--brand-accent);
+}
+
+.skip-link {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 50;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--brand-ink);
+  color: var(--brand-accent);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+  transition: transform 140ms ease;
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+/* === Loading Indicator === */
+
+.loader-dots {
+  --loader-size: 32px;
+  --loader-dot-size: calc(var(--loader-size) * 0.25);
+  --loader-speed: 1s;
+  display: inline-flex;
+  width: var(--loader-size);
+  height: var(--loader-size);
+  align-items: center;
+  justify-content: center;
+  color: currentColor;
+}
+
+.loader-dots__group {
+  display: inline-flex;
+  width: var(--loader-size);
+  height: var(--loader-size);
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--loader-dot-size) * 0.55);
+}
+
+.loader-dots__dot {
+  width: var(--loader-dot-size);
+  height: var(--loader-dot-size);
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
+  animation: loader-dots-pulse var(--loader-speed) ease-in-out infinite;
+}
+
+.loader-dots__dot:nth-child(2) {
+  animation-delay: calc(var(--loader-speed) * 0.12);
+}
+
+.loader-dots__dot:nth-child(3) {
+  animation-delay: calc(var(--loader-speed) * 0.24);
+}
+
+@keyframes loader-dots-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loader-dots__dot {
+    animation: none !important;
+    opacity: 0.75;
+  }
+}
+
+/* === Shared Back Navigation Button === */
+
+.back-nav-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.back-nav-button:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-subtle);
+}
+
+.back-nav-button:active {
+  transform: scale(0.98);
+}
+
+.back-nav-button:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}
+
+.back-nav-button svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 140ms ease;
+}
+
+.back-nav-button:hover svg {
+  transform: translateX(-2px);
+}
+
+/* === Sound Icon SVG Transitions === */
+
+.sound-slash {
+  stroke-dasharray: 1 2;
+  stroke-dashoffset: 1.02;
+  --slash-ms: 200ms;
+  transition: stroke-dashoffset var(--slash-ms) var(--ease-out);
+}
+
+[data-muted="true"] .sound-slash {
+  stroke-dashoffset: 0;
+  --slash-ms: 260ms;
+}
+
+.sound-wave {
+  transform-box: view-box;
+  transform-origin: 11px 12px;
+  transition:
+    opacity 130ms var(--ease-out) var(--wave-delay),
+    transform 130ms var(--ease-out) var(--wave-delay),
+    filter 130ms var(--ease-out) var(--wave-delay);
+}
+
+[data-muted="true"] .sound-wave {
+  opacity: 0;
+  transform: scale(0.25);
+  filter: blur(1px);
+}
+
+.sound-wave-inner {
+  --wave-delay: 45ms;
+}
+
+.sound-wave-outer {
+  --wave-delay: 20ms;
+}
+
+[data-muted="true"] .sound-wave-inner {
+  --wave-delay: 50ms;
+}
+
+[data-muted="true"] .sound-wave-outer {
+  --wave-delay: 75ms;
+}
+
+.sound-speaker {
+  --speaker-ms: 220ms;
+  --speaker-delay: 0ms;
+  transition: transform var(--speaker-ms) var(--ease-out) var(--speaker-delay);
+}
+
+[data-muted="true"] .sound-speaker {
+  transform: translateX(5.5px);
+  --speaker-ms: 260ms;
+  --speaker-delay: 80ms;
+}
+
+/* === Global Reduced Motion === */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .sound-slash,
+  .sound-wave,
+  .sound-speaker {
+    transition: none;
+  }
+}
