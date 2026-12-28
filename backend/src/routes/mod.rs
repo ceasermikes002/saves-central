@@ -6,13 +6,17 @@ pub(crate) mod collections;
 pub(crate) mod imports;
 pub(crate) mod items;
 pub(crate) mod x;
+pub(crate) mod youtube;
 
 use crate::{
     ai_search::GeminiSearchClient,
     auth::{self, PgAuthState},
     billing::BillingService,
     logging,
-    platforms::x::{client::XApiClient, crypto::TokenCipher},
+    platforms::{
+        x::{client::XApiClient, crypto::TokenCipher},
+        youtube::client::YouTubeDataApiClient,
+    },
 };
 use axum::{
     Json, Router,
@@ -35,6 +39,7 @@ pub(crate) struct AppState {
     pub(crate) auth_cookie_secure: bool,
     pub(crate) x_client: Option<XApiClient>,
     pub(crate) x_cipher: TokenCipher,
+    pub(crate) youtube_client: Option<YouTubeDataApiClient>,
     pub(crate) ai_search_client: Option<GeminiSearchClient>,
     pub(crate) billing: BillingService,
 }
@@ -116,6 +121,26 @@ pub(crate) fn build_app(
         .route("/integrations/x/sync", post(x::sync_x_now))
         .route("/integrations/x/disconnect", delete(x::disconnect_x))
         .route(
+            "/integrations/youtube/status",
+            get(youtube::get_youtube_status),
+        )
+        .route(
+            "/integrations/youtube/sync",
+            post(youtube::sync_all_youtube_playlists),
+        )
+        .route(
+            "/integrations/youtube/playlists",
+            post(youtube::add_youtube_playlist),
+        )
+        .route(
+            "/integrations/youtube/playlists/{id}",
+            delete(youtube::remove_youtube_playlist),
+        )
+        .route(
+            "/integrations/youtube/playlists/{id}/sync",
+            post(youtube::sync_youtube_playlist),
+        )
+        .route(
             "/collections",
             get(collections::get_collections).post(collections::create_collection),
         )
@@ -174,6 +199,7 @@ mod tests {
             auth_cookie_secure: false,
             x_client: None,
             x_cipher: TokenCipher::from_secret("test-secret-key-at-least-32-bytes-long"),
+            youtube_client: None,
             ai_search_client: None,
             billing: BillingService::disabled_for_test(),
         };

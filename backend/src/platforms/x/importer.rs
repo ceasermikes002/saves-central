@@ -169,8 +169,8 @@ impl fmt::Display for XSyncError {
                 next_manual_sync_at,
             } => write!(
                 f,
-                "Manual X sync is limited to once every 24 hours. Next sync available at {}",
-                next_manual_sync_at.to_rfc3339()
+                "Manual X sync is limited to once every 24 hours. Next sync available on {}.",
+                next_manual_sync_at.format("%b %-d at %H:%M UTC")
             ),
             Self::InvalidOAuthState => {
                 write!(f, "The X authorization session expired or is invalid. Please try again.")

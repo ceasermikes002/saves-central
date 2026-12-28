@@ -1,6 +1,6 @@
 # Saves Central backend
 
-Rust/Axum REST API backed by PostgreSQL (`sqlx`) and [`rs-auth`](https://rs-auth.com/). Handles multi-user authentication (web cookies + mobile Bearer tokens), Resend transactional emails, account management, archive imports (Instagram, YouTube, Pinterest, TikTok), OAuth 2.0 sync (X & Pinterest), multi-platform collection organization, Gemini AI search, and multi-provider subscription billing (Polar + RevenueCat).
+Rust/Axum REST API backed by PostgreSQL (`sqlx`) and [`rs-auth`](https://rs-auth.com/). Handles multi-user authentication (web cookies + mobile Bearer tokens), Resend transactional emails, account management, archive imports (Instagram, YouTube Takeout CSV, Pinterest, TikTok), YouTube Data API v3 playlist auto-sync, OAuth 2.0 sync (X & Pinterest), multi-platform collection organization, Gemini AI search, and multi-provider subscription billing (Polar + RevenueCat).
 
 ## Configuration
 
@@ -26,6 +26,7 @@ Copy `.env.example` to `.env` for shared credentials, and use `.env.development.
 | `X_AUTO_SYNC_INTERVAL_DAYS` | No | `14` | Days between automated background X bookmark syncs |
 | `X_MANUAL_SYNC_COOLDOWN_HOURS` | No | `24` | Minimum hours between manual user-triggered X syncs |
 | `X_WORKER_POLL_SECONDS` | No | `21600` (6 hours) | Background X sync worker scan interval in seconds |
+| `YOUTUBE_API_KEY` | No | — | Google Cloud YouTube Data API v3 key (enables automatic syncing of linked public/unlisted YouTube playlists without Google OAuth) |
 | `PINTEREST_CLIENT_ID` / `PINTEREST_CLIENT_SECRET` | No | — | Pinterest API v5 OAuth 2.0 credentials (enables Pinterest OAuth sync & background worker) |
 | `PINTEREST_REDIRECT_URI` | No | `{FRONTEND_URL}/api/v1/integrations/pinterest/callback` | Registered Pinterest OAuth callback URI |
 | `PINTEREST_USE_SANDBOX` | No | `false` | Set `true` to target `https://api-sandbox.pinterest.com` during Trial access |
@@ -60,10 +61,10 @@ cargo run
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main.rs` | Bootstrap: config loading, Postgres pool & migrations, X/Pinterest background sync workers, and server startup |
+| `src/main.rs` | Bootstrap: config loading, Postgres pool & migrations, X/YouTube/Pinterest background sync workers, and server startup |
 | `src/error.rs` | Shared `ApiError` type, structured billing/quota error codes, and JSON HTTP responses |
 | `src/billing/` | Multi-provider billing domain (`mod.rs` — `BillingService`, quota checks, webhook deduplication; `provider.rs` — `BillingCheckoutProvider` & `BillingSyncProvider` traits; `polar.rs` — Polar REST & Standard Webhooks; `revenuecat.rs` — RevenueCat REST & webhook verification) |
-| `src/routes/` | Axum router assembly (`mod.rs`), `/health`, and handlers split by area (`account.rs`, `billing.rs`, `collections.rs`, `imports.rs`, `items.rs`, `pinterest.rs`, `x.rs`) |
+| `src/routes/` | Axum router assembly (`mod.rs`), `/health`, and handlers split by area (`account.rs`, `billing.rs`, `collections.rs`, `imports.rs`, `items.rs`, `pinterest.rs`, `x.rs`, `youtube.rs`) |
 | `src/auth.rs`, `src/account.rs`, `src/email.rs` | `rs-auth` setup (web cookies + `/api/v1/auth/mobile` Bearer auth), Resend/log email delivery, account profile & deletion logic |
 | `src/config.rs`, `src/db.rs`, `src/logging.rs` | Environment validation, pooled/direct PostgreSQL helpers, and structured logging |
 | `src/platforms/`, `src/repositories/`, `src/domain/` | Platform parsers/importers (`instagram`, `x`, `youtube`, `pinterest`, `tiktok`) and SQL repositories |
@@ -127,11 +128,15 @@ cargo run
 ### Archive imports (`/api/v1/imports`, auth required)
 
 - `POST /api/v1/imports/instagram` — accepts `multipart/form-data` containing `saved_posts` and `saved_collections` JSON files. Runs transactionally, repairs recognizable Latin-1/Windows-1252 mojibake in normalized captions while keeping original export records in `raw_data`, and reports collection-only discrepancies.
-- `POST /api/v1/imports/youtube` — accepts `multipart/form-data` containing one or more Google Takeout CSV files (`files` field: optional `playlists.csv` plus `*-videos.csv` files such as `Watch later-videos.csv`). Deduplicates videos across playlists, enriches missing titles/channels via YouTube oEmbed, and persists playlists transactionally while preserving manual collections.
+- `POST /api/v1/imports/youtube` — accepts `multipart/form-data` containing one or more Google Takeout CSV files (`files` field: optional `playlists.csv` plus `*-videos.csv` files such as `Watch later-videos.csv`). Optional secondary import path ideal for private Watch Later backlogs: deduplicates videos across playlists and linked playlists, enriches missing titles/channels via YouTube oEmbed, and persists playlists transactionally while preserving manual collections.
 - `POST /api/v1/imports/pinterest` — accepts `multipart/form-data` containing one or more Pinterest privacy archive HTML files (`files` field: `0001.html`, `0002.html`, … from `pinterest/pins/`). Strips `Ip Address` fields, builds deterministic `i.pinimg.com` image URLs, preserves secret/unavailable flags, and persists boards transactionally while preserving manual collections.
 - `POST /api/v1/imports/tiktok` — accepts `multipart/form-data` containing `user_data_tiktok.json`. Imports Favorite Videos and Favorite Collection names transactionally.
 - `GET /api/v1/imports/status?platform=instagram|youtube|pinterest|tiktok` — returns the most recent completed manual upload timestamp and counts for freshness cues.
 - `GET /api/v1/imports/{id}` — retrieve the status, counts, and discrepancies of an import batch owned by the signed-in user.
+
+### YouTube playlist auto-sync (`/api/v1/integrations/youtube/*`, auth required)
+
+- `GET/POST/DELETE /api/v1/integrations/youtube/*` — list, link, manually sync, and unlink public or unlisted YouTube playlist URLs via Google's YouTube Data API v3 (`YOUTUBE_API_KEY`, no Google OAuth required). Pulls full video titles, channel names, descriptions, hashtags, and thumbnails automatically, refreshes linked playlists in the background every 7 days, enforces a 1-hour manual refresh cooldown, and allows unlimited linked playlists on Free and Pro.
 
 ### X & Pinterest OAuth sync (`/api/v1/integrations/{x,pinterest}`, auth required except callbacks)
 

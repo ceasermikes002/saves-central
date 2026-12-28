@@ -746,6 +746,232 @@
   font-weight: 600;
 }
 
+/* === YouTube Playlist Auto-Sync & Takeout Fallback === */
+.yt-sync-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.yt-sync-card {
+  gap: 16px;
+}
+
+.yt-sync-tip {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--shell-fg-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.yt-sync-tip strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.yt-playlist-form {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.yt-playlist-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.yt-playlist-input::placeholder {
+  color: var(--muted-soft);
+}
+
+.yt-playlist-input:hover:not(:disabled) {
+  border-color: var(--brand-ink);
+}
+
+.yt-playlist-input:focus-visible {
+  border-color: var(--brand-ink);
+  outline: 2px solid var(--brand-ink);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px var(--brand-accent);
+}
+
+.yt-playlist-input:disabled {
+  cursor: default;
+  background: var(--surface-subtle);
+  opacity: 0.6;
+}
+
+.yt-playlist-submit {
+  flex: 0 0 auto;
+}
+
+.yt-sync-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.yt-playlist-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  list-style: none;
+  overflow: hidden;
+}
+
+.yt-playlist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--surface);
+}
+
+.yt-playlist-row + .yt-playlist-row {
+  border-top: 1px solid var(--line);
+}
+
+.yt-playlist-meta {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.yt-playlist-title-row {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.yt-playlist-title {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yt-playlist-title:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.yt-playlist-submeta {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.yt-playlist-row-error {
+  margin: 3px 0 0;
+  color: var(--destructive);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.yt-playlist-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.yt-unlink-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.import-fallback-details {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.import-fallback-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+  transition: color 140ms ease;
+}
+
+.import-fallback-summary::-webkit-details-marker {
+  display: none;
+}
+
+.import-fallback-summary::after {
+  content: "+";
+  flex: 0 0 auto;
+  color: var(--muted-soft);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.import-fallback-details[open] .import-fallback-summary::after {
+  content: "−";
+}
+
+.import-fallback-summary:hover,
+.import-fallback-details[open] .import-fallback-summary {
+  color: var(--foreground);
+}
+
+.import-fallback-summary-left {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.import-fallback-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-top: 1px solid var(--line);
+}
+
 /* === Manual-Import Freshness Indicators === */
 /* Passive manual-import freshness indicators (Instagram / future manual exports) */
 .import-freshness-icon {
@@ -1085,5 +1311,38 @@
 
   .import-guide-video-wrap {
     padding: 0 12px 12px;
+  }
+
+  .yt-playlist-form {
+    flex-direction: column;
+  }
+
+  .yt-playlist-input {
+    min-height: 42px;
+    font-size: 16px;
+  }
+
+  .yt-playlist-submit {
+    width: 100%;
+    min-height: 40px;
+  }
+
+  .yt-playlist-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .yt-playlist-actions {
+    justify-content: flex-start;
+  }
+
+  .import-fallback-summary {
+    padding: 12px 14px;
+  }
+
+  .import-fallback-body {
+    padding: 14px;
   }
 }

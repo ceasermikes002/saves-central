@@ -40,6 +40,7 @@ async fn verifies_account_profile_and_deletion_flow() {
                 auth_cookie_secure: false,
                 x_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                youtube_client: None,
                 ai_search_client: None,
                 billing: BillingService::disabled_for_test(),
             };

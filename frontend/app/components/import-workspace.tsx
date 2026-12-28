@@ -105,11 +105,11 @@ const IMPORT_PROFILES: Record<PlatformId, ImportPlatformProfile> = {
     id: "youtube",
     label: "YouTube",
     supported: true,
-    subtitle: "Takeout CSVs",
+    subtitle: "Playlist sync",
     exportSteps: [
-      "Open takeout.google.com, deselect all, and select only YouTube and YouTube Music → playlists.",
-      "Unzip the export and open Takeout/YouTube and YouTube Music/playlists/.",
-      "Upload playlists.csv (optional) along with one or more *-videos.csv files such as Watch later-videos.csv.",
+      "Copy any public or unlisted YouTube playlist URL (no Google OAuth required).",
+      "Paste the URL to import video titles, channel names, descriptions, and thumbnails for instant keyword and AI search.",
+      "Saves Central auto-syncs linked playlists every 7 days; Google Takeout CSV import is also available for private Watch Later.",
     ],
   },
   pinterest: {
@@ -148,8 +148,8 @@ const IMPORT_FOOTER_COPY: Record<PlatformId, { left: string; right: string }> = 
     right: "Auto-syncs every 14 days · Manual sync once per 24h",
   },
   youtube: {
-    left: "Google Takeout playlists.csv & *-videos.csv",
-    right: "Max 50\u00A0MB combined · Re-imports keep manual categories",
+    left: "YouTube Data API v3 · Public or unlisted playlist URLs (no OAuth required)",
+    right: "Auto-syncs every 7 days · Google Takeout CSV also available for private Watch Later",
   },
   pinterest: {
     left: "Pinterest privacy archive pins/*.html (0001.html, …)",

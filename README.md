@@ -2,14 +2,14 @@
 
 Saves Central is a private personal library for collecting, organizing, and browsing saved social posts out of the feed. The repository contains a Rust/Axum API backend backed by PostgreSQL, a Next.js web application, and a standalone React Native / Expo mobile client.
 
-**Instagram** (JSON export import), **X** (OAuth 2.0 PKCE bookmark sync with scheduled refreshes), **YouTube** (Google Takeout playlist CSV import with automatic oEmbed title/channel enrichment), **Pinterest** (privacy archive `pins/*.html` import plus API v5 OAuth board/pin sync), and **TikTok** (Favorite Videos JSON export import with collection names) are all connected end-to-end.
+**Instagram** (JSON export import), **X** (OAuth 2.0 PKCE bookmark sync with scheduled refreshes), **YouTube** (public & unlisted playlist auto-sync via YouTube Data API v3 with 7-day refreshes and full descriptions/hashtags, plus optional Google Takeout CSV import for private Watch Later), **Pinterest** (privacy archive `pins/*.html` import plus API v5 OAuth board/pin sync), and **TikTok** (Favorite Videos JSON export import with collection names) are all connected end-to-end.
 
 ## Key features
 
 - **Account authentication & recovery (`rs-auth`):** Email/password signup and login with PostgreSQL-backed sessions, signed HTTP-only cookies on web, SecureStore Bearer tokens on mobile, Resend email verification (with resend cooldown), forgot/reset password (revoking active sessions), profile/avatar management, and permanent account deletion.
 - **Instagram saves:** Transactional import of Instagram `saved_posts.json` and `saved_collections.json` exports, Latin-1/Windows-1252 mojibake caption repair, Reels/post embed viewer, and discrepancy reporting.
 - **X bookmarks (included free):** OAuth 2.0 PKCE connection with AES-256-GCM encrypted tokens, automatic 14-day background sync, 24-hour manual refresh cooldown, X Premium folder support, and a dedicated post reader view.
-- **YouTube playlists:** Transactional import of Google Takeout `playlists.csv` and `*-videos.csv` exports (such as `Watch later-videos.csv`), keyless oEmbed title/channel enrichment, privacy-enhanced video embeds, and manual collection organization.
+- **YouTube playlists (included free):** Auto-sync unlimited public or unlisted YouTube playlist URLs via the YouTube Data API v3 (`YOUTUBE_API_KEY`, no Google OAuth required) with 7-day background refreshes, 1-hour manual refresh cooldown, full video titles/channels/descriptions/hashtags/thumbnails for rich keyword & Gemini AI search, and privacy-enhanced video embeds—plus optional Google Takeout CSV import (`playlists.csv` and `*-videos.csv`, such as `Watch later-videos.csv`) for private Watch Later.
 - **Pinterest pins & boards:** Transactional import of Pinterest privacy archive HTML exports (`pinterest/pins/0001.html`, …) plus optional Pinterest API v5 OAuth sync, direct `i.pinimg.com` image rendering with Story Pin slide support, subtle `Secret`/`Unavailable` status badges, automatic stripping of export IP addresses, and board collection management.
 - **TikTok favorites:** Transactional import of TikTok `user_data_tiktok.json` exports with Favorite Videos and Favorite Collection names ready to organize out of `Other`.
 - **Collections, search & AI search:** Multi-platform collections (`?platform=instagram|x|youtube|pinterest|tiktok`), keyset/page pagination, accent-insensitive keyword search, Gemini AI search, manual collections, and organizing unassigned `Other` saves while preserving imported/synced structures across re-imports.
@@ -20,7 +20,7 @@ Saves Central is a private personal library for collecting, organizing, and brow
 
 | Tier | Price | Included |
 | --- | --- | --- |
-| **Free** | `$0` (forever) | Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok), X OAuth bookmark sync (14-day auto-refresh), instant keyword search across all saves, **10 Gemini AI searches/month**, up to **5 manual collections** |
+| **Free** | `$0` (forever) | Unlimited archive imports (Instagram, Pinterest, TikTok, YouTube Watch Later CSV), X OAuth bookmark sync (14-day auto-refresh), unlimited YouTube playlist auto-sync (7-day auto-refresh), instant keyword search across all saves, **10 Gemini AI searches/month**, up to **5 manual collections** |
 | **Pro** | `$9 / month` | Everything in Free, **200 Gemini AI searches/month**, **Native Mobile Share Sheet saving** (iOS & Android), **MCP server access** for AI assistants, **unlimited manual collections** |
 
 - **Web checkout & customer portal:** Powered by [Polar](https://polar.sh) (`POST /api/v1/billing/checkout`, `POST /api/v1/billing/portal`, `POST /api/v1/webhooks/polar`).
@@ -44,6 +44,7 @@ Saves Central is a private personal library for collecting, organizing, and brow
 - Node.js and pnpm
 - Optional: [Resend](https://resend.com/) API key for real verification and password-reset emails (falls back to structured dev logs when unset)
 - Optional: X Developer Portal / Pinterest Developer Portal OAuth 2.0 credentials
+- Optional: Google Cloud [YouTube Data API v3](https://developers.google.com/youtube/v3) API key (`YOUTUBE_API_KEY`) for automatic public/unlisted playlist syncing
 - Optional: [Polar](https://polar.sh) and/or [RevenueCat](https://www.revenuecat.com/) credentials for subscription billing
 
 ## Run locally
@@ -70,6 +71,9 @@ Both services load layered `.env` files automatically in development mode (`.env
    X_CLIENT_SECRET=
    PINTEREST_CLIENT_ID=
    PINTEREST_CLIENT_SECRET=
+
+   # Optional: YouTube Data API v3 key for automatic public/unlisted playlist syncing
+   YOUTUBE_API_KEY=
 
    # Optional: Gemini API for context-aware AI search on All Saves
    GEMINI_API_KEY=
@@ -142,6 +146,7 @@ The web frontend routes all browser API calls through same-origin Next.js route 
 - **Account:** `GET /api/v1/account`, `PATCH /api/v1/account/profile`, `DELETE /api/v1/account`.
 - **Billing:** `GET /api/v1/billing/status`, `POST /api/v1/billing/checkout`, `POST /api/v1/billing/portal`, `POST /api/v1/billing/sync`.
 - **Archive imports:** `POST /api/v1/imports/instagram`, `POST /api/v1/imports/youtube`, `POST /api/v1/imports/pinterest`, `POST /api/v1/imports/tiktok`, `GET /api/v1/imports/status`, `GET /api/v1/imports/{id}`.
+- **YouTube playlist auto-sync:** `GET/POST/DELETE /api/v1/integrations/youtube/*` (list, link, sync, and unlink public & unlisted YouTube playlists via YouTube Data API v3).
 - **X & Pinterest OAuth sync:** `GET/POST/DELETE /api/v1/integrations/x/{status,connect,callback,sync,disconnect}`, `GET/POST/DELETE /api/v1/integrations/pinterest/{status,connect,callback,sync,disconnect}`.
 - **Collections & organization (`?platform=instagram|x|youtube|pinterest|tiktok`):**
   - `GET /api/v1/items`, `POST /api/v1/items`, `POST /api/v1/items/ai-search`

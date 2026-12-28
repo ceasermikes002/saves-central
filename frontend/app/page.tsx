@@ -32,12 +32,12 @@ const WORKFLOW_STEPS = [
   {
     number: "1",
     title: "Connect or export your saves",
-    body: "Connect X directly with OAuth, or import your Instagram JSON, YouTube Google Takeout, Pinterest HTML, or TikTok JSON export.",
+    body: "Connect X with OAuth or paste any public or unlisted YouTube playlist URL to auto-sync, or import your Instagram JSON, YouTube Takeout, Pinterest HTML, or TikTok JSON export.",
   },
   {
     number: "2",
     title: "Keep your archive fresh",
-    body: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram, YouTube, Pinterest, and TikTok exports can be re-imported without duplicates.",
+    body: "YouTube playlists auto-sync every 7 days and X bookmarks every 14 days with on-demand refreshes, while Instagram, Pinterest, TikTok, and Watch Later exports re-import cleanly without duplicates.",
   },
   {
     number: "3",
@@ -70,7 +70,7 @@ const PLATFORM_STATUS: readonly {
   {
     id: "youtube",
     name: "YouTube",
-    detail: "Google Takeout playlist CSVs (Watch Later & playlists) with embeds",
+    detail: "Public & unlisted playlist auto-sync with embeds (plus Takeout CSV)",
     status: "Available",
     available: true,
   },
@@ -91,8 +91,8 @@ const PLATFORM_STATUS: readonly {
 ];
 
 const FREE_PLAN_FEATURES = [
-  "Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok)",
-  "X OAuth bookmark sync with 14-day auto-refresh",
+  "Unlimited archive imports (Instagram, Pinterest, TikTok, YouTube CSV)",
+  "Auto-sync X bookmarks (14-day) & unlimited YouTube playlists (7-day)",
   "Instant keyword search across all saves",
   "10 Gemini AI searches / month",
   "Up to 5 manual collections",
@@ -102,8 +102,8 @@ const PRO_PLAN_FEATURES = [
   "Everything in Free",
   "200 Gemini AI searches / month",
   "Native Mobile Share Sheet saving (iOS & Android)",
-  "MCP server access for AI assistants",
   "Unlimited manual collections",
+  "MCP server access for AI assistants (coming soon)",
 ] as const;
 
 function PricingCheckIcon() {
@@ -326,11 +326,10 @@ export default function LandingPage() {
               </h1>
               <p className="landing-lead">
                 A simple, clutter-free library for everything you save across
-                platforms. Sync your <SketchPlatformMark platform="x" />{" "}
-                bookmarks automatically, drop in{" "}
-                <SketchPlatformMark platform="instagram" /> exports,{" "}
-                <SketchPlatformMark platform="youtube" /> playlists, and{" "}
-                <SketchPlatformMark platform="pinterest" /> pins, plus{" "}
+                platforms. Auto-sync your <SketchPlatformMark platform="x" />{" "}
+                bookmarks and <SketchPlatformMark platform="youtube" />{" "}
+                playlists, drop in <SketchPlatformMark platform="instagram" />{" "}
+                exports, <SketchPlatformMark platform="pinterest" /> pins, and{" "}
                 <SketchPlatformMark platform="tiktok" /> favorites whenever you
                 catch up, and browse every collection out of the feed.
               </p>
@@ -362,13 +361,14 @@ export default function LandingPage() {
                 Sync or import, browse calmly
               </h2>
               <p className="landing-section-copy">
-                No browser extensions or fragile scrapers. Connect{" "}
-                <SketchPlatformMark platform="x" /> for scheduled bookmark sync,
-                upload <SketchPlatformMark platform="instagram" /> JSON exports,{" "}
-                <SketchPlatformMark platform="youtube" /> Takeout playlists, or{" "}
-                <SketchPlatformMark platform="pinterest" /> pins, or{" "}
-                <SketchPlatformMark platform="tiktok" /> favorites anytime, and
-                search all your saves in one place.
+                No browser extensions or fragile scrapers. Auto-sync{" "}
+                <SketchPlatformMark platform="x" /> bookmarks and{" "}
+                <SketchPlatformMark platform="youtube" /> public or unlisted
+                playlists on a schedule, or upload{" "}
+                <SketchPlatformMark platform="instagram" /> JSON exports,{" "}
+                <SketchPlatformMark platform="pinterest" /> pins,{" "}
+                <SketchPlatformMark platform="tiktok" /> favorites, and Watch
+                Later CSVs anytime, and search all your saves in one place.
               </p>
             </div>
 
@@ -400,10 +400,11 @@ export default function LandingPage() {
                 <div className="landing-principle">
                   <h3>Exports and sync, side by side</h3>
                   <p>
-                    Connect X once for automatic 14-day bookmark refreshes and
-                    on-demand manual syncs, or upload Instagram JSON exports,
-                    YouTube Takeout playlist CSVs, Pinterest pins HTML, and
-                    TikTok Favorite Videos JSON on your own schedule —
+                    Link any public or unlisted YouTube playlist URL for
+                    automatic 7-day refreshes (no Google OAuth required) and
+                    connect X for 14-day bookmark syncs, or upload Instagram
+                    JSON exports, YouTube Watch Later CSVs, Pinterest pins HTML,
+                    and TikTok Favorite Videos JSON on your own schedule —
                     everything lands in the same calm library.
                   </p>
                 </div>
@@ -475,7 +476,7 @@ export default function LandingPage() {
               <p className="landing-section-copy">
                 Collect, sync, and search your archive free forever. Upgrade to
                 Pro when you want higher AI search limits, native mobile share
-                saving, and MCP access for your AI assistants.
+                saving, and upcoming MCP access for your AI assistants.
               </p>
             </div>
 
@@ -491,8 +492,8 @@ export default function LandingPage() {
                     <span>/ month</span>
                   </p>
                   <p className="landing-pricing-summary">
-                    A quiet, private library for all your platform exports and
-                    automatic X bookmark sync.
+                    A quiet, private library for all your platform exports plus
+                    automatic X bookmark and YouTube playlist sync.
                   </p>
                 </div>
 
@@ -528,8 +529,8 @@ export default function LandingPage() {
                     <span>/ month</span>
                   </p>
                   <p className="landing-pricing-summary">
-                    For deep archives, one-tap mobile saving, and connecting
-                    your library to AI tools via MCP.
+                    For deep archives, one-tap mobile saving, and upcoming MCP
+                    access for your AI tools.
                   </p>
                 </div>
 
@@ -580,9 +581,10 @@ export default function LandingPage() {
                 Frequently asked questions
               </h2>
               <p className="landing-section-copy">
-                Direct answers on Instagram and TikTok JSON exports, YouTube
-                Takeout playlists, Pinterest pins archives, X OAuth bookmark
-                sync, keyword and AI search, and account privacy.
+                Direct answers on YouTube playlist auto-sync and Watch Later
+                exports, X OAuth bookmark sync, Instagram and TikTok JSON
+                exports, Pinterest pins archives, keyword and AI search, and
+                account privacy.
               </p>
               <Link href="/guides" className="landing-faq-guides-link">
                 Read setup guides
@@ -611,10 +613,10 @@ export default function LandingPage() {
             <div className="landing-closing-copy">
               <h2>Your saved posts, out of the feed.</h2>
               <p>
-                Create a free account to sync your{" "}
-                <SketchPlatformMark platform="x" /> bookmarks or drop in your{" "}
-                <SketchPlatformMark platform="instagram" />,{" "}
-                <SketchPlatformMark platform="youtube" />, and{" "}
+                Create a free account to auto-sync your{" "}
+                <SketchPlatformMark platform="x" /> bookmarks and{" "}
+                <SketchPlatformMark platform="youtube" /> playlists, or drop in
+                your <SketchPlatformMark platform="instagram" />,{" "}
                 <SketchPlatformMark platform="pinterest" />, or{" "}
                 <SketchPlatformMark platform="tiktok" /> favorites in minutes.
               </p>

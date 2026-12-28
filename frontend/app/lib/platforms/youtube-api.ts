@@ -8,7 +8,9 @@ import {
   cacheRequest,
   clearApiResponseCache,
   isRecord,
+  parseApiErrorDetails,
   requestJson,
+  type ApiErrorDetails,
 } from "../saved-library-api";
 import type {
   LibraryCollection,
@@ -58,6 +60,57 @@ export interface YouTubeImportProgress {
   percent: number;
 }
 
+export interface YouTubeSyncedPlaylist {
+  id: string;
+  playlistId: string;
+  playlistTitle: string;
+  playlistUrl: string;
+  channelTitle: string | null;
+  privacyStatus: string | null;
+  thumbnailUrl: string | null;
+  collectionId: string | null;
+  status: "active" | "error";
+  itemCount: number;
+  lastSyncedAt: string | null;
+  nextScheduledSyncAt: string | null;
+  syncInProgress: boolean;
+  lastSyncError: string | null;
+  canManualSync: boolean;
+  nextManualSyncAt: string | null;
+}
+
+export interface YouTubeSyncStatus {
+  configured: boolean;
+  connected: boolean;
+  status: "disconnected" | "connected" | "error";
+  playlistCount: number;
+  playlists: YouTubeSyncedPlaylist[];
+  lastSyncedAt: string | null;
+  nextScheduledSyncAt: string | null;
+  syncInProgress: boolean;
+  lastSyncError: string | null;
+  canManualSync: boolean;
+  nextManualSyncAt: string | null;
+  autoSyncIntervalDays: number;
+  manualSyncCooldownHours: number;
+  totalSavedItems: number;
+}
+
+export interface YouTubePlaylistSyncResult {
+  batchId: string;
+  playlist: YouTubeSyncedPlaylist;
+  fetchedItems: number;
+  newItems: number;
+  status: string;
+}
+
+export interface YouTubeSyncAllResult {
+  syncedPlaylists: number;
+  fetchedItems: number;
+  newItems: number;
+  status: string;
+}
+
 function requiredString(value: unknown, field: string): string {
   if (typeof value !== "string") {
     throw new Error(`The YouTube response is missing a valid ${field}.`);
@@ -67,6 +120,191 @@ function requiredString(value: unknown, field: string): string {
 
 function nullableString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function finiteNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function parsePlaylistStatus(value: unknown): "active" | "error" {
+  if (value === "active" || value === "error") {
+    return value;
+  }
+  throw new Error("The YouTube playlist response has an invalid status.");
+}
+
+function parseSyncOverallStatus(
+  value: unknown,
+): "disconnected" | "connected" | "error" {
+  if (value === "active") {
+    return "connected";
+  }
+  if (value === "disconnected" || value === "connected" || value === "error") {
+    return value;
+  }
+  throw new Error("The YouTube sync status response has an invalid status.");
+}
+
+function parseSyncedPlaylist(value: unknown): YouTubeSyncedPlaylist {
+  if (!isRecord(value)) {
+    throw new Error("Invalid YouTube synced playlist response.");
+  }
+  return {
+    id: requiredString(value.id, "playlist record ID"),
+    playlistId: requiredString(value.playlist_id, "YouTube playlist ID"),
+    playlistTitle: requiredString(value.playlist_title, "playlist title"),
+    playlistUrl: requiredString(value.playlist_url, "playlist URL"),
+    channelTitle: nullableString(value.channel_title),
+    privacyStatus: nullableString(value.privacy_status),
+    thumbnailUrl: nullableString(value.thumbnail_url),
+    collectionId: nullableString(value.collection_id),
+    status: parsePlaylistStatus(value.status),
+    itemCount: finiteNumber(value.item_count, 0),
+    lastSyncedAt: nullableString(value.last_synced_at),
+    nextScheduledSyncAt: nullableString(value.next_scheduled_sync_at),
+    syncInProgress: Boolean(value.sync_in_progress),
+    lastSyncError: nullableString(value.last_sync_error),
+    canManualSync: Boolean(value.can_manual_sync),
+    nextManualSyncAt: nullableString(value.next_manual_sync_at),
+  };
+}
+
+function parseSyncStatus(value: unknown): YouTubeSyncStatus {
+  if (!isRecord(value)) {
+    throw new Error("Invalid YouTube sync status response.");
+  }
+  if (value.playlists !== undefined && !Array.isArray(value.playlists)) {
+    throw new Error("Invalid YouTube synced playlists list.");
+  }
+  const playlists = Array.isArray(value.playlists)
+    ? value.playlists.map(parseSyncedPlaylist)
+    : [];
+
+  return {
+    configured: Boolean(value.configured),
+    connected: Boolean(value.connected),
+    status: parseSyncOverallStatus(value.status),
+    playlistCount: finiteNumber(value.playlist_count, playlists.length),
+    playlists,
+    lastSyncedAt: nullableString(value.last_synced_at),
+    nextScheduledSyncAt: nullableString(value.next_scheduled_sync_at),
+    syncInProgress: Boolean(value.sync_in_progress),
+    lastSyncError: nullableString(value.last_sync_error),
+    canManualSync: Boolean(value.can_manual_sync),
+    nextManualSyncAt: nullableString(value.next_manual_sync_at),
+    autoSyncIntervalDays: finiteNumber(value.auto_sync_interval_days, 7),
+    manualSyncCooldownHours: finiteNumber(value.manual_sync_cooldown_hours, 1),
+    totalSavedItems: finiteNumber(value.total_saved_items, 0),
+  };
+}
+
+function parsePlaylistSyncResult(value: unknown): YouTubePlaylistSyncResult {
+  if (!isRecord(value)) {
+    throw new Error("Invalid YouTube playlist sync response.");
+  }
+  return {
+    batchId: requiredString(value.batch_id, "batch ID"),
+    playlist: parseSyncedPlaylist(value.playlist),
+    fetchedItems: finiteNumber(value.fetched_items, 0),
+    newItems: finiteNumber(value.new_items, 0),
+    status: requiredString(value.status, "sync status"),
+  };
+}
+
+function parseSyncAllResult(value: unknown): YouTubeSyncAllResult {
+  if (!isRecord(value)) {
+    throw new Error("Invalid YouTube sync response.");
+  }
+  return {
+    syncedPlaylists: finiteNumber(value.synced_playlists, 0),
+    fetchedItems: finiteNumber(value.fetched_items, 0),
+    newItems: finiteNumber(value.new_items, 0),
+    status: requiredString(value.status, "sync status"),
+  };
+}
+
+const ISO_TIMESTAMP_PATTERN =
+  /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/g;
+
+/** Replaces raw ISO-8601/RFC3339 timestamps in backend error strings with localized readable times. */
+function formatEmbeddedTimestamps(message: string): string {
+  return message.replace(ISO_TIMESTAMP_PATTERN, (raw) => {
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    const now = new Date();
+    const isSameDay =
+      parsed.getFullYear() === now.getFullYear() &&
+      parsed.getMonth() === now.getMonth() &&
+      parsed.getDate() === now.getDate();
+    return new Intl.DateTimeFormat(
+      undefined,
+      isSameDay
+        ? { timeStyle: "short" }
+        : { dateStyle: "medium", timeStyle: "short" },
+    ).format(parsed);
+  });
+}
+
+async function readIntegrationError(
+  response: Response,
+  fallback: string,
+): Promise<{ message: string; details: ApiErrorDetails }> {
+  try {
+    const parsed: unknown = await response.json();
+    if (isRecord(parsed)) {
+      const message =
+        typeof parsed.error === "string" && parsed.error.trim()
+          ? formatEmbeddedTimestamps(parsed.error.trim())
+          : fallback;
+      return { message, details: parseApiErrorDetails(parsed) };
+    }
+  } catch {
+    // Ignore non-JSON error payloads and fall back to status-based message.
+  }
+  return { message: fallback, details: {} };
+}
+
+async function sendYouTubeIntegrationRequest(
+  url: string,
+  init: {
+    method: "GET" | "POST" | "DELETE";
+    body?: unknown;
+    signal?: AbortSignal;
+  },
+  fallbackError: string,
+): Promise<Response> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  let serializedBody: string | undefined;
+  if (init.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    serializedBody = JSON.stringify(init.body);
+  }
+
+  const response = await fetch(url, {
+    method: init.method,
+    headers,
+    body: serializedBody,
+    cache: "no-store",
+    signal: init.signal,
+  });
+
+  if (response.status === 401 && typeof window !== "undefined") {
+    clearApiResponseCache();
+    window.location.assign(
+      buildLoginRedirectPath(window.location.pathname, window.location.search),
+    );
+    throw new ApiRequestError("Your session has expired.", 401);
+  }
+
+  if (!response.ok) {
+    const { message, details } = await readIntegrationError(
+      response,
+      `${fallbackError} (${response.status}).`,
+    );
+    throw new ApiRequestError(message, response.status, details);
+  }
+
+  return response;
 }
 
 /** Extracts a YouTube video ID from `external_id` or a standard watch/short URL. */
@@ -346,6 +584,69 @@ export function importYouTubeExport({
     onProgress?.({ phase: "uploading", percent: 8 });
     xhr.send(formData);
   });
+}
+
+/** Fetches the current YouTube playlist sync status and tracked playlists. */
+export async function getYouTubeSyncStatus(
+  signal?: AbortSignal,
+): Promise<YouTubeSyncStatus> {
+  const response = await sendYouTubeIntegrationRequest(
+    "/api/v1/integrations/youtube/status",
+    { method: "GET", signal },
+    "Could not load YouTube sync status",
+  );
+  const data: unknown = await response.json();
+  return parseSyncStatus(data);
+}
+
+/** Connects a public or unlisted YouTube playlist URL, runs an initial sync, and clears the client cache. */
+export async function addYouTubeSyncedPlaylist(
+  playlistUrl: string,
+): Promise<YouTubePlaylistSyncResult> {
+  const response = await sendYouTubeIntegrationRequest(
+    "/api/v1/integrations/youtube/playlists",
+    { method: "POST", body: { playlist_url: playlistUrl } },
+    "Could not add YouTube playlist",
+  );
+  const data: unknown = await response.json();
+  clearApiResponseCache();
+  return parsePlaylistSyncResult(data);
+}
+
+/** Triggers a manual sync for a single tracked YouTube playlist and clears the client cache. */
+export async function syncYouTubePlaylist(
+  id: string,
+): Promise<YouTubePlaylistSyncResult> {
+  const response = await sendYouTubeIntegrationRequest(
+    `/api/v1/integrations/youtube/playlists/${encodeURIComponent(id)}/sync`,
+    { method: "POST" },
+    "Could not sync YouTube playlist",
+  );
+  const data: unknown = await response.json();
+  clearApiResponseCache();
+  return parsePlaylistSyncResult(data);
+}
+
+/** Triggers a manual sync across all tracked YouTube playlists and clears the client cache. */
+export async function syncAllYouTubePlaylists(): Promise<YouTubeSyncAllResult> {
+  const response = await sendYouTubeIntegrationRequest(
+    "/api/v1/integrations/youtube/sync",
+    { method: "POST" },
+    "Could not sync YouTube playlists",
+  );
+  const data: unknown = await response.json();
+  clearApiResponseCache();
+  return parseSyncAllResult(data);
+}
+
+/** Stops tracking a synced YouTube playlist without deleting imported items, and clears the client cache. */
+export async function removeYouTubeSyncedPlaylist(id: string): Promise<void> {
+  await sendYouTubeIntegrationRequest(
+    `/api/v1/integrations/youtube/playlists/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    "Could not remove YouTube playlist",
+  );
+  clearApiResponseCache();
 }
 
 export const youtubeLibraryApi: PlatformLibraryApi<YouTubeSavedVideo> = {

@@ -49,6 +49,18 @@ pub const DEFAULT_X_MANUAL_SYNC_COOLDOWN_HOURS: i64 = 24;
 /// while still running well within the 14-day automatic sync window.
 pub const DEFAULT_X_WORKER_POLL_SECONDS: u64 = 21_600;
 
+/// Default YouTube Data API v3 base URL used for playlist and video metadata lookups.
+pub const DEFAULT_YOUTUBE_API_BASE_URL: &str = "https://www.googleapis.com/youtube/v3";
+
+/// Default interval between automated background YouTube playlist syncs (7 days).
+pub const DEFAULT_YOUTUBE_AUTO_SYNC_INTERVAL_DAYS: i64 = 7;
+
+/// Default minimum cooldown between manual user-triggered YouTube playlist syncs (1 hour).
+pub const DEFAULT_YOUTUBE_MANUAL_SYNC_COOLDOWN_HOURS: i64 = 1;
+
+/// Default interval between background worker scans for due YouTube playlist syncs (6 hours).
+pub const DEFAULT_YOUTUBE_WORKER_POLL_SECONDS: u64 = 21_600;
+
 /// Monthly Pro subscription price in USD cents ($9.00/mo).
 pub const DEFAULT_PRO_PRICE_MONTHLY_CENTS: i32 = 900;
 
@@ -84,6 +96,31 @@ pub struct XOAuthConfig {
     pub auto_sync_interval_days: i64,
     pub manual_sync_cooldown_hours: i64,
     pub worker_poll_seconds: u64,
+}
+
+/// YouTube Data API v3 credentials and sync cadence configuration for public/unlisted playlists.
+#[derive(Clone)]
+pub struct YouTubeApiConfig {
+    pub api_key: String,
+    pub api_base_url: String,
+    pub auto_sync_interval_days: i64,
+    pub manual_sync_cooldown_hours: i64,
+    pub worker_poll_seconds: u64,
+}
+
+impl fmt::Debug for YouTubeApiConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("YouTubeApiConfig")
+            .field("api_key", &"[redacted]")
+            .field("api_base_url", &self.api_base_url)
+            .field("auto_sync_interval_days", &self.auto_sync_interval_days)
+            .field(
+                "manual_sync_cooldown_hours",
+                &self.manual_sync_cooldown_hours,
+            )
+            .field("worker_poll_seconds", &self.worker_poll_seconds)
+            .finish()
+    }
 }
 
 /// Resend HTTP API credentials and sender metadata for transactional auth emails.
@@ -314,6 +351,7 @@ pub struct AppConfig {
     pub gemini: Option<GeminiConfig>,
     pub frontend_url: String,
     pub x_oauth: Option<XOAuthConfig>,
+    pub youtube_api: Option<YouTubeApiConfig>,
     pub billing: BillingConfig,
 }
 
@@ -383,6 +421,7 @@ impl AppConfig {
         };
 
         let x_oauth = load_x_oauth_config(&frontend_url)?;
+        let youtube_api = load_youtube_api_config()?;
         let billing = load_billing_config(app_env)?;
 
         Ok(Self {
@@ -398,6 +437,7 @@ impl AppConfig {
             gemini,
             frontend_url,
             x_oauth,
+            youtube_api,
             billing,
         })
     }
@@ -486,6 +526,84 @@ fn load_x_oauth_config(frontend_url: &str) -> Result<Option<XOAuthConfig>, Confi
             }))
         }
     }
+}
+
+/// Loads optional YouTube Data API v3 credentials and sync cadence settings.
+fn load_youtube_api_config() -> Result<Option<YouTubeApiConfig>, ConfigError> {
+    resolve_youtube_api_config(
+        optional_non_empty("YOUTUBE_API_KEY"),
+        optional_non_empty("YOUTUBE_API_BASE_URL"),
+        optional_non_empty("YOUTUBE_AUTO_SYNC_INTERVAL_DAYS"),
+        optional_non_empty("YOUTUBE_MANUAL_SYNC_COOLDOWN_HOURS"),
+        optional_non_empty("YOUTUBE_WORKER_POLL_SECONDS"),
+    )
+}
+
+fn resolve_youtube_api_config(
+    api_key: Option<String>,
+    api_base_url_raw: Option<String>,
+    auto_sync_interval_days_raw: Option<String>,
+    manual_sync_cooldown_hours_raw: Option<String>,
+    worker_poll_seconds_raw: Option<String>,
+) -> Result<Option<YouTubeApiConfig>, ConfigError> {
+    let Some(api_key) = api_key.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+
+    let api_base_url = match api_base_url_raw
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => {
+            let parsed = Url::parse(&raw).map_err(|error| ConfigError::InvalidEnv {
+                key: "YOUTUBE_API_BASE_URL",
+                detail: format!("invalid URL: {error}"),
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(ConfigError::InvalidEnv {
+                    key: "YOUTUBE_API_BASE_URL",
+                    detail: format!(
+                        "unsupported scheme '{}'; expected http or https",
+                        parsed.scheme()
+                    ),
+                });
+            }
+            if parsed.host_str().is_none() {
+                return Err(ConfigError::InvalidEnv {
+                    key: "YOUTUBE_API_BASE_URL",
+                    detail: "must include a hostname".to_owned(),
+                });
+            }
+            raw.trim_end_matches('/').to_owned()
+        }
+        None => DEFAULT_YOUTUBE_API_BASE_URL.to_owned(),
+    };
+
+    let auto_sync_interval_days = parse_optional_positive_i64(
+        "YOUTUBE_AUTO_SYNC_INTERVAL_DAYS",
+        auto_sync_interval_days_raw,
+    )?
+    .unwrap_or(DEFAULT_YOUTUBE_AUTO_SYNC_INTERVAL_DAYS);
+
+    let manual_sync_cooldown_hours = parse_optional_positive_i64(
+        "YOUTUBE_MANUAL_SYNC_COOLDOWN_HOURS",
+        manual_sync_cooldown_hours_raw,
+    )?
+    .unwrap_or(DEFAULT_YOUTUBE_MANUAL_SYNC_COOLDOWN_HOURS);
+
+    let worker_poll_seconds = parse_optional_positive_u64(
+        "YOUTUBE_WORKER_POLL_SECONDS",
+        worker_poll_seconds_raw,
+    )?
+    .unwrap_or(DEFAULT_YOUTUBE_WORKER_POLL_SECONDS);
+
+    Ok(Some(YouTubeApiConfig {
+        api_key,
+        api_base_url,
+        auto_sync_interval_days,
+        manual_sync_cooldown_hours,
+        worker_poll_seconds,
+    }))
 }
 
 /// Loads optional multi-provider billing credentials and quota thresholds.
@@ -692,7 +810,14 @@ fn optional_non_empty(key: &'static str) -> Option<String> {
 }
 
 fn optional_positive_i64(key: &'static str) -> Result<Option<i64>, ConfigError> {
-    match optional_non_empty(key) {
+    parse_optional_positive_i64(key, optional_non_empty(key))
+}
+
+fn parse_optional_positive_i64(
+    key: &'static str,
+    raw: Option<String>,
+) -> Result<Option<i64>, ConfigError> {
+    match raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
         Some(raw) => {
             let parsed = raw.parse::<i64>().map_err(|error| ConfigError::InvalidEnv {
                 key,
@@ -711,7 +836,14 @@ fn optional_positive_i64(key: &'static str) -> Result<Option<i64>, ConfigError> 
 }
 
 fn optional_positive_u64(key: &'static str) -> Result<Option<u64>, ConfigError> {
-    match optional_non_empty(key) {
+    parse_optional_positive_u64(key, optional_non_empty(key))
+}
+
+fn parse_optional_positive_u64(
+    key: &'static str,
+    raw: Option<String>,
+) -> Result<Option<u64>, ConfigError> {
+    match raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
         Some(raw) => {
             let parsed = raw.parse::<u64>().map_err(|error| ConfigError::InvalidEnv {
                 key,
@@ -1033,5 +1165,139 @@ mod tests {
         .expect("production RevenueCat config should default test store to false")
         .expect("RevenueCat config should be Some");
         assert!(!ok_prod.allow_test_store);
+    }
+
+    #[test]
+    fn resolves_youtube_api_config_defaults_overrides_and_validation() {
+        // Missing or blank API key disables the integration cleanly.
+        assert!(resolve_youtube_api_config(None, None, None, None, None)
+            .unwrap()
+            .is_none());
+        assert!(
+            resolve_youtube_api_config(Some("   ".to_owned()), None, None, None, None)
+                .unwrap()
+                .is_none()
+        );
+
+        // Defaults apply when only the API key is set.
+        let defaults = resolve_youtube_api_config(
+            Some("yt_secret_key_123".to_owned()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("default YouTube config should parse")
+        .expect("YouTube config should be Some");
+        assert_eq!(defaults.api_key, "yt_secret_key_123");
+        assert_eq!(defaults.api_base_url, DEFAULT_YOUTUBE_API_BASE_URL);
+        assert_eq!(
+            defaults.auto_sync_interval_days,
+            DEFAULT_YOUTUBE_AUTO_SYNC_INTERVAL_DAYS
+        );
+        assert_eq!(
+            defaults.manual_sync_cooldown_hours,
+            DEFAULT_YOUTUBE_MANUAL_SYNC_COOLDOWN_HOURS
+        );
+        assert_eq!(
+            defaults.worker_poll_seconds,
+            DEFAULT_YOUTUBE_WORKER_POLL_SECONDS
+        );
+
+        // Overrides parse positive cadences and strip trailing slashes on base URLs.
+        let custom = resolve_youtube_api_config(
+            Some("yt_secret_key_456".to_owned()),
+            Some("http://127.0.0.1:9999/youtube/v3///".to_owned()),
+            Some("3".to_owned()),
+            Some("2".to_owned()),
+            Some("3600".to_owned()),
+        )
+        .expect("custom YouTube config should parse")
+        .expect("YouTube config should be Some");
+        assert_eq!(custom.api_base_url, "http://127.0.0.1:9999/youtube/v3");
+        assert_eq!(custom.auto_sync_interval_days, 3);
+        assert_eq!(custom.manual_sync_cooldown_hours, 2);
+        assert_eq!(custom.worker_poll_seconds, 3600);
+
+        // Invalid base URLs and non-positive cadences are rejected.
+        for bad_url in ["not-a-url", "ftp://googleapis.com/youtube/v3"] {
+            let err = resolve_youtube_api_config(
+                Some("yt_key".to_owned()),
+                Some(bad_url.to_owned()),
+                None,
+                None,
+                None,
+            )
+            .expect_err("invalid YOUTUBE_API_BASE_URL must fail");
+            assert!(matches!(
+                err,
+                ConfigError::InvalidEnv {
+                    key: "YOUTUBE_API_BASE_URL",
+                    ..
+                }
+            ));
+        }
+
+        let bad_auto = resolve_youtube_api_config(
+            Some("yt_key".to_owned()),
+            None,
+            Some("0".to_owned()),
+            None,
+            None,
+        )
+        .expect_err("zero auto-sync interval must fail");
+        assert!(matches!(
+            bad_auto,
+            ConfigError::InvalidEnv {
+                key: "YOUTUBE_AUTO_SYNC_INTERVAL_DAYS",
+                ..
+            }
+        ));
+
+        let bad_manual = resolve_youtube_api_config(
+            Some("yt_key".to_owned()),
+            None,
+            None,
+            Some("-1".to_owned()),
+            None,
+        )
+        .expect_err("negative manual cooldown must fail");
+        assert!(matches!(
+            bad_manual,
+            ConfigError::InvalidEnv {
+                key: "YOUTUBE_MANUAL_SYNC_COOLDOWN_HOURS",
+                ..
+            }
+        ));
+
+        let bad_poll = resolve_youtube_api_config(
+            Some("yt_key".to_owned()),
+            None,
+            None,
+            None,
+            Some("0".to_owned()),
+        )
+        .expect_err("zero worker poll must fail");
+        assert!(matches!(
+            bad_poll,
+            ConfigError::InvalidEnv {
+                key: "YOUTUBE_WORKER_POLL_SECONDS",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn redacts_youtube_api_key_in_debug_output() {
+        let cfg = YouTubeApiConfig {
+            api_key: "AIzaSy-super-secret-youtube-key".to_owned(),
+            api_base_url: DEFAULT_YOUTUBE_API_BASE_URL.to_owned(),
+            auto_sync_interval_days: DEFAULT_YOUTUBE_AUTO_SYNC_INTERVAL_DAYS,
+            manual_sync_cooldown_hours: DEFAULT_YOUTUBE_MANUAL_SYNC_COOLDOWN_HOURS,
+            worker_poll_seconds: DEFAULT_YOUTUBE_WORKER_POLL_SECONDS,
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(rendered.contains("[redacted]"));
+        assert!(!rendered.contains("AIzaSy-super-secret-youtube-key"));
     }
 }

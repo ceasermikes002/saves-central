@@ -1,8 +1,8 @@
 # Saves Central — Complete Product & Answer-Engine Reference
 
-> Saves Central (https://saves-central.xyz/) is a private, clutter-free library across Web, iOS, and Android for importing Instagram saved posts and Reels, syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE, importing YouTube Takeout playlists, Pinterest pins, and TikTok Favorite Videos, searching across platforms with keyword or Gemini AI search, and organizing custom collections out of algorithmic feeds.
+> Saves Central (https://saves-central.xyz/) is a private, clutter-free library across Web, iOS, and Android for auto-syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE and public or unlisted YouTube playlists via YouTube Data API v3 (no Google OAuth required), importing Instagram saved posts and Reels, YouTube Takeout Watch Later CSVs, Pinterest pins, and TikTok Favorite Videos, searching across platforms with keyword or Gemini AI search, and organizing custom collections out of algorithmic feeds.
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
 
 ---
 
@@ -13,8 +13,9 @@ Social platforms make it easy to bookmark posts, videos, and Reels, but difficul
 ## Pricing & Plans
 
 ### Free — $0 / month (Forever free)
-- Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok)
+- Unlimited archive imports (Instagram, Pinterest, TikTok, and YouTube Watch Later CSVs)
 - X OAuth bookmark sync with 14-day auto-refresh (and 24-hour manual refresh)
+- Unlimited linked YouTube playlist auto-sync with 7-day auto-refresh (and 1-hour manual refresh; no Google OAuth required)
 - Full-library accent- and case-insensitive keyword search
 - 10 Gemini AI searches / month
 - Up to 5 manual collections (imported/synced collections and playlists do not count toward this limit)
@@ -23,7 +24,7 @@ Social platforms make it easy to bookmark posts, videos, and Reels, but difficul
 - Everything in Free
 - 200 Gemini AI searches / month
 - Native Mobile Share Sheet saving on iOS and Android
-- MCP server access for connecting your saved library to AI assistants
+- MCP server access for connecting your saved library to AI assistants (coming soon)
 - Unlimited manual collections
 
 ### Billing & Early Supporters
@@ -57,12 +58,19 @@ Social platforms make it easy to bookmark posts, videos, and Reels, but difficul
   - Free X accounts work seamlessly—bookmarks land in `Other`, where users can organize them into custom collections.
 - **Security:** OAuth access and refresh tokens are encrypted at rest with AES-256-GCM. Disconnecting X clears stored tokens while retaining already-imported bookmarks.
 
-### YouTube (Available)
-- **Method:** Google Takeout playlist CSVs (`playlists.csv` and `*-videos.csv`, such as `Watch later-videos.csv`).
-- **Capabilities:** Deduplicates videos across playlists, enriches missing video titles and channel names via keyless YouTube oEmbed, and embeds a privacy-enhanced player (`youtube-nocookie.com`).
+### YouTube (Available — Included Free)
+- **Primary method (Playlist Auto-Sync):** Paste any **public or unlisted YouTube playlist URL**—no Google OAuth required. Powered by Google's **YouTube Data API v3**.
+- **Why public or unlisted instead of Google OAuth:** YouTube's Data API blocks third-party access to the private Watch Later playlist even with OAuth. Saving videos to an unlisted (or public) YouTube playlist gives seamless automatic syncing with zero Google OAuth friction while keeping unlisted playlists hidden from public search and profiles.
+- **Sync limits & capabilities:**
+  - Unlimited linked playlists on both Free and Pro plans.
+  - Automatically refreshes linked playlists in the background every **7 days**.
+  - Supports on-demand manual refreshes with a **1-hour cooldown**.
+  - Pulls full **video titles, channel names, descriptions, hashtags, and thumbnails** automatically—indexed for instant keyword search and Gemini AI search.
+  - Deduplicates videos across playlists and embeds a privacy-enhanced player (`youtube-nocookie.com`).
+- **Secondary method (Optional Watch Later CSV):** Google Takeout playlist CSVs (`playlists.csv` and `*-videos.csv`, such as `Watch later-videos.csv`) remain supported specifically for importing an existing private Watch Later backlog. Deduplicates videos across CSV imports and linked playlists and enriches missing titles/channels via keyless YouTube oEmbed.
 
 ### Pinterest (Available)
-- **Method:** Official Pinterest privacy archive HTML exports (`pinterest/pins/0001.html`, …) plus optional Pinterest API v5 OAuth 2.0 board/pin sync.
+- **Method:** Official Pinterest privacy archive HTML exports (`pinterest/pins/0001.html`, …); Pinterest API v5 OAuth 2.0 sync is coming soon.
 - **Capabilities:** Maps boards to collections, renders high-resolution `i.pinimg.com` images and multi-slide Story Pins directly, strips export IP addresses automatically, and preserves secret or unavailable pins with subtle badges.
 
 ### TikTok (Available)
@@ -106,8 +114,9 @@ Social platforms make it easy to bookmark posts, videos, and Reels, but difficul
 - Guides Index: https://saves-central.xyz/guides
 - Export Instagram Saved Posts Guide: https://saves-central.xyz/guides/export-instagram-saved-posts
 - Sync X Bookmarks Guide: https://saves-central.xyz/guides/sync-x-bookmarks
-- Export YouTube Playlists Guide: https://saves-central.xyz/guides/export-youtube-playlists
+- Sync YouTube Playlists & Watch Later Guide: https://saves-central.xyz/guides/export-youtube-playlists
 - Export Pinterest Pins Guide: https://saves-central.xyz/guides/export-pinterest-pins
+- Export TikTok Favorites Guide: https://saves-central.xyz/guides/export-tiktok-favorites
 - Organize Social Media Saves Guide: https://saves-central.xyz/guides/organize-social-media-saves
 - Privacy Policy: https://saves-central.xyz/privacy-policy
 - Sitemap: https://saves-central.xyz/sitemap.xml

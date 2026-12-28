@@ -1,6 +1,9 @@
 "use client";
 
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { Loader } from "@/components/ui/loader";
 import { CollectionNavigation } from "../components/collection-navigation";
 import { ManualImportFreshness } from "../components/manual-import-freshness";
 import {
@@ -12,14 +15,152 @@ import {
 import { YouTubePost } from "../components/platforms/youtube-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
 import { useSavedLibrary } from "../hooks/use-saved-library";
-import { youtubeLibraryApi } from "../lib/platforms/youtube-api";
+import {
+  getYouTubeSyncStatus,
+  syncAllYouTubePlaylists,
+  youtubeLibraryApi,
+  type YouTubeSyncStatus,
+} from "../lib/platforms/youtube-api";
+import {
+  ApiRequestError,
+  clearApiResponseCache,
+} from "../lib/saved-library-api";
+
+function formatStatusError(caught: unknown): string {
+  if (caught instanceof ApiRequestError) {
+    return `Could not load YouTube sync status (${caught.status}).`;
+  }
+  if (caught instanceof Error && caught.message.trim()) {
+    return caught.message;
+  }
+  return "Could not load YouTube sync status.";
+}
+
+function formatRelativeTimeUntil(isoDate: string): string | null {
+  const target = new Date(isoDate).getTime();
+  if (Number.isNaN(target)) return null;
+  const diffMs = target - Date.now();
+  if (diffMs <= 0) return null;
+  const totalMinutes = Math.ceil(diffMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours >= 1) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return `${totalMinutes}m`;
+}
+
+function formatDateLabel(isoDate: string | null): string | null {
+  if (!isoDate) return null;
+  const parsed = new Date(isoDate);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
+    parsed,
+  );
+}
 
 export function YouTubeLibrary() {
   const library = useSavedLibrary(youtubeLibraryApi);
   const search = usePlatformSearch("youtube");
-  const selectedCollection = library.selectedCollection;
-  const isOther = selectedCollection?.id === "other";
-  const numberFormatter = new Intl.NumberFormat();
+  const { retry: retryLibrary } = library;
+
+  const [status, setStatus] = useState<YouTubeSyncStatus | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const wasSyncingRef = useRef(false);
+
+  const refreshStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await getYouTubeSyncStatus(signal);
+        if (signal?.aborted) return;
+        const finishedSync = wasSyncingRef.current && !next.syncInProgress;
+        wasSyncingRef.current = next.syncInProgress;
+        setStatus(next);
+        setStatusError(null);
+        if (finishedSync) {
+          clearApiResponseCache();
+          retryLibrary();
+        }
+      } catch (caught) {
+        if (!signal?.aborted) {
+          setStatusError(formatStatusError(caught));
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoadingStatus(false);
+        }
+      }
+    },
+    [retryLibrary],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+    getYouTubeSyncStatus(controller.signal)
+      .then((next) => {
+        if (cancelled) return;
+        wasSyncingRef.current = next.syncInProgress;
+        setStatus(next);
+        setStatusError(null);
+      })
+      .catch((caught: unknown) => {
+        if (!cancelled) {
+          setStatusError(formatStatusError(caught));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingStatus(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!status?.syncInProgress) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void refreshStatus(controller.signal);
+    }, 2500);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [status?.syncInProgress, refreshStatus]);
+
+  const handleSyncNow = async () => {
+    setActionBusy(true);
+    setActionError(null);
+    setActionMessage(null);
+    try {
+      const result = await syncAllYouTubePlaylists();
+      setActionMessage(
+        result.newItems > 0
+          ? `Synced ${result.newItems} new ${result.newItems === 1 ? "video" : "videos"} across ${result.syncedPlaylists} ${result.syncedPlaylists === 1 ? "playlist" : "playlists"}.`
+          : "Your linked YouTube playlists are already up to date.",
+      );
+      clearApiResponseCache();
+      await refreshStatus();
+      library.retry();
+    } catch (caught) {
+      setActionError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not sync your YouTube playlists.",
+      );
+      await refreshStatus();
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const handleSelectCollection = (collectionId: string) => {
     if (search.isSearchActive) {
@@ -28,13 +169,39 @@ export function YouTubeLibrary() {
     library.selectCollection(collectionId);
   };
 
+  const selectedCollection = library.selectedCollection;
+  const isOther = selectedCollection?.id === "other";
+  const numberFormatter = new Intl.NumberFormat();
+  const isConnected = Boolean(status?.connected);
+  const isSyncing = Boolean(status?.syncInProgress || actionBusy);
+  const cooldownLabel =
+    status && !status.canManualSync && status.nextManualSyncAt
+      ? formatRelativeTimeUntil(status.nextManualSyncAt)
+      : null;
+  const hasSavedItems =
+    library.collections.length > 0 || (status?.totalSavedItems ?? 0) > 0;
+  const nextAutoSyncLabel = isConnected
+    ? formatDateLabel(status?.nextScheduledSyncAt ?? null)
+    : null;
+  const bannerError =
+    actionError ??
+    statusError ??
+    (status?.lastSyncError ? `Last sync issue: ${status.lastSyncError}` : null);
+
   return (
     <div className="library">
       <header className="library-header">
         <div className="library-heading">
           <div className="library-section-meta">
-            <p className="section-label">YouTube</p>
-            <ManualImportFreshness platform="youtube" variant="inline" />
+            <p className="section-label">
+              YouTube
+              {isConnected && status
+                ? ` · ${numberFormatter.format(status.playlistCount)} ${status.playlistCount === 1 ? "playlist" : "playlists"} synced`
+                : ""}
+            </p>
+            {!loadingStatus && !isConnected && (
+              <ManualImportFreshness platform="youtube" variant="inline" />
+            )}
           </div>
           <h1>{selectedCollection?.name ?? "Saved videos"}</h1>
           {isOther && (
@@ -49,15 +216,65 @@ export function YouTubeLibrary() {
             </p>
           )}
         </div>
-        <CollectionNavigation
-          collections={library.collections}
-          selectedId={library.selectedCollectionId}
-          loading={library.loadingCollections}
-          onSelect={handleSelectCollection}
-        />
+
+        <div className="library-header-right">
+          {isConnected && status && (
+            <div className="library-sync-controls x-sync-controls">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={!status.canManualSync || isSyncing}
+                onClick={handleSyncNow}
+                title={
+                  cooldownLabel
+                    ? `Manual sync is limited to ${
+                        status.manualSyncCooldownHours === 1
+                          ? "once per hour"
+                          : `once every ${status.manualSyncCooldownHours} hours`
+                      } (available in ${cooldownLabel}).`
+                    : "Check linked YouTube playlists for new videos"
+                }
+              >
+                {isSyncing
+                  ? "Syncing…"
+                  : cooldownLabel
+                    ? `Sync in ${cooldownLabel}`
+                    : "Sync now"}
+              </Button>
+            </div>
+          )}
+
+          <CollectionNavigation
+            collections={library.collections}
+            selectedId={library.selectedCollectionId}
+            loading={library.loadingCollections}
+            onSelect={handleSelectCollection}
+          />
+        </div>
       </header>
 
-      <PlatformSearchBar search={search} />
+      {hasSavedItems && <PlatformSearchBar search={search} />}
+
+      {(bannerError || actionMessage) && (
+        <div className="library-status-banner-wrap x-status-banner-wrap">
+          {bannerError ? (
+            <p
+              className="import-error library-status-banner x-status-banner"
+              role="alert"
+            >
+              {bannerError}
+            </p>
+          ) : actionMessage ? (
+            <p
+              className="import-notice library-status-banner x-status-banner"
+              role="status"
+            >
+              {actionMessage}
+            </p>
+          ) : null}
+        </div>
+      )}
 
       {search.isSearchActive ? (
         <>
@@ -67,43 +284,63 @@ export function YouTubeLibrary() {
       ) : (
         <>
           <div className="viewer-stage">
-            <SavedPostViewer
-              item={library.currentItem}
-              pageData={library.pageData}
-              itemIndex={library.itemIndex}
-              loading={library.loadingItems || library.loadingCollections}
-              error={library.error}
-              emptyMessage={
-                library.loadingCollections
-                  ? "Loading playlists…"
-                  : "No YouTube saves yet."
-              }
-              emptyDescription={
-                library.loadingCollections
-                  ? undefined
-                  : "Import your Google Takeout YouTube playlist CSVs (Watch later, custom playlists, and playlists.csv) to watch and search them here."
-              }
-              emptyAction={
-                library.loadingCollections ? undefined : (
-                  <Link
-                    href="/library?view=import&platform=youtube"
-                    className="landing-btn-primary landing-btn-sm"
-                  >
-                    Import YouTube playlists
-                  </Link>
-                )
-              }
-              emptyItemsMessage={
-                isOther
-                  ? "Videos outside playlists appear here. Organize them anytime under Settings → YouTube."
-                  : selectedCollection?.source === "manual"
-                    ? "Add videos to this custom collection under Settings → YouTube."
-                    : "No videos were found in this playlist."
-              }
-              onRetry={library.retry}
-              onNavigate={library.navigate}
-              renderItem={(video) => <YouTubePost key={video.id} post={video} />}
-            />
+            {status?.syncInProgress && !hasSavedItems ? (
+              <div
+                className="library-empty-state-card x-empty-connect"
+                role="status"
+                aria-live="polite"
+              >
+                <Loader
+                  variant="dots"
+                  size={32}
+                  speed={1}
+                  label="Importing your YouTube playlists…"
+                />
+                <h2>Importing your YouTube playlists…</h2>
+                <p>
+                  Fetching videos from your linked playlists and storing them
+                  locally. This page will update automatically when finished.
+                </p>
+              </div>
+            ) : (
+              <SavedPostViewer
+                item={library.currentItem}
+                pageData={library.pageData}
+                itemIndex={library.itemIndex}
+                loading={library.loadingItems || library.loadingCollections}
+                error={library.error}
+                emptyMessage={
+                  library.loadingCollections
+                    ? "Loading playlists…"
+                    : "No YouTube saves yet."
+                }
+                emptyDescription={
+                  library.loadingCollections
+                    ? undefined
+                    : "Link any public or unlisted YouTube playlist to import and auto-sync your saved videos for keyword and AI search. Google Takeout CSV is also available for private Watch Later."
+                }
+                emptyAction={
+                  library.loadingCollections ? undefined : (
+                    <Link
+                      href="/library?view=import&platform=youtube"
+                      className="landing-btn-primary landing-btn-sm"
+                    >
+                      Link YouTube playlist
+                    </Link>
+                  )
+                }
+                emptyItemsMessage={
+                  isOther
+                    ? "Videos outside playlists appear here. Organize them anytime under Settings → YouTube."
+                    : selectedCollection?.source === "manual"
+                      ? "Add videos to this custom collection under Settings → YouTube."
+                      : "No videos were found in this playlist."
+                }
+                onRetry={library.retry}
+                onNavigate={library.navigate}
+                renderItem={(video) => <YouTubePost key={video.id} post={video} />}
+              />
+            )}
           </div>
 
           <footer className="library-footer">
@@ -116,8 +353,12 @@ export function YouTubeLibrary() {
             </span>
             <span>
               {library.pageData && library.pageData.totalPages > 0
-                ? `Page ${numberFormatter.format(library.pageData.page)} of ${numberFormatter.format(library.pageData.totalPages)}`
-                : ""}
+                ? nextAutoSyncLabel
+                  ? `Page ${numberFormatter.format(library.pageData.page)} of ${numberFormatter.format(library.pageData.totalPages)} · Next auto-sync: ${nextAutoSyncLabel}`
+                  : `Page ${numberFormatter.format(library.pageData.page)} of ${numberFormatter.format(library.pageData.totalPages)}`
+                : nextAutoSyncLabel
+                  ? `Next auto-sync: ${nextAutoSyncLabel}`
+                  : ""}
             </span>
           </footer>
         </>

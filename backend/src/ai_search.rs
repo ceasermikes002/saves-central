@@ -973,4 +973,120 @@ mod tests {
 
         server.abort();
     }
+
+    #[tokio::test]
+    async fn formats_and_ranks_youtube_playlist_synced_videos_with_full_metadata() {
+        let rust_video = AiSearchCandidate {
+            id: Uuid::new_v4(),
+            platform: "youtube".to_owned(),
+            title: Some("Zero-Copy Rust Networking with Tokio & io_uring".to_owned()),
+            caption: Some(
+                "Deep dive into async sockets, epoll vs io_uring benchmarks, and production backpressure patterns."
+                    .to_owned(),
+            ),
+            hashtags: vec![
+                "rust".to_owned(),
+                "tokio".to_owned(),
+                "systems".to_owned(),
+            ],
+            owner_name: Some("Jon Gjengset".to_owned()),
+            owner_username: None,
+            collections: vec!["Systems Engineering".to_owned()],
+            saved_at: DateTime::parse_from_rfc3339("2026-04-12T10:30:00Z")
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc)),
+            media_alt_texts: vec!["Latency flamegraph comparing epoll and io_uring".to_owned()],
+        };
+        let cooking_video = AiSearchCandidate {
+            id: Uuid::new_v4(),
+            platform: "youtube".to_owned(),
+            title: Some("Neapolitan Pizza Dough at 70% Hydration".to_owned()),
+            caption: Some("Cold fermentation schedule for crisp charred crusts.".to_owned()),
+            hashtags: vec!["pizza".to_owned(), "baking".to_owned()],
+            owner_name: Some("Vito Iacopelli".to_owned()),
+            owner_username: None,
+            collections: vec!["Weekend Cooking".to_owned()],
+            saved_at: None,
+            media_alt_texts: Vec::new(),
+        };
+
+        let catalog =
+            build_catalog_prefix(Some("youtube"), &[rust_video.clone(), cooking_video.clone()]);
+
+        // Verify every YouTube playlist-synced field is preserved in the Gemini prompt catalog.
+        assert!(catalog.starts_with("Scope: YouTube saves only\nSaved items catalog:\n"));
+        assert!(catalog.contains("[1] platform=youtube"));
+        assert!(catalog.contains("author=Jon Gjengset"));
+        assert!(catalog.contains("saved=2026-04-12"));
+        assert!(catalog.contains("collections=Systems Engineering"));
+        assert!(catalog.contains("tags=#rust #tokio #systems"));
+        assert!(catalog.contains("Zero-Copy Rust Networking with Tokio & io_uring"));
+        assert!(catalog.contains("epoll vs io_uring benchmarks"));
+        assert!(catalog.contains("[image: Latency flamegraph comparing epoll and io_uring]"));
+        assert!(catalog.contains("[2] platform=youtube"));
+        assert!(catalog.contains("collections=Weekend Cooking"));
+
+        // Verify end-to-end Interactions API payload & authoritative UUID ranking for YouTube scope.
+        let captured_catalog: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let mock_app = Router::new().route(
+            "/v1beta/interactions",
+            post({
+                let captured_catalog = captured_catalog.clone();
+                move |Json(body): Json<Value>| {
+                    let captured_catalog = captured_catalog.clone();
+                    async move {
+                        let first_block = body["input"][0]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        *captured_catalog.lock().unwrap() = Some(first_block);
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "status": "completed",
+                                "steps": [{
+                                    "type": "model_output",
+                                    "content": [{
+                                        "type": "text",
+                                        "text": "{\"answer\":\"Your Systems Engineering playlist has Jon Gjengset's video covering Rust async networking and io_uring benchmarks.\",\"matches\":[{\"index\":1,\"reason\":\"Matches io_uring benchmarks, #rust/#tokio tags, and Systems Engineering playlist.\"}]}"
+                                    }]
+                                }]
+                            })),
+                        )
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Gemini server");
+        let addr = listener.local_addr().expect("mock addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, mock_app).await;
+        });
+
+        let client = GeminiSearchClient::new(GeminiConfig {
+            api_key: "test-gemini-key".to_owned(),
+            model: "gemini-helium".to_owned(),
+            api_base_url: format!("http://{addr}"),
+        })
+        .expect("build client");
+
+        let outcome = client
+            .search(
+                "that Jon Gjengset video about io_uring benchmarks in my Systems Engineering playlist",
+                Some("youtube"),
+                &[rust_video.clone(), cooking_video],
+            )
+            .await
+            .expect("YouTube AI search succeeds");
+
+        assert_eq!(outcome.matches.len(), 1);
+        assert_eq!(outcome.matches[0].item_id, rust_video.id);
+        assert!(outcome.matches[0].reason.contains("io_uring"));
+        assert_eq!(captured_catalog.lock().unwrap().as_deref(), Some(catalog.as_str()));
+
+        server.abort();
+    }
 }

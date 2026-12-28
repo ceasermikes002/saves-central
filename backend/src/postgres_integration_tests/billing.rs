@@ -147,6 +147,7 @@ async fn verifies_billing_entitlements_webhooks_sync_and_account_deletion() {
                 auth_cookie_secure: false,
                 x_client: None,
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                youtube_client: None,
                 ai_search_client: None,
                 billing: BillingService::new(billing_config).expect("billing service"),
             };

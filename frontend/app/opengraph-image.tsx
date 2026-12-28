@@ -9,9 +9,9 @@ export const size = {
 export const contentType = "image/png";
 
 const FEATURE_PILLS = [
-  "Instagram & Pinterest Exports",
-  "X OAuth Sync",
-  "YouTube Playlists",
+  "X & YouTube Auto-Sync",
+  "Instagram Exports",
+  "Pinterest Pins",
   "TikTok Favorites",
   "Keyword & AI Search",
 ] as const;
@@ -100,7 +100,7 @@ export default function OpenGraphImage() {
               maxWidth: "860px",
             }}
           >
-            Sync X bookmarks automatically, import Instagram, YouTube,
+            Auto-sync X bookmarks and YouTube playlists, import Instagram,
             Pinterest, and TikTok exports, and search every collection out of
             the feed.
           </div>

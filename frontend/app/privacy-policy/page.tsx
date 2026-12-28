@@ -4,14 +4,14 @@ import Link from "next/link";
 import { BackNavButton } from "../components/back-nav-button";
 import { SITE_NAME, SITE_URL, serializeJsonLd } from "../lib/seo";
 
-const POLICY_UPDATED_AT = "2026-12-22";
-const POLICY_UPDATED_LABEL = "December 22, 2026";
+const POLICY_UPDATED_AT = "2026-12-28";
+const POLICY_UPDATED_LABEL = "December 28, 2026";
 const PRIVACY_CONTACT_EMAIL = "privacy@saves-central.xyz";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
   description:
-    "How Saves Central collects, uses, secures, and deletes account information, uploaded platform exports, and authorized OAuth integrations including X and Pinterest.",
+    "How Saves Central collects, uses, secures, and deletes account information, uploaded platform exports, linked YouTube playlists, and authorized OAuth integrations including X and Pinterest.",
   alternates: {
     canonical: "/privacy-policy",
   },
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     url: `${SITE_URL}/privacy-policy`,
     title: `Privacy Policy — ${SITE_NAME}`,
     description:
-      "Privacy Policy for Saves Central covering account data, uploaded exports, OAuth integrations (X and Pinterest), security, and permanent account deletion.",
+      "Privacy Policy for Saves Central covering account data, uploaded exports, linked YouTube playlists, OAuth integrations (X and Pinterest), security, and permanent account deletion.",
   },
 };
 
@@ -144,11 +144,24 @@ export default function PrivacyPolicyPage() {
                 <strong>Uploaded platform export files:</strong> Official data
                 exports that you manually upload, such as Instagram{" "}
                 <code>saved_posts.json</code> /{" "}
-                <code>saved_collections.json</code>, YouTube Google Takeout
-                playlist CSV files, and Pinterest privacy archive{" "}
-                <code>pins/*.html</code> files. When parsing Pinterest exports,
-                Saves Central automatically strips and discards the{" "}
-                <code>Ip Address</code> field before storing any pin metadata.
+                <code>saved_collections.json</code>, optional YouTube Google
+                Takeout playlist CSV files (such as{" "}
+                <code>Watch later-videos.csv</code>), Pinterest privacy archive{" "}
+                <code>pins/*.html</code> files, and TikTok{" "}
+                <code>user_data_tiktok.json</code> exports. When parsing
+                Pinterest exports, Saves Central automatically strips and
+                discards the <code>Ip Address</code> field before storing any
+                pin metadata.
+              </li>
+              <li>
+                <strong>Linked YouTube playlists (YouTube Data API v3):</strong>{" "}
+                When you paste a public or unlisted YouTube playlist URL for
+                automatic syncing, we store the playlist identifier and retrieve
+                playlist and video metadata (titles, channel names,
+                descriptions, hashtags, thumbnails, and timestamps) from the
+                YouTube Data API v3. We do not use Google OAuth and never
+                collect or store Google account credentials or Google OAuth
+                tokens.
               </li>
               <li>
                 <strong>Authorized OAuth integrations:</strong> When you
@@ -172,13 +185,24 @@ export default function PrivacyPolicyPage() {
           </section>
 
           <section className="guide-section">
-            <h2>2. Third-Party Platform Integrations (X &amp; Pinterest)</h2>
+            <h2>2. Third-Party Platform Integrations (YouTube, X &amp; Pinterest)</h2>
             <p>
               Saves Central connects to third-party platforms only when you
-              explicitly initiate an OAuth 2.0 connection or upload your own
-              export files. We never ask for your social media passwords.
+              explicitly link a public or unlisted YouTube playlist URL,
+              initiate an OAuth 2.0 connection, or upload your own export files.
+              We never ask for your social media passwords.
             </p>
             <ul className="guide-bullets">
+              <li>
+                <strong>YouTube Data API v3 playlist sync:</strong> When you
+                link a public or unlisted YouTube playlist URL, Saves Central
+                queries Google&apos;s YouTube Data API v3 server-side using an
+                application API key—without Google OAuth—to sync playlist video
+                metadata every 7 days and when you trigger a manual refresh. We
+                never request access to your private Google account or Watch
+                Later playlist, and unlinking a playlist immediately stops
+                future automatic syncs.
+              </li>
               <li>
                 <strong>Pinterest API integration:</strong> When you connect
                 Pinterest via OAuth 2.0, Saves Central requests read-only
@@ -197,11 +221,12 @@ export default function PrivacyPolicyPage() {
                 library.
               </li>
               <li>
-                <strong>Revoking access:</strong> You can disconnect any
-                connected platform at any time from your Saves Central Settings
-                page, which immediately removes stored OAuth tokens from our
-                servers. You can also revoke Saves Central&apos;s access
-                directly in your Pinterest or X account security settings.
+                <strong>Revoking access:</strong> You can unlink any synced
+                YouTube playlist or disconnect any OAuth platform at any time
+                from Saves Central, which immediately stops scheduled syncs and
+                removes stored OAuth tokens from our servers. You can also
+                revoke Saves Central&apos;s OAuth access directly in your
+                Pinterest or X account security settings.
               </li>
             </ul>
           </section>
@@ -301,17 +326,18 @@ export default function PrivacyPolicyPage() {
             </p>
             <ul className="guide-bullets">
               <li>
-                <strong>Disconnect an integration:</strong> Disconnecting an
-                OAuth integration from Settings immediately deletes its stored
-                access and refresh tokens.
+                <strong>Disconnect an integration or unlink a playlist:</strong>{" "}
+                Unlinking a YouTube playlist immediately stops future background
+                syncs, and disconnecting an OAuth integration from Settings
+                immediately deletes its stored access and refresh tokens.
               </li>
               <li>
                 <strong>Delete your account:</strong> You can permanently
                 delete your Saves Central account at any time from{" "}
                 <Link href="/settings/profile">Profile settings</Link>. Account
                 deletion permanently removes your profile, active sessions,
-                OAuth tokens, saved items, collections, and import records from
-                our active database.
+                OAuth tokens, linked playlist syncs, saved items, collections,
+                and import records from our active database.
               </li>
             </ul>
           </section>

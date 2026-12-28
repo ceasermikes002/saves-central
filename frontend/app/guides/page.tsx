@@ -11,9 +11,9 @@ import {
 
 export const metadata: Metadata = {
   title:
-    "Guides — Export Instagram Saves, YouTube Playlists, Pinterest Pins & Sync X Bookmarks",
+    "Guides — Sync X & YouTube Playlists and Export Instagram, Pinterest & TikTok Saves",
   description:
-    "Step-by-step guides for exporting Instagram saved_posts.json and saved_collections.json, importing YouTube Google Takeout playlist CSVs and Pinterest pins HTML archives, syncing X (Twitter) bookmarks via OAuth 2.0 PKCE, and searching your saves across platforms.",
+    "Step-by-step guides for auto-syncing public or unlisted YouTube playlists (plus Watch Later via Google Takeout CSV), syncing X (Twitter) bookmarks via OAuth 2.0 PKCE, exporting Instagram saved_posts.json and saved_collections.json, Pinterest pins HTML archives, and TikTok Favorite Videos JSON, and searching your saves across platforms.",
   alternates: {
     canonical: "/guides",
   },
@@ -22,7 +22,7 @@ export const metadata: Metadata = {
     url: `${SITE_URL}/guides`,
     title: `Guides — ${SITE_NAME}`,
     description:
-      "Step-by-step guides for exporting Instagram saves and YouTube playlists, syncing X bookmarks, and organizing your private library.",
+      "Step-by-step guides for auto-syncing X bookmarks and YouTube playlists, exporting Instagram, Pinterest, TikTok, and Watch Later saves, and organizing your private library.",
   },
 };
 
@@ -47,7 +47,7 @@ export default function GuidesIndexPage() {
         name: "Saves Central Guides",
         url: `${SITE_URL}/guides`,
         description:
-          "Practical setup and organization guides for Instagram JSON exports, X OAuth bookmark sync, and cross-platform search.",
+          "Practical setup and organization guides for YouTube playlist auto-sync, X OAuth bookmark sync, Instagram, Pinterest, TikTok, and Watch Later exports, and cross-platform search.",
         hasPart: PUBLIC_GUIDES.map((guide) => ({
           "@type": "Article",
           headline: guide.title,
@@ -119,11 +119,13 @@ export default function GuidesIndexPage() {
               Setup &amp; organization guides
             </h1>
             <p className="guides-lead">
-              Step-by-step instructions for exporting your Instagram saves in
-              JSON, importing YouTube Watch Later and playlists from Google
-              Takeout, importing Pinterest pins from your data archive,
-              connecting X bookmarks with official OAuth 2.0, and organizing
-              everything in one searchable library.
+              Step-by-step instructions for auto-syncing public or unlisted
+              YouTube playlists without Google OAuth (plus importing Watch Later
+              via Google Takeout CSV), connecting X bookmarks with official
+              OAuth 2.0, exporting your Instagram saves in JSON, importing
+              Pinterest pins from your data archive, importing TikTok Favorite
+              Videos in JSON, and organizing everything in one searchable
+              library.
             </p>
           </header>
 

@@ -1,21 +1,22 @@
 # Saves Central
 
-> Saves Central is a private personal library for collecting, organizing, and searching saved social posts across Instagram, X (Twitter), YouTube, Pinterest, and TikTok out of the feed—without browser extensions or fragile scrapers. Free forever for core imports, X OAuth sync, and keyword search; Pro ($9/month) adds 200 monthly Gemini AI searches, native iOS & Android Share Sheet saving, MCP server access, and unlimited manual collections.
+> Saves Central is a private personal library for collecting, organizing, and searching saved social posts across Instagram, X (Twitter), YouTube, Pinterest, and TikTok out of the feed—without browser extensions or fragile scrapers. Auto-sync X bookmarks (OAuth 2.0) and unlimited public or unlisted YouTube playlists (YouTube Data API v3, no Google OAuth required) plus import Instagram, Pinterest, TikTok, and Watch Later exports. Free forever for core imports, X & YouTube auto-sync, and keyword search; Pro ($9/month) adds 200 monthly Gemini AI searches, native iOS & Android Share Sheet saving, unlimited manual collections, and upcoming MCP server access.
 
 Saves Central is available at https://saves-central.xyz/.
 
 ## Core Pages
 
 - [Home & Pricing](https://saves-central.xyz/): Overview of Saves Central, supported platforms, workflow, Free vs. Pro pricing (`/#pricing`), and frequently asked questions.
-- [Guides Index](https://saves-central.xyz/guides): Step-by-step documentation for exporting Instagram saves, syncing X bookmarks, importing YouTube playlists and Pinterest pins, and organizing cross-platform collections.
+- [Guides Index](https://saves-central.xyz/guides): Step-by-step documentation for auto-syncing YouTube playlists and X bookmarks, exporting Instagram saves, Pinterest pins, TikTok favorites, and Watch Later CSVs, and organizing cross-platform collections.
 - [Full Reference for AI & Answer Engines](https://saves-central.xyz/llms-full.txt): Complete factual product, pricing, architecture, and workflow documentation in plain Markdown.
 
 ## Guides
 
 - [How to Export and Browse Instagram Saved Posts & Reels (JSON Guide)](https://saves-central.xyz/guides/export-instagram-saved-posts): Download `saved_posts.json` and `saved_collections.json` from Instagram Accounts Center and import them cleanly without duplicates.
 - [How to Sync, Search & Organize X (Twitter) Bookmarks with OAuth](https://saves-central.xyz/guides/sync-x-bookmarks): Authorize X via official OAuth 2.0 PKCE for automatic 14-day bookmark syncs, X Premium folders, and custom collections.
-- [How to Export & Organize YouTube Watch Later & Playlists (Google Takeout CSV Guide)](https://saves-central.xyz/guides/export-youtube-playlists): Download `playlists.csv` and `*-videos.csv` from Google Takeout for automatic title/channel enrichment, privacy-enhanced playback, and cross-platform search.
+- [How to Auto-Sync YouTube Playlists & Import Watch Later (No OAuth Required)](https://saves-central.xyz/guides/export-youtube-playlists): Paste any public or unlisted YouTube playlist URL for automatic 7-day syncing via YouTube Data API v3 with full titles, channel names, descriptions, hashtags, thumbnails, and privacy-enhanced playback (no Google OAuth required), plus optional Google Takeout CSV import for private Watch Later.
 - [How to Export & Organize Pinterest Pins and Boards (Privacy Data Archive Guide)](https://saves-central.xyz/guides/export-pinterest-pins): Request your Pinterest data archive, unzip the `pinterest` folder, and import `pins/0001.html` (and any paginated HTML files) with direct `i.pinimg.com` images and board collections.
+- [How to Export & Organize TikTok Favorite Videos (JSON Data Guide)](https://saves-central.xyz/guides/export-tiktok-favorites): Request your TikTok data archive in JSON format and upload `user_data_tiktok.json` to import Favorite Videos and Favorite Collection names cleanly.
 - [How to Organize Instagram Saves & X Bookmarks in One Searchable Library](https://saves-central.xyz/guides/organize-social-media-saves): Use All Saves accent-insensitive search, custom collections, and the `Other` triage workflow across platforms.
 
 ## Optional

@@ -30,7 +30,7 @@ export const SITE_NAME = "Saves Central";
 export const SITE_TITLE_DEFAULT =
   "Saves Central — Save & Search Instagram, X, YouTube, Pinterest & TikTok";
 export const SITE_DESCRIPTION =
-  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, YouTube playlists, Pinterest pins, and TikTok favorites. Import official exports, sync X via OAuth 2.0, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
+  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, YouTube playlists, Pinterest pins, and TikTok favorites. Auto-sync X bookmarks via OAuth 2.0 and public or unlisted YouTube playlists without OAuth, import official exports, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
 
 export const SITE_KEYWORDS = [
   "Saves Central",
@@ -40,6 +40,8 @@ export const SITE_KEYWORDS = [
   "X bookmarks manager",
   "Twitter bookmarks sync",
   "search X bookmarks",
+  "YouTube playlist auto sync",
+  "sync unlisted YouTube playlists",
   "export YouTube Watch Later playlists",
   "YouTube Google Takeout playlists CSV",
   "export Pinterest pins HTML",
@@ -52,7 +54,7 @@ export const SITE_KEYWORDS = [
   "private social saves library",
 ] as const;
 
-export const SITE_UPDATED_AT = "2026-12-26";
+export const SITE_UPDATED_AT = "2026-12-28";
 
 export interface FaqEntry {
   question: string;
@@ -76,7 +78,7 @@ export interface GuideEntry {
   shortTitle: string;
   description: string;
   summary: string;
-  category: "Instagram" | "X (Twitter)" | "YouTube" | "Pinterest" | "Workflow";
+  category: "Instagram" | "X (Twitter)" | "YouTube" | "Pinterest" | "TikTok" | "Workflow";
   readingTime: string;
   publishedAt: string;
   updatedAt: string;
@@ -105,9 +107,9 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
       "Connect your X account using official OAuth 2.0 PKCE authorization. Saves Central imports up to X's 800 most recent bookmarks, stores tokens encrypted with AES-256-GCM, refreshes automatically every 14 days, and supports manual refreshes every 24 hours.",
   },
   {
-    question: "How does Saves Central import YouTube Watch Later and playlists?",
+    question: "How does Saves Central sync YouTube playlists and Watch Later?",
     answer:
-      "Download your YouTube playlists from Google Takeout (Takeout/YouTube and YouTube Music/playlists/) and upload playlists.csv alongside any *-videos.csv files like Watch later-videos.csv. Saves Central deduplicates videos across playlists, fetches video titles and channel names automatically via YouTube oEmbed, and embeds a privacy-enhanced player.",
+      "Paste any public or unlisted YouTube playlist URL in Saves Central—no Google OAuth required. Saves Central syncs unlimited linked playlists via the YouTube Data API v3, pulling full video titles, channel names, descriptions, hashtags, and thumbnails automatically for rich keyword and Gemini AI search, refreshing every 7 days in the background with on-demand manual refreshes (1-hour cooldown) and privacy-enhanced embeds. Because YouTube's Data API blocks access to the private Watch Later playlist even with OAuth, saving videos to an unlisted playlist gives you private automatic syncing—and you can still upload Google Takeout CSVs (like Watch later-videos.csv) anytime to import your private Watch Later backlog.",
   },
   {
     question: "How does Saves Central import Pinterest pins and boards?",
@@ -132,7 +134,7 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
   {
     question: "What is included in Saves Central Free vs. Pro ($9/month)?",
     answer:
-      "Saves Central Free ($0 forever) includes unlimited archive imports (Instagram, YouTube, Pinterest, TikTok), X OAuth bookmark sync with 14-day auto-refresh, instant keyword search across all saves, 10 Gemini AI searches per month, and up to 5 manual collections. Saves Central Pro ($9/month) unlocks 200 Gemini AI searches per month, native Mobile Share Sheet saving on iOS and Android, MCP server access for AI assistants, and unlimited manual collections. Early supporters who joined before billing launched receive 1 year of Pro free.",
+      "Saves Central Free ($0 forever) includes unlimited archive imports (Instagram, Pinterest, TikTok, and YouTube Watch Later CSVs), X OAuth bookmark sync with 14-day auto-refresh, unlimited linked YouTube playlist auto-sync with 7-day auto-refresh (no OAuth required), instant keyword search across all saves, 10 Gemini AI searches per month, and up to 5 manual collections. Saves Central Pro ($9/month) unlocks 200 Gemini AI searches per month, native Mobile Share Sheet saving on iOS and Android, unlimited manual collections, and upcoming MCP server access for AI assistants. Early supporters who joined before billing launched receive 1 year of Pro free.",
   },
   {
     question: "How does billing work across web, iOS, and Android?",
@@ -304,77 +306,99 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
   {
     slug: "export-youtube-playlists",
     title:
-      "How to Export & Organize YouTube Watch Later & Playlists (Google Takeout CSV Guide)",
-    shortTitle: "Export YouTube playlists",
+      "How to Auto-Sync YouTube Playlists & Import Watch Later (No OAuth Required)",
+    shortTitle: "Sync YouTube playlists",
     description:
-      "Step-by-step instructions to export Watch later-videos.csv, custom playlist CSVs, and playlists.csv from Google Takeout and watch, search, and organize them privately in Saves Central.",
+      "Paste any public or unlisted YouTube playlist URL into Saves Central to auto-sync full video titles, descriptions, hashtags, channels, and thumbnails every 7 days without Google OAuth—plus optional Google Takeout CSV import for private Watch Later.",
     summary:
-      "Download your YouTube playlists from Google Takeout as CSV files, upload them into Saves Central, and get automatic video titles, channel names, thumbnails, privacy-enhanced playback, and cross-platform search.",
+      "Link any public or unlisted YouTube playlist URL for automatic 7-day syncing via the YouTube Data API v3 with full titles, descriptions, hashtags, and privacy-enhanced playback—no Google OAuth required. Google Takeout CSV upload also stays available for importing your private Watch Later list.",
     category: "YouTube",
-    readingTime: "3 min read",
+    readingTime: "4 min read",
     publishedAt: "2026-12-20",
     updatedAt: SITE_UPDATED_AT,
     keywords: [
+      "sync YouTube playlists",
+      "YouTube playlist auto sync",
+      "sync unlisted YouTube playlists",
       "export YouTube Watch Later",
       "YouTube Google Takeout playlists CSV",
-      "Watch later-videos.csv viewer",
-      "search YouTube Watch Later playlist",
-      "organize YouTube playlists",
+      "search YouTube playlists",
     ],
     video: PLATFORM_GUIDE_VIDEOS.youtube,
     steps: [
       {
-        title: "Open Google Takeout and select only YouTube",
-        body: "Visit takeout.google.com, click Deselect all, scroll to the bottom, and check YouTube and YouTube Music.",
+        title: "Pick or create a public or unlisted YouTube playlist",
+        body: "Open any public playlist in YouTube, or create an unlisted playlist for your saved videos. Unlisted playlists stay hidden from YouTube search and your public channel while still syncing cleanly—no Google OAuth required.",
       },
       {
-        title: "Limit the export to playlists for a fast download",
-        body: "Click All YouTube data included, choose Deselect all, check only playlists, click OK, and create your export. Selecting only playlists keeps the archive tiny and ready in minutes.",
+        title: "Copy the YouTube playlist URL",
+        body: "Click Share on the playlist or copy the browser URL containing ?list=... from YouTube.",
       },
       {
-        title: "Find your CSV files inside the unzipped Takeout folder",
-        body: "Unzip the download and open Takeout/YouTube and YouTube Music/playlists/. You will see playlists.csv (playlist metadata) plus one *-videos.csv file per playlist (such as Watch later-videos.csv).",
+        title: "Paste the URL in Saves Central to link and sync",
+        body: "Open Import & sync in Saves Central, select YouTube, paste the playlist URL, and click link. Saves Central uses the YouTube Data API v3 to import every video with full titles, channel names, descriptions, hashtags, and thumbnails.",
       },
       {
-        title: "Upload your CSV files into Saves Central",
-        body: "Open Import & sync in Saves Central, pick YouTube, and drop playlists.csv together with any *-videos.csv files you want. Saves Central deduplicates shared videos, enriches titles and channel names automatically, and keeps every playlist searchable alongside Instagram and X.",
+        title: "Stay synced every 7 days (or upload Takeout CSV for Watch Later)",
+        body: "Linked playlists auto-sync in the background every 7 days with on-demand manual refreshes (1-hour cooldown) and unlimited playlists on Free & Pro. If you also want to migrate your private Watch Later list, use the optional Google Takeout CSV uploader below.",
       },
     ],
     sections: [
       {
         heading:
-          "How Saves Central turns raw Takeout Video IDs into a searchable video library",
+          "Why unlisted and public playlist URLs beat Google OAuth for YouTube syncing",
         paragraphs: [
-          "Google Takeout playlist CSVs intentionally store only two columns: Video ID and Playlist Video Creation Timestamp—no video titles, channel names, or thumbnails. Browsing a raw CSV in a spreadsheet makes it nearly impossible to remember what any saved video is about.",
-          "When you upload your Takeout CSVs to Saves Central, the backend automatically enriches newly imported videos with titles, channel names, and thumbnails via YouTube's public oEmbed endpoint without requiring your Google password or OAuth permissions. Private or deleted videos still import cleanly with their canonical watch URL so nothing gets lost.",
+          "YouTube's Data API blocks third-party access to the private Watch Later playlist even when an app asks for full Google OAuth permissions. Requiring Google sign-in would add unnecessary friction and account permissions without unlocking Watch Later.",
+          "Instead, pasting any public or unlisted YouTube playlist URL lets Saves Central sync your videos directly through the YouTube Data API v3 with zero Google OAuth tokens stored. An unlisted playlist stays private to anyone without the link, while giving you automatic 7-day refreshes and rich video metadata for search.",
         ],
         bullets: [
-          "Uploads playlists.csv plus any combination of *-videos.csv files (even Watch later-videos.csv on its own)",
-          "Deduplicates videos that appear in multiple playlists while preserving the newest save timestamp",
-          "Re-importing later merges new playlists and skips already-titled videos for fast updates",
-          "Privacy-enhanced YouTube player (youtube-nocookie.com) inside the YouTube library and All Saves preview modal",
+          "Unlimited linked public and unlisted playlists included on both Free and Pro plans",
+          "Pulls full video titles, channel names, video descriptions, hashtags, and thumbnails automatically for far richer keyword and Gemini AI search",
+          "Auto-syncs every 7 days in the background with on-demand manual refreshes (1-hour cooldown)",
+          "Deduplicates videos shared across multiple playlists and plays inside a privacy-enhanced youtube-nocookie.com embed",
         ],
       },
       {
-        heading: "Search and organize Watch Later out of the algorithm",
+        heading:
+          "Optional: Import your private Watch Later playlist with Google Takeout CSV",
         paragraphs: [
-          "YouTube's Watch Later list quickly turns into an endless backlog surrounded by recommendation feeds. Inside Saves Central, every imported playlist becomes a browsable collection—and every video title, channel name, and playlist name is immediately searchable in All Saves using both instant keyword search and context-aware AI search.",
+          "If you already have a backlog inside YouTube's private Watch Later playlist, Google Takeout CSV import remains fully supported as a secondary option. Visit takeout.google.com, click Deselect all, select only YouTube and YouTube Music → playlists, unzip Takeout/YouTube and YouTube Music/playlists/, and upload Watch later-videos.csv (alongside playlists.csv or other *-videos.csv files if desired).",
+          "Because Takeout CSVs contain only Video IDs and timestamps, Saves Central enriches newly imported CSV videos with titles and channel names via YouTube oEmbed, deduplicates shared videos cleanly across CSV imports and linked playlists, and keeps deleted or private records intact with their canonical URLs.",
+        ],
+        bullets: [
+          "Works with Watch later-videos.csv alone or combined with playlists.csv and other *-videos.csv files",
+          "Re-importing later merges new videos and preserves all linked playlists and custom collections",
+          "Great one-time migration path before switching to an unlisted playlist for automatic syncing",
+        ],
+      },
+      {
+        heading: "Search and organize saved videos out of the algorithm",
+        paragraphs: [
+          "YouTube's home feed and Watch Later sidebar pull you straight back into recommendations. Inside Saves Central, every synced playlist becomes a calm collection—and full video titles, channel names, descriptions, and hashtags are immediately searchable in All Saves using both instant keyword search and Gemini AI search.",
         ],
       },
     ],
     faqs: [
       {
-        question: "Do I have to upload playlists.csv or can I upload just Watch later-videos.csv?",
+        question:
+          "Why doesn't Saves Central use Google OAuth to sync my private Watch Later playlist?",
         answer:
-          "You can upload either. Uploading playlists.csv alongside your *-videos.csv files attaches exact playlist titles, visibility, and update timestamps, while uploading Watch later-videos.csv by itself derives the playlist name automatically from the filename.",
+          "YouTube's official Data API permanently blocks third-party access to the private Watch Later playlist even with Google OAuth. Saving videos into an unlisted YouTube playlist keeps them off your public profile while enabling seamless automatic syncing with zero OAuth friction, and Google Takeout CSV upload remains available anytime for importing your existing Watch Later list.",
       },
       {
-        question: "What happens if a video in my Watch Later export was deleted or made private?",
+        question:
+          "How often do linked YouTube playlists auto-sync, and how many can I add?",
         answer:
-          "Saves Central still imports the video record with its canonical YouTube URL and timestamp instead of failing the upload, gracefully skipping metadata enrichment when YouTube oEmbed reports a video is unavailable.",
+          "Linked playlists automatically refresh in the background every 7 days, and you can trigger a manual refresh with a 1-hour cooldown whenever you add new videos. Both Free and Pro accounts support unlimited linked playlists.",
+      },
+      {
+        question:
+          "Can I still upload Google Takeout CSVs like Watch later-videos.csv?",
+        answer:
+          "Yes. Open the Google Takeout CSV section inside the YouTube importer and upload Watch later-videos.csv on its own or alongside playlists.csv and any other *-videos.csv files. Videos that also appear in a linked playlist deduplicate automatically without creating duplicates.",
       },
     ],
-    ctaLabel: "Import YouTube playlists",
+    ctaLabel: "Sync YouTube playlists",
     ctaHref: "/library?view=import&platform=youtube",
   },
   {
@@ -456,6 +480,86 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
     ],
     ctaLabel: "Import Pinterest pins",
     ctaHref: "/library?view=import&platform=pinterest",
+  },
+  {
+    slug: "export-tiktok-favorites",
+    title:
+      "How to Export & Organize TikTok Favorite Videos (JSON Data Guide)",
+    shortTitle: "Export TikTok favorites",
+    description:
+      "Step-by-step guide to requesting your TikTok account data in JSON format and importing Favorite Videos and Favorite Collection names from user_data_tiktok.json into Saves Central.",
+    summary:
+      "Request your official TikTok data download in JSON format (not TXT), unzip user_data_tiktok.json, and import your Favorite Videos and Favorite Collection names into Saves Central.",
+    category: "TikTok",
+    readingTime: "3 min read",
+    publishedAt: "2026-12-28",
+    updatedAt: SITE_UPDATED_AT,
+    keywords: [
+      "export TikTok favorites",
+      "download TikTok saved videos JSON",
+      "user_data_tiktok.json",
+      "import TikTok favorites",
+      "organize TikTok collections",
+    ],
+    video: PLATFORM_GUIDE_VIDEOS.tiktok,
+    steps: [
+      {
+        title: "Open Download your data in TikTok",
+        body: "In TikTok, go to Settings and privacy → Account → Download your data.",
+      },
+      {
+        title: "Select Likes and Favorites and choose JSON format",
+        body: "Choose Select data to download → Likes and Favorites (or All data), make sure the file format is set to JSON (not TXT), and submit your data request.",
+      },
+      {
+        title: "Download and unzip user_data_tiktok.json",
+        body: "Once TikTok finishes preparing your archive, download and unzip the file to locate user_data_tiktok.json.",
+      },
+      {
+        title: "Upload to Saves Central and organize collections",
+        body: "Open Import & sync in Saves Central, select TikTok, and drop user_data_tiktok.json. Saves Central imports your Favorite Videos and Favorite Collection names—skipping likes, sounds, and hashtags—so you can browse and organize everything cleanly.",
+      },
+    ],
+    sections: [
+      {
+        heading: "What Saves Central imports from user_data_tiktok.json",
+        paragraphs: [
+          "TikTok's JSON export bundles several activity logs into a single user_data_tiktok.json file. Saves Central focuses strictly on what you deliberately saved: your Favorite Videos (with links and timestamps) and your Favorite Collection names.",
+          "Because TikTok's export does not include which videos belong to which collection, imported Favorite Videos start in Other alongside your imported collection names—ready for quick per-row or bulk organizing inside Settings → TikTok.",
+        ],
+        bullets: [
+          "Imports Favorite Videos and Favorite Collection names while skipping liked videos, sounds, and hashtags",
+          "Deduplicates videos automatically on future re-imports without overwriting custom collections or moves",
+          "Works with up to 50 MB JSON exports—no browser extensions or TikTok password sharing required",
+          "Makes imported TikTok favorites searchable alongside Instagram, X, YouTube, and Pinterest in All Saves",
+        ],
+      },
+      {
+        heading: "Keep your TikTok saves searchable out of the feed",
+        paragraphs: [
+          "Re-finding a saved recipe, tutorial, or travel spot inside TikTok's For You feed is an invitation to lose twenty minutes scrolling. Importing user_data_tiktok.json into Saves Central brings your favorites into a calm, private library with instant keyword search and Gemini AI search.",
+        ],
+      },
+    ],
+    faqs: [
+      {
+        question: "Why do I have to pick JSON instead of TXT in TikTok?",
+        answer:
+          "TikTok's TXT export is an unstructured plain-text dump that loses reliable field boundaries, whereas the JSON export (user_data_tiktok.json) preserves structured Favorite Videos entries, timestamps, and Favorite Collection names cleanly.",
+      },
+      {
+        question: "Does Saves Central import my TikTok Likes too?",
+        answer:
+          "No. Saves Central only imports Favorite Videos and Favorite Collection names from user_data_tiktok.json—likes, sounds, and hashtags are intentionally skipped so your library stays focused on posts you saved on purpose.",
+      },
+      {
+        question: "Why do my imported TikTok videos start in Other?",
+        answer:
+          "TikTok's official data export includes your Favorite Collection names and your Favorite Videos separately without mapping which video is inside which collection. Saves Central imports both so you can sort videos from Other into your collections under Settings → TikTok, and preserves your organization across future re-imports.",
+      },
+    ],
+    ctaLabel: "Import TikTok favorites",
+    ctaHref: "/library?view=import&platform=tiktok",
   },
   {
     slug: "organize-social-media-saves",
@@ -571,7 +675,7 @@ export function buildLandingJsonLd(): Record<string, unknown> {
             price: "0",
             priceCurrency: "USD",
             description:
-              "Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok), X OAuth bookmark sync with 14-day auto-refresh, instant keyword search, 10 Gemini AI searches/month, and up to 5 manual collections.",
+              "Unlimited archive imports (Instagram, Pinterest, TikTok, YouTube Watch Later CSVs), X OAuth bookmark sync with 14-day auto-refresh, unlimited linked YouTube playlist auto-sync with 7-day auto-refresh (no OAuth required), instant keyword search, 10 Gemini AI searches/month, and up to 5 manual collections.",
           },
           {
             "@type": "Offer",
@@ -586,45 +690,45 @@ export function buildLandingJsonLd(): Record<string, unknown> {
               unitCode: "MON",
             },
             description:
-              "Everything in Free plus 200 Gemini AI searches/month, native Mobile Share Sheet saving on iOS & Android, MCP server access for AI assistants, and unlimited manual collections.",
+              "Everything in Free plus 200 Gemini AI searches/month, native Mobile Share Sheet saving on iOS & Android, unlimited manual collections, and upcoming MCP server access for AI assistants.",
           },
         ],
         featureList: [
           "Import Instagram saved_posts.json and saved_collections.json exports without browser extensions",
           "Automatic mojibake caption repair for Instagram JSON exports",
           "Sync X (Twitter) bookmarks via official OAuth 2.0 PKCE with 14-day auto-refresh (included free)",
-          "Import YouTube Google Takeout playlist CSVs (Watch later & custom playlists) with automatic title/channel enrichment and privacy-enhanced embeds",
+          "Auto-sync unlimited public or unlisted YouTube playlists every 7 days via YouTube Data API v3 (no Google OAuth required) with full titles, descriptions, hashtags, thumbnails, and privacy-enhanced embeds, plus optional Google Takeout CSV import for private Watch Later",
           "Import Pinterest privacy archive pins HTML files with direct image rendering, Story Pin slides, boards, and automatic IP address stripping",
           "Import TikTok Favorite Videos JSON exports with collection names ready to organize",
           "Unified cross-platform accent-insensitive keyword search and Gemini AI search (10/month on Free, 200/month on Pro)",
-          "Native iOS and Android Mobile Share Sheet saving and MCP server access for AI assistants on Pro",
+          "Native iOS and Android Mobile Share Sheet saving and upcoming MCP server access for AI assistants on Pro",
           "Private per-user library with signed HTTP-only session cookies and full account deletion",
         ],
       },
       {
         "@type": "HowTo",
         "@id": `${SITE_URL}/#howto`,
-        name: "How to organize Instagram, X, YouTube, and Pinterest saves with Saves Central",
+        name: "How to organize Instagram, X, YouTube, Pinterest, and TikTok saves with Saves Central",
         description:
-          "Collect your Instagram JSON exports, X OAuth bookmarks, YouTube playlists, and Pinterest pins into one private, searchable library in three steps.",
+          "Auto-sync X bookmarks and public or unlisted YouTube playlists, and import your Instagram, Pinterest, TikTok, and Watch Later exports into one private, searchable library in three steps.",
         step: [
           {
             "@type": "HowToStep",
             position: 1,
             name: "Connect or export your saves",
-            text: "Connect X directly with OAuth 2.0 PKCE, upload Instagram JSON exports (saved_posts.json and saved_collections.json), upload YouTube Google Takeout playlist CSVs, or import your Pinterest pins HTML archive.",
+            text: "Connect X directly with OAuth 2.0 PKCE, paste any public or unlisted YouTube playlist URL for automatic syncing, or upload Instagram JSON exports (saved_posts.json and saved_collections.json), YouTube Google Takeout Watch Later CSVs, Pinterest pins HTML archives, or TikTok Favorite Videos JSON.",
           },
           {
             "@type": "HowToStep",
             position: 2,
             name: "Keep your archive fresh",
-            text: "X bookmarks auto-sync every 14 days with on-demand manual refreshes, while Instagram, YouTube, and Pinterest exports re-import cleanly without duplicates.",
+            text: "YouTube playlists auto-sync every 7 days and X bookmarks every 14 days with on-demand refreshes, while Instagram, Pinterest, TikTok, and Watch Later exports re-import cleanly without duplicates.",
           },
           {
             "@type": "HowToStep",
             position: 3,
             name: "Browse and sort in one place",
-            text: "Search across all platforms with keyword or AI search, step through posts, Reels, bookmarks, YouTube videos, and Pinterest boards out of the feed, and organize saves from Other into custom collections.",
+            text: "Search across all platforms with keyword or AI search, step through posts, Reels, bookmarks, YouTube videos, Pinterest boards, and TikTok favorites out of the feed, and organize saves from Other into custom collections.",
           },
         ],
       },

@@ -50,6 +50,7 @@ async fn verifies_mobile_bearer_auth_and_x_oauth_mobile_redirect() {
                 auth_cookie_secure: false,
                 x_client: Some(x_client),
                 x_cipher: TokenCipher::from_secret(TEST_AUTH_SECRET),
+                youtube_client: None,
                 ai_search_client: None,
                 billing: crate::billing::BillingService::disabled_for_test(),
             };

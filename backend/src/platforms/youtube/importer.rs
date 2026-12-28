@@ -139,17 +139,25 @@ pub async fn persist(
         }
     }
 
-    // Clear only import-sourced memberships for the upserted items so manual collections survive.
+    // Clear only Takeout-sourced memberships for the upserted items so both manual collections
+    // and live YouTube Data API synced playlists survive a Watch Later Takeout CSV re-import.
     let imported_item_ids: Vec<Uuid> = item_ids.values().copied().collect();
     for chunk in imported_item_ids.chunks(MEMBERSHIP_UPSERT_CHUNK_SIZE) {
         sqlx::query(
             r#"
-            DELETE FROM saved_item_collections
-            WHERE saved_item_id = ANY($1)
-              AND source = 'import'
+            DELETE FROM saved_item_collections sic
+            WHERE sic.saved_item_id = ANY($1)
+              AND sic.source = 'import'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM youtube_synced_playlists ysp
+                  WHERE ysp.user_id = $2
+                    AND ysp.collection_id = sic.collection_id
+              )
             "#,
         )
         .bind(chunk)
+        .bind(user_id)
         .execute(&mut *transaction)
         .await?;
     }

@@ -18,7 +18,10 @@ mod routes;
 use ai_search::GeminiSearchClient;
 use billing::BillingService;
 use config::AppConfig;
-use platforms::x::{client::XApiClient, crypto::TokenCipher, importer as x_importer};
+use platforms::{
+    x::{client::XApiClient, crypto::TokenCipher, importer as x_importer},
+    youtube::{client::YouTubeDataApiClient, sync as youtube_sync},
+};
 use routes::{AppState, build_app};
 use std::net::SocketAddr;
 
@@ -51,6 +54,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let youtube_client = match config.youtube_api.clone() {
+        Some(yt_config) => {
+            let client = YouTubeDataApiClient::new(yt_config)?;
+            youtube_sync::spawn_youtube_sync_worker(pool.clone(), client.clone());
+            Some(client)
+        }
+        None => {
+            tracing::info!(
+                "YOUTUBE_API_KEY not set; YouTube playlist auto-sync endpoints disabled"
+            );
+            None
+        }
+    };
+
     let ai_search_client = match config.gemini.clone() {
         Some(gemini_config) => {
             let client = GeminiSearchClient::new(gemini_config)?;
@@ -74,6 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         auth_cookie_secure: config.auth_cookie_secure,
         x_client: x_client.clone(),
         x_cipher,
+        youtube_client: youtube_client.clone(),
         ai_search_client: ai_search_client.clone(),
         billing: billing_service,
     };
@@ -91,6 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         email_provider,
         email_verification_required = config.auth_require_email_verification,
         x_integration_enabled = x_client.is_some(),
+        youtube_integration_enabled = youtube_client.is_some(),
         ai_search_enabled = ai_search_client.is_some(),
         billing_web_checkout_enabled = billing_providers.web_checkout_enabled,
         billing_mobile_iap_enabled = billing_providers.mobile_iap_enabled,
