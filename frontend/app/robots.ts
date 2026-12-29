@@ -22,31 +22,30 @@ const AI_CRAWLERS = [
   "Applebot-Extended",
 ] as const;
 
+const PUBLIC_ALLOW_PATHS = [
+  "/",
+  "/organize",
+  "/organize/",
+  "/alternatives",
+  "/alternatives/",
+  "/guides",
+  "/guides/",
+  "/privacy-policy",
+  "/llms.txt",
+  "/llms-full.txt",
+];
+
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: [
       {
         userAgent: "*",
-        allow: [
-          "/",
-          "/guides",
-          "/guides/",
-          "/privacy-policy",
-          "/llms.txt",
-          "/llms-full.txt",
-        ],
+        allow: PUBLIC_ALLOW_PATHS,
         disallow: PRIVATE_PATHS,
       },
       ...AI_CRAWLERS.map((userAgent) => ({
         userAgent,
-        allow: [
-          "/",
-          "/guides",
-          "/guides/",
-          "/privacy-policy",
-          "/llms.txt",
-          "/llms-full.txt",
-        ],
+        allow: PUBLIC_ALLOW_PATHS,
         disallow: PRIVATE_PATHS,
       })),
     ],

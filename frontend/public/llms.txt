@@ -6,9 +6,27 @@ Saves Central is available at https://saves-central.xyz/.
 
 ## Core Pages
 
-- [Home & Pricing](https://saves-central.xyz/): Overview of Saves Central, supported platforms, workflow, Free vs. Pro pricing (`/#pricing`), and frequently asked questions.
+- [Home & Pricing](https://saves-central.xyz/): Free website to organize all your saves across Instagram, X, YouTube, Pinterest, and TikTok, with Free vs. Pro pricing (`/#pricing`) and FAQs.
+- [Free Organizers](https://saves-central.xyz/organize): Dedicated pages for organizing Instagram saved posts, X bookmarks, TikTok favorites, YouTube playlists, Pinterest pins, or all social saves together for free.
+- [Alternatives & Comparisons](https://saves-central.xyz/alternatives): Honest comparisons between Saves Central and Raindrop.io, Dewey, MyMind, and Pocket for organizing social media saves.
 - [Guides Index](https://saves-central.xyz/guides): Step-by-step documentation for auto-syncing YouTube playlists and X bookmarks, exporting Instagram saves, Pinterest pins, TikTok favorites, and Watch Later CSVs, and organizing cross-platform collections.
 - [Full Reference for AI & Answer Engines](https://saves-central.xyz/llms-full.txt): Complete factual product, pricing, architecture, and workflow documentation in plain Markdown.
+
+## Free Organizers
+
+- [Free Website to Organize All Your Saves](https://saves-central.xyz/organize/free-social-media-saves-organizer): Unify and search Instagram, X, YouTube, Pinterest, and TikTok saves in one free private library.
+- [Free Instagram Saved Posts Organizer](https://saves-central.xyz/organize/instagram-saved-posts): Import `saved_posts.json` and `saved_collections.json` with automatic mojibake repair and instant search.
+- [Free X (Twitter) Bookmarks Organizer](https://saves-central.xyz/organize/x-bookmarks): Official OAuth 2.0 14-day auto-sync and custom folders included free—even without X Premium.
+- [Free TikTok Favorites Organizer](https://saves-central.xyz/organize/tiktok-favorites): Import `user_data_tiktok.json` Favorite Videos and collection names with searchable metadata.
+- [Free YouTube Playlist Organizer](https://saves-central.xyz/organize/youtube-playlists): Auto-sync unlimited public or unlisted YouTube playlists every 7 days without Google OAuth, plus Watch Later CSV import.
+- [Free Pinterest Pins & Boards Organizer](https://saves-central.xyz/organize/pinterest-pins): Import `pins/*.html` archives with direct images, Story slides, boards, and IP stripping.
+
+## Alternatives
+
+- [Free Raindrop.io Alternative for Social Media Saves](https://saves-central.xyz/alternatives/raindrop-alternative-for-social-media)
+- [Free Dewey Alternative for X Bookmarks & All Saves](https://saves-central.xyz/alternatives/dewey-alternative)
+- [Free MyMind Alternative to Organize All Your Saves](https://saves-central.xyz/alternatives/mymind-alternative)
+- [Free Pocket Alternative for Social Media Bookmarks](https://saves-central.xyz/alternatives/pocket-alternative-for-social-saves)
 
 ## Guides
 

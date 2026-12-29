@@ -30,6 +30,7 @@ export async function generateMetadata({
   }
 
   const canonicalPath = `/guides/${guide.slug}`;
+  const ogImageUrl = `${SITE_URL}${canonicalPath}/opengraph-image`;
   return {
     title: guide.title,
     description: guide.description,
@@ -45,11 +46,20 @@ export async function generateMetadata({
       publishedTime: guide.publishedAt,
       modifiedTime: guide.updatedAt,
       authors: [SITE_NAME],
+      images: [
+        {
+          url: ogImageUrl,
+          width: 1200,
+          height: 630,
+          alt: guide.title,
+        },
+      ],
     },
     twitter: {
       card: "summary_large_image",
       title: `${guide.title} — ${SITE_NAME}`,
       description: guide.description,
+      images: [ogImageUrl],
     },
   };
 }

@@ -10,19 +10,18 @@ import {
 } from "../lib/seo";
 
 export const metadata: Metadata = {
-  title:
-    "Guides — Sync X & YouTube Playlists and Export Instagram, Pinterest & TikTok Saves",
+  title: "Free Guides to Organize All Your Social Saves",
   description:
-    "Step-by-step guides for auto-syncing public or unlisted YouTube playlists (plus Watch Later via Google Takeout CSV), syncing X (Twitter) bookmarks via OAuth 2.0 PKCE, exporting Instagram saved_posts.json and saved_collections.json, Pinterest pins HTML archives, and TikTok Favorite Videos JSON, and searching your saves across platforms.",
+    "Free step-by-step guides to sync, export, and organize all your saves across Instagram, X, YouTube, Pinterest & TikTok in one private, searchable library.",
   alternates: {
     canonical: "/guides",
   },
   openGraph: {
     type: "website",
     url: `${SITE_URL}/guides`,
-    title: `Guides — ${SITE_NAME}`,
+    title: `Free Guides to Organize All Your Social Saves — ${SITE_NAME}`,
     description:
-      "Step-by-step guides for auto-syncing X bookmarks and YouTube playlists, exporting Instagram, Pinterest, TikTok, and Watch Later saves, and organizing your private library.",
+      "Free step-by-step guides to sync, export, and organize all your saves across Instagram, X, YouTube, Pinterest & TikTok in one private, searchable library.",
   },
 };
 

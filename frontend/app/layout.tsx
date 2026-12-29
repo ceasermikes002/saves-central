@@ -18,6 +18,20 @@ const outfit = Outfit({
   display: "swap",
 });
 
+const googleSiteVerification =
+  process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION?.trim();
+const bingSiteVerification =
+  process.env.NEXT_PUBLIC_BING_SITE_VERIFICATION?.trim();
+const siteVerification: Metadata["verification"] =
+  googleSiteVerification || bingSiteVerification
+    ? {
+        ...(googleSiteVerification ? { google: googleSiteVerification } : {}),
+        ...(bingSiteVerification
+          ? { other: { "msvalidate.01": bingSiteVerification } }
+          : {}),
+      }
+    : undefined;
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   applicationName: SITE_NAME,
@@ -34,6 +48,7 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "/",
   },
+  ...(siteVerification ? { verification: siteVerification } : {}),
   openGraph: {
     type: "website",
     locale: "en_US",

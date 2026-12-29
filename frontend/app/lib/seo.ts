@@ -28,12 +28,22 @@ export const SITE_URL = resolveSiteUrl();
 
 export const SITE_NAME = "Saves Central";
 export const SITE_TITLE_DEFAULT =
-  "Saves Central — Save & Search Instagram, X, YouTube, Pinterest & TikTok";
+  "Saves Central — Free Website to Organize All Your Saves";
 export const SITE_DESCRIPTION =
-  "A fast, private library for your Instagram saved posts, Reels, X (Twitter) bookmarks, YouTube playlists, Pinterest pins, and TikTok favorites. Auto-sync X bookmarks via OAuth 2.0 and public or unlisted YouTube playlists without OAuth, import official exports, search across platforms with keyword or AI search, and organize custom collections out of the feed.";
+  "Free website to organize all your saves across Instagram, X, YouTube, Pinterest & TikTok in one private, searchable library with instant keyword & AI search.";
 
 export const SITE_KEYWORDS = [
   "Saves Central",
+  "free website to organize all my saves",
+  "free website to organise all my saves",
+  "free website to organize all your saves",
+  "free social media bookmark manager",
+  "organize all saved posts in one place free",
+  "free X bookmarks organizer",
+  "free Instagram saved posts viewer",
+  "free TikTok favorites organizer",
+  "free YouTube playlist organizer",
+  "free Pinterest pins organizer",
   "Instagram saved posts viewer",
   "export Instagram saved posts JSON",
   "Instagram Reels archive",
@@ -54,7 +64,7 @@ export const SITE_KEYWORDS = [
   "private social saves library",
 ] as const;
 
-export const SITE_UPDATED_AT = "2026-12-28";
+export const SITE_UPDATED_AT = "2026-12-29";
 
 export interface FaqEntry {
   question: string;
@@ -563,57 +573,85 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
   },
   {
     slug: "organize-social-media-saves",
-    title: "How to Organize Instagram Saves & X Bookmarks in One Searchable Library",
-    shortTitle: "Organize social saves",
+    title: "How to Organize All Your Social Media Saves in One Free Website",
+    shortTitle: "Organize all social saves",
     description:
-      "Unify saved Instagram posts, Reels, and X bookmarks into one private archive with cross-platform accent-insensitive search, custom collections, and safe Other triage.",
+      "A free website to organize all your social media saves across Instagram, X, YouTube, Pinterest & TikTok with collections and instant keyword & AI search.",
     summary:
-      "Stop losing saved recipes, references, and threads across separate social feeds. Learn how All Saves, custom collections, and the Other triage workflow keep your archive calm and searchable.",
+      "Stop losing saved Reels, X threads, YouTube playlists, Pinterest pins, and TikTok favorites across five feeds. Learn how Saves Central organizes all your saves for free with All Saves search, custom collections, and Other triage.",
     category: "Workflow",
-    readingTime: "3 min read",
+    readingTime: "4 min read",
     publishedAt: "2026-12-11",
     updatedAt: SITE_UPDATED_AT,
     keywords: [
+      "free website to organize all your social media saves",
+      "free website to organize all my saves",
+      "free social media bookmark manager",
       "organize social media saves",
       "cross platform bookmark manager",
-      "search Instagram and X saves together",
-      "organize Instagram Reels collections",
+      "organize Instagram X YouTube Pinterest TikTok saves",
       "social media archive out of the feed",
+    ],
+    steps: [
+      {
+        title: "Connect auto-syncing platforms (X and YouTube)",
+        body: "Connect your X account via official OAuth 2.0 PKCE for 14-day automatic bookmark refreshes, and paste any public or unlisted YouTube playlist URL for 7-day automatic syncing without Google OAuth—both included on the Free plan.",
+      },
+      {
+        title: "Import official exports (Instagram, Pinterest, TikTok, and Watch Later)",
+        body: "Upload official exports from Instagram (saved_posts.json and saved_collections.json), Pinterest (pins/*.html), TikTok (user_data_tiktok.json), and YouTube Google Takeout Watch Later CSVs—re-importing later deduplicates automatically.",
+      },
+      {
+        title: "Search all 5 platforms at once in All Saves",
+        body: "Press / in All Saves to run instant accent-insensitive keyword search or switch to Gemini AI search across captions, titles, creators, handles, hashtags, boards, playlists, and collection names.",
+      },
+      {
+        title: "Triage Other saves into custom collections",
+        body: "Open Settings for any platform to create custom collections (up to 5 free forever, unlimited on Pro) and move uncollected items out of Other per row or in bulk without disturbing imported collections.",
+      },
     ],
     sections: [
       {
-        heading: "One search bar for Instagram and X",
+        heading: "One free website for Instagram, X, YouTube, Pinterest, and TikTok",
         paragraphs: [
-          "Most people save design references on Instagram and technical threads on X, then forget which app holds what. Saves Central's All Saves view unifies both platforms behind a single search bar covering captions, titles, creators, handles, hashtags, and collection names.",
-          "Search ignores letter case and accents automatically—typing 'cafe' matches 'Café' and 'resume' matches 'résumé'—so you find posts even when you do not type diacritics.",
+          "Most people save recipes on Instagram or TikTok, technical threads on X, tutorials in YouTube playlists, and visual inspiration on Pinterest—then forget which app holds what. Saves Central brings all five platforms into one free, private web library behind a single All Saves search bar covering captions, titles, creators, handles, hashtags, boards, playlists, and collection names.",
+          "Keyword search is instant and ignores letter case and accents automatically—typing 'cafe' matches 'Café' and 'resume' matches 'résumé'—while Gemini AI search (10 searches/month free, 200/month on Pro) lets you describe what you vaguely remember in plain English.",
         ],
       },
       {
-        heading: "Sort Other saves without breaking imported collections",
+        heading: "Sort Other saves without breaking imported collections, playlists, or boards",
         paragraphs: [
-          "Exported Instagram collections and synced X Premium folders stay protected from accidental renames or deletions so your source structure always stays trustworthy. Everything outside a collection lands in Other.",
-          "Inside Settings → Instagram or Settings → X, you can create custom collections, pick a destination per row or in bulk, undo a move back to Other in one click, and filter mixed collections by Imported vs Added items.",
+          "Exported Instagram collections, synced X Premium folders, linked YouTube playlists, and imported Pinterest boards stay protected from accidental renames or deletions so your source structure always stays trustworthy. Everything outside a collection—including free X bookmarks and newly imported TikTok Favorite Videos—lands cleanly in Other.",
+          "Inside Settings for Instagram, X, YouTube, Pinterest, or TikTok, you can create custom collections, pick a destination per row or in bulk, undo a move back to Other in one click, and filter mixed collections by Imported vs Added items.",
         ],
         bullets: [
-          "Press / to jump straight to search in All Saves and use Left/Right arrows to step through posts",
+          "Press / to jump straight to search in All Saves and use Left/Right arrows to step through saved items out of the feed",
+          "Unifies all 5 platforms in one free account: Instagram Reels & posts, X bookmarks, YouTube playlists & Watch Later, Pinterest pins & boards, and TikTok favorites",
           "Explicit per-row and bulk Move selectors prevent accidental one-click misfires",
-          "Custom collections survive future Instagram re-imports and 14-day X syncs",
+          "Custom collections and manual moves survive future exports and automatic X & YouTube syncs",
         ],
       },
     ],
     faqs: [
       {
-        question: "Will organizing posts in Saves Central change my Instagram or X account?",
+        question:
+          "Is Saves Central really a free website to organize all my social media saves?",
         answer:
-          "No. Custom collections and moves happen privately inside Saves Central. Your Instagram and X accounts are never modified.",
+          "Yes. Saves Central Free ($0 forever) includes unlimited archive imports (Instagram, Pinterest, TikTok, and YouTube Watch Later CSVs), X OAuth bookmark sync with 14-day auto-refresh, unlimited linked YouTube playlist auto-sync with 7-day auto-refresh, instant keyword search across all 5 platforms, 10 Gemini AI searches per month, and up to 5 custom collections.",
+      },
+      {
+        question:
+          "Will organizing posts in Saves Central change my Instagram, X, YouTube, Pinterest, or TikTok accounts?",
+        answer:
+          "No. Custom collections and moves happen privately inside Saves Central. Your Instagram, X, YouTube, Pinterest, and TikTok accounts are never modified.",
       },
       {
         question: "What happens if I delete a custom collection?",
         answer:
-          "Deleting a custom collection removes the custom label and safely returns any posts with no other collection back to Other—no saved posts are deleted.",
+          "Deleting a custom collection removes the custom label and safely returns any saved items with no other collection back to Other—no saved posts, bookmarks, pins, or videos are deleted.",
       },
     ],
-    ctaLabel: "Open your library",
+    ctaLabel: "Open your free library",
     ctaHref: "/library",
   },
 ];
@@ -665,6 +703,9 @@ export function buildLandingJsonLd(): Record<string, unknown> {
         url: SITE_URL,
         applicationCategory: "ProductivityApplication",
         operatingSystem: "Web, iOS, Android",
+        isAccessibleForFree: true,
+        image: `${SITE_URL}/opengraph-image`,
+        screenshot: `${SITE_URL}/opengraph-image`,
         inLanguage: "en-US",
         description: SITE_DESCRIPTION,
         publisher: { "@id": `${SITE_URL}/#organization` },
@@ -773,6 +814,7 @@ export function buildGuideJsonLd(guide: GuideEntry): Record<string, unknown> {
       "@id": `${url}#article`,
       headline: guide.title,
       description: guide.description,
+      image: `${SITE_URL}/guides/${guide.slug}/opengraph-image`,
       url,
       datePublished: guide.publishedAt,
       dateModified: guide.updatedAt,
@@ -799,9 +841,9 @@ export function buildGuideJsonLd(guide: GuideEntry): Record<string, unknown> {
       name: guide.video.title,
       description: guide.video.caption,
       contentUrl: `${SITE_URL}${guide.video.src}`,
-      uploadDate: guide.updatedAt,
+      uploadDate: `${guide.updatedAt}T00:00:00Z`,
       duration: guide.video.isoDuration,
-      thumbnailUrl: `${SITE_URL}/opengraph-image`,
+      thumbnailUrl: `${SITE_URL}/guides/${guide.slug}/opengraph-image`,
       inLanguage: "en-US",
       publisher: { "@id": `${SITE_URL}/#organization` },
     });

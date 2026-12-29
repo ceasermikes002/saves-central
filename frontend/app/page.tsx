@@ -15,6 +15,8 @@ import {
   buildLandingJsonLd,
   serializeJsonLd,
 } from "./lib/seo";
+import { ORGANIZE_PAGES } from "./lib/seo-landing-pages";
+import { COMPARISON_PAGES } from "./lib/seo-comparisons";
 import { getServerSession } from "./lib/server/session";
 import type { PlatformId } from "./platforms/platform-registry";
 
@@ -325,7 +327,7 @@ export default function LandingPage() {
                 A central hub for everything you save.
               </h1>
               <p className="landing-lead">
-                A simple, clutter-free library for everything you save across
+                A free, clutter-free website to organize all your saves across
                 platforms. Auto-sync your <SketchPlatformMark platform="x" />{" "}
                 bookmarks and <SketchPlatformMark platform="youtube" />{" "}
                 playlists, drop in <SketchPlatformMark platform="instagram" />{" "}
@@ -660,6 +662,24 @@ export default function LandingPage() {
                 <a href="#pricing">Pricing</a>
                 <a href="#faq">FAQ</a>
                 <Link href="/privacy-policy">Privacy Policy</Link>
+              </div>
+              <div>
+                <span className="landing-footer-heading">Free Organizers</span>
+                <Link href="/organize">All organizers</Link>
+                {ORGANIZE_PAGES.map((page) => (
+                  <Link key={page.slug} href={`/organize/${page.slug}`}>
+                    {page.shortTitle}
+                  </Link>
+                ))}
+              </div>
+              <div>
+                <span className="landing-footer-heading">Alternatives</span>
+                <Link href="/alternatives">Compare tools</Link>
+                {COMPARISON_PAGES.map((page) => (
+                  <Link key={page.slug} href={`/alternatives/${page.slug}`}>
+                    {page.shortTitle}
+                  </Link>
+                ))}
               </div>
               <div>
                 <span className="landing-footer-heading">Guides</span>
