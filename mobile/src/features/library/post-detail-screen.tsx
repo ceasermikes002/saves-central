@@ -218,7 +218,7 @@ export function PostDetailScreen({ postId }: { postId: string }) {
             {embedActive ? (
               <WebView
                 source={{
-                  uri: `https://www.tiktok.com/embed/v2/${encodeURIComponent(tiktokId)}`,
+                  uri: `https://www.tiktok.com/player/v1/${encodeURIComponent(tiktokId)}?embed_from=oembed&music_info=1&description=1`,
                 }}
                 style={styles.tiktokWebview}
                 javaScriptEnabled
