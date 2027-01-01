@@ -76,7 +76,7 @@ Social platforms make it easy to bookmark posts, videos, and Reels, but difficul
 
 ### TikTok (Available)
 - **Method:** Official TikTok JSON data download (`user_data_tiktok.json`).
-- **Capabilities:** Imports Favorite Videos and Favorite Collection names. Because TikTok omits video-to-collection links in its export, favorites start in `Other` ready to be organized into those collections.
+- **Capabilities:** Imports Favorite Videos and Favorite Collection names. Note: for private TikTok collections, saved videos still import and collection names are preserved, but the videos land in `Other` rather than inside the collection (unlike public collections), ready to be organized into those collections.
 
 ---
 

@@ -245,13 +245,16 @@ export function PostDetailScreen({ postId }: { postId: string }) {
             ) : (
               <View style={styles.igIdleBox}>
                 <Ionicons name="logo-tiktok" size={24} color={colors.ink} />
-                <Text style={styles.igIdleTitle}>TikTok video embed</Text>
+                <Text style={styles.igIdleTitle}>
+                  {post.isVideo ? "TikTok video embed" : "TikTok photo slideshow"}
+                </Text>
                 <Text style={styles.igIdleSubtitle}>
-                  Load the live TikTok video player here, or open directly in
-                  TikTok.
+                  {post.isVideo
+                    ? "Load the live TikTok video player here, or open directly in TikTok."
+                    : "TikTok's embedded player often blocks Photo Mode slideshows. Open directly in TikTok, or try loading the player below."}
                 </Text>
                 <Button
-                  label="Load video"
+                  label={post.isVideo ? "Load video" : "Try embedded player"}
                   variant="accent"
                   size="sm"
                   onPress={() => setEmbedActive(true)}

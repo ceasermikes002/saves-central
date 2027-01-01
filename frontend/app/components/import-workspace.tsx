@@ -97,7 +97,7 @@ const IMPORT_PROFILES: Record<PlatformId, ImportPlatformProfile> = {
     exportSteps: [
       "In TikTok Settings and privacy, open Account → Download your data and choose JSON format.",
       "Select Likes and Favorites (or All data), download and unzip your export, and upload user_data_tiktok.json.",
-      "Imports Favorite Videos and empty Favorite Collections so you can organize them out of Other right away.",
+      "Imports Favorite Videos and Favorite Collection names. For private TikTok collections, videos still import into Other while collection names stay preserved (unlike public collections).",
     ],
   },
   x: {

@@ -87,7 +87,7 @@ const PLATFORM_GUIDES: Record<LibraryPlatform, PlatformImportGuide> = {
   tiktok: {
     acceptedFormats: ".json · TikTok data export",
     instructions:
-      "Request your TikTok data in JSON format (Settings → Account → Download your data) and select user_data_tiktok.json.",
+      "Request your TikTok data in JSON format (Settings → Account → Download your data) and select user_data_tiktok.json. Note: if a TikTok collection is private, your videos still import and collection names are preserved, but the videos land in Other (unlike public collections).",
     pickerTitle: "Choose TikTok JSON file",
   },
   x: {

@@ -1374,7 +1374,9 @@ export function PlatformOrganizeSettings({
                 ? `No ${itemPlural} match "${debouncedQuery}".`
                 : isOther
                   ? `No ${itemPlural} left in Other.`
-                  : `No ${itemPlural} in this collection yet.`}
+                  : platform === "tiktok" && selectedCollection?.source === "import"
+                    ? "No videos in this collection yet. For private TikTok collections, collection names are preserved while their videos import into Other (unlike public collections)—select Other to move them here."
+                    : `No ${itemPlural} in this collection yet.`}
             </div>
           ) : (
             <ul className="organize-post-list">

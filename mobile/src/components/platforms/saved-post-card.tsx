@@ -78,8 +78,10 @@ function formatCompact(value: number | null | undefined): string | null {
  * Editorial saved-post feed card used in All Saves and Collection stream views.
  *
  * - Pinterest & X render native images and structured copy directly.
- * - YouTube renders a cached widescreen thumbnail with an electric-lime play badge.
- * - Instagram & TikTok mount live embeds only while visible (`embedActive`).
+ * - YouTube & TikTok render lightweight cached poster thumbnails with play/photo
+ *   badges (avoiding TikTok `/embed/v2/` rate limits from mounting multiple WebViews
+ *   inside scrolling feeds; live TikTok playback loads on demand in PostDetailScreen).
+ * - Instagram mounts live embeds only while visible (`embedActive`).
  */
 export const SavedPostCard = React.memo(function SavedPostCard({
   post,
@@ -89,12 +91,17 @@ export const SavedPostCard = React.memo(function SavedPostCard({
   onMovePress,
 }: SavedPostCardProps) {
   const [embedLoaded, setEmbedLoaded] = useState(false);
+  const [tiktokThumbFailed, setTiktokThumbFailed] = useState(false);
 
   useEffect(() => {
     if (!embedActive) {
       setEmbedLoaded(false);
     }
   }, [embedActive]);
+
+  useEffect(() => {
+    setTiktokThumbFailed(false);
+  }, [post.id]);
 
   const permalink = post.canonicalUrl || post.url;
   const author =
@@ -106,16 +113,11 @@ export const SavedPostCard = React.memo(function SavedPostCard({
   const palette = platformColors[post.platform];
 
   const embedUrl =
-    post.platform === "instagram"
-      ? getInstagramEmbedUrl(permalink)
-      : post.platform === "tiktok"
-        ? (() => {
-            const id = extractTikTokVideoId(post.externalId, permalink);
-            return id
-              ? `https://www.tiktok.com/embed/v2/${encodeURIComponent(id)}`
-              : null;
-          })()
-        : null;
+    post.platform === "instagram" ? getInstagramEmbedUrl(permalink) : null;
+  const tiktokId =
+    post.platform === "tiktok"
+      ? extractTikTokVideoId(post.externalId, permalink)
+      : null;
 
   return (
     <Pressable
@@ -211,14 +213,42 @@ export const SavedPostCard = React.memo(function SavedPostCard({
         </View>
       ) : null}
 
-      {(post.platform === "instagram" || post.platform === "tiktok") &&
-      embedUrl ? (
-        <View
-          style={[
-            styles.embedBox,
-            post.platform === "tiktok" && styles.embedBoxDark,
-          ]}
-        >
+      {post.platform === "tiktok" && tiktokId ? (
+        <View style={[styles.videoBox, styles.embedBoxDark]}>
+          {firstMedia && !tiktokThumbFailed ? (
+            <Image
+              source={{ uri: firstMedia.previewImageUrl || firstMedia.url }}
+              style={styles.mediaImage}
+              contentFit="cover"
+              transition={160}
+              onError={() => setTiktokThumbFailed(true)}
+            />
+          ) : (
+            <View style={styles.embedLoaderOverlay}>
+              <PlatformIcon
+                platform="tiktok"
+                size={26}
+                color={colors.background}
+              />
+            </View>
+          )}
+          <View style={styles.playBadge}>
+            <Ionicons
+              name={post.isVideo ? "play" : "images-outline"}
+              size={18}
+              color={colors.ink}
+            />
+          </View>
+          <View style={[styles.overlayPill, styles.overlayPillLeft]}>
+            <Text style={styles.overlayPillText}>
+              {post.isVideo ? "Video" : "Photos"}
+            </Text>
+          </View>
+        </View>
+      ) : null}
+
+      {post.platform === "instagram" && embedUrl ? (
+        <View style={styles.embedBox}>
           {embedActive ? (
             <>
               <WebView
@@ -232,13 +262,7 @@ export const SavedPostCard = React.memo(function SavedPostCard({
                 onLoadEnd={() => setEmbedLoaded(true)}
               />
               {!embedLoaded ? (
-                <View
-                  style={[
-                    styles.embedLoaderOverlay,
-                    post.platform === "tiktok" && styles.embedBoxDark,
-                  ]}
-                  pointerEvents="none"
-                >
+                <View style={styles.embedLoaderOverlay} pointerEvents="none">
                   {firstMedia ? (
                     <Image
                       source={{
@@ -248,11 +272,7 @@ export const SavedPostCard = React.memo(function SavedPostCard({
                       contentFit="cover"
                     />
                   ) : null}
-                  <ActivityIndicator
-                    color={
-                      post.platform === "tiktok" ? colors.accent : colors.ink
-                    }
-                  />
+                  <ActivityIndicator color={colors.ink} />
                 </View>
               ) : null}
             </>
@@ -270,11 +290,7 @@ export const SavedPostCard = React.memo(function SavedPostCard({
                 <PlatformIcon
                   platform={post.platform}
                   size={24}
-                  color={
-                    post.platform === "tiktok"
-                      ? colors.background
-                      : colors.muted
-                  }
+                  color={colors.muted}
                 />
               )}
             </View>

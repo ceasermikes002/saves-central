@@ -34,6 +34,7 @@ export interface TikTokSavedVideo extends LibraryItemBase {
   owner_url: string | null;
   saved_at: string | null;
   thumbnail_url: string | null;
+  is_video: boolean;
 }
 
 export interface TikTokImportDiscrepancy {
@@ -133,6 +134,10 @@ function parseVideo(value: unknown): TikTokSavedVideo {
     saved_at: nullableString(value.saved_at),
     membership_source: parseMembershipSource(value.membership_source),
     thumbnail_url: parseThumbnailFromRaw(value.raw_data),
+    is_video:
+      isRecord(value.raw_data) && typeof value.raw_data.is_video === "boolean"
+        ? value.raw_data.is_video
+        : true,
   };
 }
 

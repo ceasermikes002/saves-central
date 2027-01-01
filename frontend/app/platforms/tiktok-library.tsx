@@ -95,7 +95,9 @@ export function TikTokLibrary() {
           <h1>{selectedCollection?.name ?? "Favorite videos"}</h1>
           {isOther && (
             <p className="library-heading-note">
-              Uncategorized TikTok favorites start here.{" "}
+              Uncategorized favorites—and videos from private TikTok
+              collections, whose names are preserved without their contents
+              (unlike public collections)—start here.{" "}
               <Link href={settingsHref} className="library-heading-note-link">
                 Organize into collections
               </Link>
@@ -160,7 +162,7 @@ export function TikTokLibrary() {
               emptyItemsMessage={
                 isOther
                   ? "All TikTok favorites have been organized into collections."
-                  : "This collection is empty. Move favorites from Other under Settings → TikTok."
+                  : "This collection is empty. For private TikTok collections, collection names are preserved while their videos import into Other (unlike public collections)—move them here under Settings → TikTok."
               }
               onRetry={library.retry}
               onNavigate={library.navigate}

@@ -416,9 +416,10 @@ export default function LandingPage() {
                   <p>
                     Instagram collections, YouTube playlists, Pinterest boards,
                     and X Premium bookmark folders import with their structure
-                    preserved. TikTok collection names import too, while its
-                    favorites start in Other because TikTok doesn&apos;t include
-                    collection assignments in the export.
+                    preserved. TikTok collection names import too—note that for
+                    private TikTok collections, your videos still import into
+                    Other while collection names stay preserved (unlike public
+                    collections).
                   </p>
                 </div>
                 <div className="landing-principle">

@@ -43,44 +43,49 @@ export function hasInlineTikTokPreview(item: AllSavesItem): boolean {
   );
 }
 
-function TikTokCardPreview({ item, videoId }: AllSavesCardPreviewProps & {
-  videoId: string;
-}) {
-  const [embedLoaded, setEmbedLoaded] = useState(false);
+function TikTokCardPreview({ item }: AllSavesCardPreviewProps) {
+  const [thumbFailed, setThumbFailed] = useState(false);
   const thumbnail = getPreviewThumbnail(item);
+  const isPhotoPost = item.raw_data?.is_video === false;
+  const showPoster = Boolean(thumbnail && !thumbFailed);
 
+  // Never mount live TikTok `/embed/v2/` iframes inside the 24-card All Saves grid:
+  // firing dozens of concurrent embed requests trips TikTok's embed WAF rate limit
+  // ("Unable to load player"). The live player mounts on demand when the card is opened.
   return (
-    <div className="all-saves-card-embed">
-      <iframe
-        src={`https://www.tiktok.com/embed/v2/${encodeURIComponent(videoId)}`}
-        title={item.title || item.caption || "TikTok video preview"}
-        className="all-saves-card-embed-frame"
-        loading="lazy"
-        onLoad={() => setEmbedLoaded(true)}
-        allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-        referrerPolicy="strict-origin-when-cross-origin"
-        allowFullScreen
-      />
-      {!embedLoaded ? (
-        <div className="all-saves-card-embed-placeholder" aria-hidden="true">
-          {thumbnail ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={thumbnail.src}
-              alt=""
-              className="all-saves-card-embed-poster"
-              loading="lazy"
-              referrerPolicy="no-referrer"
-            />
-          ) : null}
-          <span className="all-saves-card-embed-idle-icon">
+    <div className="all-saves-card-embed is-poster-only">
+      {showPoster && thumbnail ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={thumbnail.src}
+          alt={thumbnail.alt}
+          className="all-saves-card-embed-poster is-clear"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setThumbFailed(true)}
+        />
+      ) : null}
+      <div className="all-saves-card-embed-scrim" aria-hidden="true">
+        <span className="all-saves-card-embed-idle-icon">
+          {isPhotoPost ? (
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="3.25" y="4.25" width="13.5" height="11.5" rx="2" />
+              <circle cx="7.5" cy="8.25" r="1.25" className="icon-dot" />
+              <path d="m4.5 14 3.5-3.5 2.5 2.5 2-2 3 3" />
+            </svg>
+          ) : (
             <svg viewBox="0 0 20 20" aria-hidden="true">
               <path d="M7 4.5 15 10l-8 5.5v-11Z" />
             </svg>
-          </span>
-        </div>
-      ) : null}
-      <span className="all-saves-card-embed-cta">Open TikTok ↗</span>
+          )}
+        </span>
+      </div>
+      <span className="all-saves-card-thumb-badge">
+        {isPhotoPost ? "Photos" : "Video"}
+      </span>
+      <span className="all-saves-card-embed-cta">
+        {isPhotoPost ? "Preview post" : "Play video"}
+      </span>
     </div>
   );
 }
@@ -92,7 +97,7 @@ export function AllSavesCardPreview({ item }: AllSavesCardPreviewProps) {
       : null;
 
   if (videoId) {
-    return <TikTokCardPreview item={item} videoId={videoId} />;
+    return <TikTokCardPreview item={item} />;
   }
 
   const thumbnail = getPreviewThumbnail(item);

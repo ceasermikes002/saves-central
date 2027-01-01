@@ -130,7 +130,7 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
   {
     question: "How does Saves Central import TikTok favorites?",
     answer:
-      "In TikTok, go to Settings and privacy → Account → Download your data, request the archive in JSON format, then upload user_data_tiktok.json. Saves Central imports Favorite Videos and your Favorite Collection names. TikTok does not include video-to-collection assignments in its export, so imported favorites start in Other and you can move them into those collections.",
+      "In TikTok, go to Settings and privacy → Account → Download your data, request the archive in JSON format, then upload user_data_tiktok.json. Saves Central imports Favorite Videos and your Favorite Collection names. Note that if a TikTok collection is private, your videos still import and the collection name is preserved, but its contents land in Other (unlike public collections) so you can move them into your collections under Settings → TikTok.",
   },
   {
     question: "What is the Other collection in Saves Central?",
@@ -541,7 +541,7 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
         heading: "What Saves Central imports from user_data_tiktok.json",
         paragraphs: [
           "TikTok's JSON export bundles several activity logs into a single user_data_tiktok.json file. Saves Central focuses strictly on what you deliberately saved: your Favorite Videos (with links and timestamps) and your Favorite Collection names.",
-          "Because TikTok's export does not include which videos belong to which collection, imported Favorite Videos start in Other alongside your imported collection names—ready for quick per-row or bulk organizing inside Settings → TikTok.",
+          "Note on private collections: if a TikTok collection is private, your saved videos still import and the collection name is preserved, but the videos inside private collections land in Other (unlike public collections)—ready for quick per-row or bulk organizing inside Settings → TikTok.",
         ],
         bullets: [
           "Imports Favorite Videos and Favorite Collection names while skipping liked videos, sounds, and hashtags",
@@ -571,7 +571,7 @@ export const PUBLIC_GUIDES: readonly GuideEntry[] = [
       {
         question: "Why do my imported TikTok videos start in Other?",
         answer:
-          "TikTok's official data export includes your Favorite Collection names and your Favorite Videos separately without mapping which video is inside which collection. Saves Central imports both so you can sort videos from Other into your collections under Settings → TikTok, and preserves your organization across future re-imports.",
+          "If a TikTok collection is private, TikTok's export preserves the collection name and still imports your Favorite Videos, but does not include which videos belong inside that private collection (unlike public collections). Those videos land in Other so you can sort them into your collections under Settings → TikTok, and your organization is preserved across future re-imports.",
       },
     ],
     ctaLabel: "Import TikTok favorites",

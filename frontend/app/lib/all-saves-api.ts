@@ -592,5 +592,9 @@ export function toTikTokVideo(item: AllSavesItem): TikTokSavedVideo {
     saved_at: item.saved_at,
     membership_source: null,
     thumbnail_url: firstThumb?.previewImageUrl ?? firstThumb?.url ?? null,
+    is_video:
+      item.raw_data && typeof item.raw_data.is_video === "boolean"
+        ? item.raw_data.is_video
+        : true,
   };
 }

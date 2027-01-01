@@ -36,6 +36,7 @@ const TIKTOK_EXPORT_STEPS: readonly string[] = [
   "In TikTok, open Settings and privacy → Account → Download your data.",
   "Choose Select data to download → Likes and Favorites (or All data), select JSON file format (not TXT), and request your archive.",
   "Once TikTok finishes preparing your export, download and unzip it, then upload user_data_tiktok.json here. Only Favorite Videos and your Favorite Collection names are imported (likes, sounds, and hashtags are skipped).",
+  "Private collections note: If a TikTok collection is private, your videos still import and your collection names are preserved, but TikTok omits which videos belong inside private collections—so those videos land in Other ready to move into your collections here (unlike public collections).",
 ];
 
 type ImportStage = "idle" | "importing" | "complete";
@@ -348,8 +349,9 @@ export function TikTokImportPanel({
               {result.importedCollections > 0
                 ? ` and ${countFormatter.format(result.importedCollections)} empty ${result.importedCollections === 1 ? "collection" : "collections"}`
                 : ""}
-              . Because TikTok omits video-to-collection links in exports,
-              imported videos start in Other ready to move into your
+              . Note: for private TikTok collections, your videos still import
+              and your collection names are preserved, but their contents land
+              in Other (unlike public collections) ready to move into your
               collections.
             </p>
           </div>
@@ -458,6 +460,14 @@ export function TikTokImportPanel({
           <span className="import-dropzone-title">{dropzoneTitle}</span>
           <span className="import-dropzone-subtitle">{dropzoneSubtitle}</span>
         </label>
+
+        <p className="import-notice">
+          <strong>Private TikTok collections:</strong> Your saved videos still
+          import and your collection names are preserved, but videos from
+          private collections are placed in <strong>Other</strong> rather than
+          inside the collection (unlike public collections). You can move them
+          into your collections anytime under Settings → TikTok.
+        </p>
 
         {error && (
           <p

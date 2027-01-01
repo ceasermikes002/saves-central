@@ -417,7 +417,11 @@ export function CollectionDetailScreen({
             <EmptyState
               icon="albums-outline"
               title="No saves in this collection"
-              description="Move items here from All saves or from another collection."
+              description={
+                collection?.platform === "tiktok" && collection.source === "import"
+                  ? "For private TikTok collections, collection names are preserved while their videos import into Other (unlike public collections). Move them here from Other."
+                  : "Move items here from All saves or from another collection."
+              }
             />
           )
         }
