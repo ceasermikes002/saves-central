@@ -111,11 +111,11 @@ export const ORGANIZE_PAGES: readonly OrganizeLandingPage[] = [
       {
         heading: "What is included in $0 Free Forever vs. Pro ($9/month)",
         paragraphs: [
-          "Saves Central's Free plan is not a 7-day trial. Every core sync, archive import, and search workflow is included at $0 forever, and you only upgrade to Pro ($9/month) if you want higher AI search volume, unlimited manual collections, mobile Share Sheet saving, or upcoming MCP server access.",
+          "Saves Central's Free plan is not a 7-day trial. Every core sync, archive import, and search workflow is included at $0 forever, and you only upgrade to Pro ($9/month) if you want multiple social accounts per platform (Main + Alt), higher AI search volume, unlimited manual collections, mobile Share Sheet saving, or upcoming MCP server access.",
         ],
         bullets: [
           "Free ($0 forever): unlimited archive imports (Instagram, Pinterest, TikTok, YouTube Watch Later CSVs), X 14-day OAuth auto-sync, unlimited YouTube playlist 7-day auto-sync (no OAuth), instant keyword search, 10 Gemini AI searches/month, and up to 5 manual collections",
-          "Pro ($9/month): everything in Free plus 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access for AI assistants",
+          "Pro ($9/month): everything in Free plus multiple social accounts per platform (Main + Alt, fully isolated), 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access for AI assistants",
           "Permanent account deletion and one-click X disconnect are available anytime in Settings",
         ],
       },
@@ -225,7 +225,7 @@ export const ORGANIZE_PAGES: readonly OrganizeLandingPage[] = [
         ],
         bullets: [
           "Free ($0 forever): unlimited Instagram exports, instant accent-insensitive keyword search, 10 Gemini AI searches/month, and up to 5 manual collections",
-          "Pro ($9/month): 200 Gemini AI searches/month, unlimited manual collections, native Mobile Share Sheet saving on iOS and Android, and upcoming MCP server access",
+          "Pro ($9/month): multiple social accounts per platform (Main + Alt), 200 Gemini AI searches/month, unlimited manual collections, native Mobile Share Sheet saving on iOS and Android, and upcoming MCP server access",
         ],
       },
     ],
@@ -335,7 +335,7 @@ export const ORGANIZE_PAGES: readonly OrganizeLandingPage[] = [
         ],
         bullets: [
           "Free ($0 forever): X OAuth 2.0 PKCE 14-day auto-sync, 24-hour manual refresh, instant keyword search, 10 Gemini AI searches/month, and up to 5 manual collections",
-          "Pro ($9/month): unlimited manual collections, 200 Gemini AI searches/month, native Mobile Share Sheet saving on iOS & Android, and upcoming MCP server access for AI assistants",
+          "Pro ($9/month): multiple social accounts per platform (Main + Alt), unlimited manual collections, 200 Gemini AI searches/month, native Mobile Share Sheet saving on iOS & Android, and upcoming MCP server access for AI assistants",
         ],
       },
     ],
@@ -444,7 +444,7 @@ export const ORGANIZE_PAGES: readonly OrganizeLandingPage[] = [
         ],
         bullets: [
           "Free ($0 forever): unlimited TikTok JSON imports, automatic metadata enrichment, instant keyword search, 10 Gemini AI searches/month, and up to 5 manual collections",
-          "Pro ($9/month): 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access",
+          "Pro ($9/month): multiple social accounts per platform (Main + Alt), 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access",
         ],
       },
     ],
@@ -664,7 +664,7 @@ export const ORGANIZE_PAGES: readonly OrganizeLandingPage[] = [
         ],
         bullets: [
           "Free ($0 forever): unlimited Pinterest pins/*.html imports, direct image and Story Pin slide viewer, instant accent-insensitive keyword search, 10 Gemini AI searches/month, and up to 5 manual collections",
-          "Pro ($9/month): 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access",
+          "Pro ($9/month): multiple social accounts per platform (Main + Alt), 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access",
         ],
       },
     ],
@@ -810,7 +810,7 @@ export function buildOrganizePageJsonLd(
               unitCode: "MON",
             },
             description:
-              "Everything in Free plus 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access.",
+              "Everything in Free plus multiple social accounts per platform (Main + Alt), 200 Gemini AI searches/month, unlimited manual collections, native iOS & Android Mobile Share Sheet saving, and upcoming MCP server access.",
           },
         ],
         featureList: [...page.featureList],

@@ -61,10 +61,11 @@ export const SITE_KEYWORDS = [
   "organize TikTok favorite videos",
   "social media bookmark manager",
   "organize Instagram collections",
+  "multiple social media accounts bookmark manager",
   "private social saves library",
 ] as const;
 
-export const SITE_UPDATED_AT = "2026-12-29";
+export const SITE_UPDATED_AT = "2027-01-01";
 
 export interface FaqEntry {
   question: string;
@@ -142,9 +143,14 @@ export const LANDING_FAQS: readonly FaqEntry[] = [
       "Saves Central works with both free X accounts and X Premium—and X OAuth bookmark sync with 14-day auto-refresh is included on the Free plan. X Premium bookmark folders import automatically as collections, while bookmarks from free accounts land in Other where you can organize them into custom collections (up to 5 on Free, unlimited on Pro).",
   },
   {
+    question: "Can I add multiple accounts for the same social media platform?",
+    answer:
+      "Yes. On Saves Central Pro (and Founding Member plans), every platform supports up to two completely isolated social accounts—defaulting to Main and Alt, both renameable—under your single Saves Central login. Each account keeps its own separate saves, collections, Other bucket, All Saves & AI Search view, import history, and X or YouTube sync state using the exact same import flows. If a Pro subscription ever expires, existing Alt accounts stay browsable, searchable, renameable, and deletable in read-only mode.",
+  },
+  {
     question: "What is included in Saves Central Free vs. Pro ($9/month)?",
     answer:
-      "Saves Central Free ($0 forever) includes unlimited archive imports (Instagram, Pinterest, TikTok, and YouTube Watch Later CSVs), X OAuth bookmark sync with 14-day auto-refresh, unlimited linked YouTube playlist auto-sync with 7-day auto-refresh (no OAuth required), instant keyword search across all saves, 10 Gemini AI searches per month, and up to 5 manual collections. Saves Central Pro ($9/month) unlocks 200 Gemini AI searches per month, native Mobile Share Sheet saving on iOS and Android, unlimited manual collections, and upcoming MCP server access for AI assistants. Early supporters who joined before billing launched receive 1 year of Pro free.",
+      "Saves Central Free ($0 forever) includes unlimited archive imports (Instagram, Pinterest, TikTok, and YouTube Watch Later CSVs), X OAuth bookmark sync with 14-day auto-refresh, unlimited linked YouTube playlist auto-sync with 7-day auto-refresh (no OAuth required), instant keyword search across all saves, 10 Gemini AI searches per month, and up to 5 manual collections. Saves Central Pro ($9/month) unlocks multiple social accounts per platform (Main + Alt, fully isolated), 200 Gemini AI searches per month, native Mobile Share Sheet saving on iOS and Android, unlimited manual collections, and upcoming MCP server access for AI assistants. Early supporters who joined before billing launched receive 1 year of Pro free.",
   },
   {
     question: "How does billing work across web, iOS, and Android?",
@@ -731,7 +737,7 @@ export function buildLandingJsonLd(): Record<string, unknown> {
               unitCode: "MON",
             },
             description:
-              "Everything in Free plus 200 Gemini AI searches/month, native Mobile Share Sheet saving on iOS & Android, unlimited manual collections, and upcoming MCP server access for AI assistants.",
+              "Everything in Free plus multiple social accounts per platform (Main + Alt, fully isolated), 200 Gemini AI searches/month, native Mobile Share Sheet saving on iOS & Android, unlimited manual collections, and upcoming MCP server access for AI assistants.",
           },
         ],
         featureList: [
@@ -742,7 +748,7 @@ export function buildLandingJsonLd(): Record<string, unknown> {
           "Import Pinterest privacy archive pins HTML files with direct image rendering, Story Pin slides, boards, and automatic IP address stripping",
           "Import TikTok Favorite Videos JSON exports with collection names ready to organize",
           "Unified cross-platform accent-insensitive keyword search and Gemini AI search (10/month on Free, 200/month on Pro)",
-          "Native iOS and Android Mobile Share Sheet saving and upcoming MCP server access for AI assistants on Pro",
+          "Multiple isolated social accounts (Main + Alt per platform, customizable labels), native iOS and Android Mobile Share Sheet saving, and upcoming MCP server access for AI assistants on Pro",
           "Private per-user library with signed HTTP-only session cookies and full account deletion",
         ],
       },

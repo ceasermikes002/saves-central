@@ -102,6 +102,7 @@ const FREE_PLAN_FEATURES = [
 
 const PRO_PLAN_FEATURES = [
   "Everything in Free",
+  "Multiple social accounts (Main + Alt per platform, fully isolated)",
   "200 Gemini AI searches / month",
   "Native Mobile Share Sheet saving (iOS & Android)",
   "Unlimited manual collections",
@@ -421,12 +422,13 @@ export default function LandingPage() {
                   </p>
                 </div>
                 <div className="landing-principle">
-                  <h3>Private, fast, and free of bloat</h3>
+                  <h3>Private, isolated, and free of bloat</h3>
                   <p>
                     Your archive is stored in your private library and served
                     directly — no third-party tracking, no noisy
-                    recommendations, and nothing getting between you and what
-                    you saved.
+                    recommendations, and on Pro you can keep separate Main and
+                    Alt social accounts completely isolated per platform without
+                    juggling multiple Saves Central logins.
                   </p>
                 </div>
               </div>
@@ -477,8 +479,9 @@ export default function LandingPage() {
               </h2>
               <p className="landing-section-copy">
                 Collect, sync, and search your archive free forever. Upgrade to
-                Pro when you want higher AI search limits, native mobile share
-                saving, and upcoming MCP access for your AI assistants.
+                Pro when you want multiple social accounts per platform (Main +
+                Alt), higher AI search limits, native mobile share saving, and
+                upcoming MCP access for your AI assistants.
               </p>
             </div>
 
@@ -531,8 +534,9 @@ export default function LandingPage() {
                     <span>/ month</span>
                   </p>
                   <p className="landing-pricing-summary">
-                    For deep archives, one-tap mobile saving, and upcoming MCP
-                    access for your AI tools.
+                    For multi-account archives (Main + Alt per platform),
+                    one-tap mobile saving, and upcoming MCP access for your AI
+                    tools.
                   </p>
                 </div>
 

@@ -193,7 +193,7 @@ export const COMPARISON_PAGES: readonly ComparisonPage[] = [
       {
         question: "Is Saves Central really free compared to Raindrop.io?",
         answer:
-          "Yes. Saves Central Free is $0 forever and includes unlimited archive imports (Instagram, Pinterest, TikTok, and YouTube Watch Later CSVs), X OAuth 14-day bookmark auto-sync, unlimited YouTube playlist 7-day auto-sync, instant keyword search, 10 Gemini AI searches per month, and up to 5 manual collections. Pro ($9/month) is optional for 200 AI searches/month, mobile Share Sheet saving, unlimited manual collections, and upcoming MCP server access.",
+          "Yes. Saves Central Free is $0 forever and includes unlimited archive imports (Instagram, Pinterest, TikTok, and YouTube Watch Later CSVs), X OAuth 14-day bookmark auto-sync, unlimited YouTube playlist 7-day auto-sync, instant keyword search, 10 Gemini AI searches per month, and up to 5 manual collections. Pro ($9/month) is optional for multiple social accounts per platform (Main + Alt), 200 AI searches/month, mobile Share Sheet saving, unlimited manual collections, and upcoming MCP server access.",
       },
       {
         question: "Why not just save Instagram and TikTok links into Raindrop.io?",
@@ -480,7 +480,7 @@ export const COMPARISON_PAGES: readonly ComparisonPage[] = [
       {
         question: "How is Saves Central free if MyMind is a paid subscription?",
         answer:
-          "Saves Central offers a permanent $0 Free plan covering unlimited archive imports, X 14-day OAuth sync, YouTube 7-day playlist sync, instant keyword search, 10 Gemini AI searches per month, and up to 5 manual collections. Power users who want 200 AI searches/month, mobile Share Sheet saving, unlimited manual collections, and upcoming MCP server access can upgrade to Pro for $9/month.",
+          "Saves Central offers a permanent $0 Free plan covering unlimited archive imports, X 14-day OAuth sync, YouTube 7-day playlist sync, instant keyword search, 10 Gemini AI searches per month, and up to 5 manual collections. Power users who want multiple social accounts per platform (Main + Alt), 200 AI searches/month, mobile Share Sheet saving, unlimited manual collections, and upcoming MCP server access can upgrade to Pro for $9/month.",
       },
       {
         question: "Does Saves Central have AI search like MyMind?",
@@ -581,7 +581,7 @@ export const COMPARISON_PAGES: readonly ComparisonPage[] = [
       {
         feature: "Pricing",
         savesCentral:
-          "$0 forever on Free; $9/month optional Pro for 200 AI searches/mo, native Mobile Share Sheet saving, unlimited manual collections, and upcoming MCP access",
+          "$0 forever on Free; $9/month optional Pro for multiple social accounts per platform (Main + Alt), 200 AI searches/mo, native Mobile Share Sheet saving, unlimited manual collections, and upcoming MCP access",
         competitor:
           "Previously freemium with Pocket Premium subscription before shutdown",
       },
@@ -732,7 +732,7 @@ export function buildComparisonJsonLd(
               unitCode: "MON",
             },
             description:
-              "Everything in Free plus 200 Gemini AI searches/month, native iOS & Android Mobile Share Sheet saving, unlimited manual collections, and upcoming MCP server access.",
+              "Everything in Free plus multiple social accounts per platform (Main + Alt), 200 Gemini AI searches/month, native iOS & Android Mobile Share Sheet saving, unlimited manual collections, and upcoming MCP server access.",
           },
         ],
         featureList: [

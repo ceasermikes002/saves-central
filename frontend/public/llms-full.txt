@@ -2,7 +2,7 @@
 
 > Saves Central (https://saves-central.xyz/) is a private, clutter-free library across Web, iOS, and Android for auto-syncing X (Twitter) bookmarks via official OAuth 2.0 PKCE and public or unlisted YouTube playlists via YouTube Data API v3 (no Google OAuth required), importing Instagram saved posts and Reels, YouTube Takeout Watch Later CSVs, Pinterest pins, and TikTok Favorite Videos, searching across platforms with keyword or Gemini AI search, and organizing custom collections out of algorithmic feeds.
 
-Last updated: 2026-12-28
+Last updated: 2027-01-01
 
 ---
 
@@ -22,6 +22,7 @@ Social platforms make it easy to bookmark posts, videos, and Reels, but difficul
 
 ### Pro — $9 / month
 - Everything in Free
+- Multiple social accounts per platform (`Main` + `Alt`, user-renameable and completely isolated across saves, collections, search, imports, and settings)
 - 200 Gemini AI searches / month
 - Native Mobile Share Sheet saving on iOS and Android
 - MCP server access for connecting your saved library to AI assistants (coming soon)
@@ -94,6 +95,12 @@ Social platforms make it easy to bookmark posts, videos, and Reels, but difficul
   - Exported/synced platform collections remain protected from accidental rename or deletion.
   - Move individual rows or select multiple items for bulk moves with one-click Undo back to `Other`.
   - Deleting a custom collection never deletes saved posts—any post with no other collection returns safely to `Other`.
+
+### Multiple Social Media Accounts (`Main` & `Alt` — Pro & Founding Members)
+- Each platform (Instagram, X, YouTube, Pinterest, and TikTok) supports up to **2 completely isolated social accounts** under one Saves Central login—defaulting to **`Main`** and **`Alt`**, both user-renameable.
+- Saves, imported and manual collections, `Other`, All Saves & Gemini AI Search, import history, X OAuth connections, and linked YouTube playlists are strictly isolated per sub-account with zero cross-mixing.
+- Uses the exact same official import and sync flows as `Main`.
+- Included with **Saves Central Pro** and **Founding Member** plans; if a Pro subscription expires, existing `Alt` accounts remain readable, searchable, renameable, and deletable in read-only mode.
 
 ### Native Mobile App & Share Sheet (Pro)
 - Standalone React Native / Expo iOS and Android client sharing the same account and library.
