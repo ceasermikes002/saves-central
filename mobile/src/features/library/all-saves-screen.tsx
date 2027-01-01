@@ -13,6 +13,7 @@ import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import {
+  AccountSlotToggle,
   DisplayModePicker,
   LibrarySearchBar,
   MoveCollectionModal,
@@ -41,6 +42,7 @@ import {
 } from "@/theme";
 import {
   getCollectionKey,
+  type AccountSlot,
   type ActivePlatformFilter,
   type SavedPost,
 } from "@/types";
@@ -79,48 +81,57 @@ interface EmptyStateCopy {
   actionLabel: string;
 }
 
-function getPlatformEmptyCopy(platform: ActivePlatformFilter): EmptyStateCopy {
+function getPlatformEmptyCopy(
+  platform: ActivePlatformFilter,
+  slot: AccountSlot,
+): EmptyStateCopy {
+  const isAlt = slot === "alt";
   switch (platform) {
     case "tiktok":
       return {
-        title: "No TikTok favorites yet",
+        title: isAlt
+          ? "No Alt TikTok favorites yet"
+          : "No TikTok favorites yet",
         description:
           "Import your user_data_tiktok.json export in Sync & Import, or tap + to save a TikTok link.",
         actionLabel: "Import TikTok favorites",
       };
     case "instagram":
       return {
-        title: "No Instagram saves yet",
+        title: isAlt
+          ? "No Alt Instagram saves yet"
+          : "No Instagram saves yet",
         description:
           "Import your Instagram JSON export in Sync & Import, or tap + to save an Instagram link.",
         actionLabel: "Import Instagram saves",
       };
     case "youtube":
       return {
-        title: "No YouTube saves yet",
+        title: isAlt ? "No Alt YouTube saves yet" : "No YouTube saves yet",
         description:
           "Import your Google Takeout playlist CSVs in Sync & Import, or tap + to save a YouTube link.",
         actionLabel: "Import YouTube playlists",
       };
     case "pinterest":
       return {
-        title: "No Pinterest pins yet",
+        title: isAlt ? "No Alt Pinterest pins yet" : "No Pinterest pins yet",
         description:
           "Import your Pinterest pins HTML export in Sync & Import, or tap + to save a Pinterest link.",
         actionLabel: "Import Pinterest pins",
       };
     case "x":
       return {
-        title: "No X bookmarks yet",
+        title: isAlt ? "No Alt X bookmarks yet" : "No X bookmarks yet",
         description:
           "Connect your X account in Sync & Import to sync bookmarks, or tap + to save an X link.",
         actionLabel: "Connect X bookmarks",
       };
     case "all":
       return {
-        title: "Your library is empty",
-        description:
-          "Import a platform export, connect X bookmarks, or tap + to quick-save a link.",
+        title: isAlt ? "No Alt saves yet" : "Your library is empty",
+        description: isAlt
+          ? "Import an archive, connect an Alt X account, or quick-save links into your Alt account."
+          : "Import a platform export, connect X bookmarks, or tap + to quick-save a link.",
         actionLabel: "Go to Sync & Import",
       };
   }
@@ -139,9 +150,14 @@ export function AllSavesScreen() {
   const {
     posts,
     collections,
+    activeAccountSlot,
+    hasAnyAltAccount,
+    setActiveAccountSlot,
+    getAccountsForPlatform,
     refreshing,
     feedLoading,
     feedPlatform,
+    feedSlot,
     loadingMore,
     hasMore,
     totalItems,
@@ -233,6 +249,19 @@ export function AllSavesScreen() {
     return map;
   }, [collections]);
 
+  const slotLabels = useMemo(() => {
+    if (platformFilter === "all") {
+      return { main: "Main", alt: "Alt" };
+    }
+    const platformAccounts = getAccountsForPlatform(platformFilter);
+    const mainAcc = platformAccounts.find((acc) => acc.slot === "main");
+    const altAcc = platformAccounts.find((acc) => acc.slot === "alt");
+    return {
+      main: mainAcc?.label || "Main",
+      alt: altAcc?.label || "Alt",
+    };
+  }, [platformFilter, getAccountsForPlatform]);
+
   const showingAiMatches = aiMode && aiResult !== null;
   const showFeedSkeleton =
     !isPreviewMode &&
@@ -240,6 +269,7 @@ export function AllSavesScreen() {
     !aiMode &&
     (feedLoading ||
       feedPlatform !== platformFilter ||
+      feedSlot !== activeAccountSlot ||
       (refreshing && posts.length === 0));
 
   const displayRows = useMemo<DisplayRow[]>(() => {
@@ -260,6 +290,9 @@ export function AllSavesScreen() {
     const normalizedQuery = aiMode ? "" : query.trim().toLowerCase();
     return posts
       .filter((post) => {
+        if ((post.accountSlot ?? "main") !== activeAccountSlot) {
+          return false;
+        }
         if (platformFilter !== "all" && post.platform !== platformFilter) {
           return false;
         }
@@ -286,6 +319,7 @@ export function AllSavesScreen() {
     query,
     posts,
     platformFilter,
+    activeAccountSlot,
   ]);
 
   const handleToggleAiMode = () => {
@@ -318,7 +352,7 @@ export function AllSavesScreen() {
     ? "Loading saves…"
     : `${countToShow} ${countToShow === 1 ? "save" : "saves"}${aiMode ? " in AI search" : ""}`;
 
-  const emptyCopy = getPlatformEmptyCopy(platformFilter);
+  const emptyCopy = getPlatformEmptyCopy(platformFilter, activeAccountSlot);
   const effectiveMode: SavesDisplayMode = showingAiMatches
     ? "cards"
     : displayMode;
@@ -434,6 +468,18 @@ export function AllSavesScreen() {
               {billingStatus.entitlements.aiSearchLimit} AI searches left this
               month
             </Text>
+          </View>
+        ) : null}
+
+        {hasAnyAltAccount ? (
+          <View style={styles.accountToggleRow}>
+            <AccountSlotToggle
+              value={activeAccountSlot}
+              onChange={setActiveAccountSlot}
+              mainLabel={slotLabels.main}
+              altLabel={slotLabels.alt}
+              compact
+            />
           </View>
         ) : null}
 
@@ -702,6 +748,10 @@ const styles = StyleSheet.create({
     ...typography.micro,
     color: colors.muted,
     fontVariant: ["tabular-nums"],
+  },
+  accountToggleRow: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.xs + 2,
   },
   utilityBar: {
     flexDirection: "row",

@@ -1,8 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { CollectionNavigation } from "../components/collection-navigation";
 import { ManualImportFreshness } from "../components/manual-import-freshness";
+import {
+  AltReadOnlyBanner,
+  PlatformAccountSwitcher,
+} from "../components/platform-account-switcher";
 import {
   PlatformSearchBar,
   PlatformSearchFooter,
@@ -11,15 +16,40 @@ import {
 } from "../components/platform-search";
 import { TikTokPost } from "../components/platforms/tiktok-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
+import { useSharedBillingStatus } from "../hooks/use-billing-status";
+import {
+  syncAccountIdInUrl,
+  usePlatformAccounts,
+} from "../hooks/use-platform-accounts";
 import { useSavedLibrary } from "../hooks/use-saved-library";
 import { tiktokLibraryApi } from "../lib/platforms/tiktok-api";
 
 export function TikTokLibrary() {
-  const library = useSavedLibrary(tiktokLibraryApi);
-  const search = usePlatformSearch("tiktok");
+  const searchParams = useSearchParams();
+  const initialAccountId =
+    searchParams.get("account_id") ?? searchParams.get("accountId");
+
+  const billing = useSharedBillingStatus();
+  const accountsState = usePlatformAccounts({
+    platform: "tiktok",
+    initialAccountId,
+  });
+  const activeAccountId = accountsState.queryAccountId;
+  const isAltSelected = accountsState.selectedAccount?.slot === "alt";
+  const isAltReadOnly =
+    isAltSelected && billing.loaded && !billing.multiAccountEnabled;
+
+  const library = useSavedLibrary(tiktokLibraryApi, activeAccountId);
+  const search = usePlatformSearch("tiktok", activeAccountId);
   const selectedCollection = library.selectedCollection;
   const isOther = selectedCollection?.id === "other";
   const numberFormatter = new Intl.NumberFormat();
+
+  const handleSelectAccount = (accountId: string) => {
+    const target = accountsState.accounts.find((a) => a.id === accountId);
+    accountsState.selectAccount(accountId);
+    syncAccountIdInUrl(target?.slot === "alt" ? accountId : null);
+  };
 
   const handleSelectCollection = (collectionId: string) => {
     if (search.isSearchActive) {
@@ -28,22 +58,45 @@ export function TikTokLibrary() {
     library.selectCollection(collectionId);
   };
 
+  const settingsHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/settings/tiktok?accountId=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/settings/tiktok";
+  const importHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/library?view=import&platform=tiktok&account_id=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/library?view=import&platform=tiktok";
+
   return (
     <div className="library">
       <header className="library-header">
         <div className="library-heading">
           <div className="library-section-meta">
             <p className="section-label">TikTok</p>
-            <ManualImportFreshness platform="tiktok" variant="inline" />
+            <PlatformAccountSwitcher
+              platform="tiktok"
+              accounts={accountsState.accounts}
+              selectedAccount={accountsState.selectedAccount}
+              loading={accountsState.loading}
+              mutating={accountsState.mutating}
+              multiAccountEnabled={billing.multiAccountEnabled}
+              billingLoaded={billing.loaded}
+              mode="compact"
+              onSelectAccount={handleSelectAccount}
+              onAddAlt={accountsState.addAlt}
+              onAccountCreated={(created) => syncAccountIdInUrl(created.id)}
+            />
+            <ManualImportFreshness
+              platform="tiktok"
+              accountId={activeAccountId}
+              variant="inline"
+            />
           </div>
           <h1>{selectedCollection?.name ?? "Favorite videos"}</h1>
           {isOther && (
             <p className="library-heading-note">
               Uncategorized TikTok favorites start here.{" "}
-              <Link
-                href="/settings/tiktok"
-                className="library-heading-note-link"
-              >
+              <Link href={settingsHref} className="library-heading-note-link">
                 Organize into collections
               </Link>
             </p>
@@ -56,6 +109,15 @@ export function TikTokLibrary() {
           onSelect={handleSelectCollection}
         />
       </header>
+
+      {isAltReadOnly && accountsState.selectedAccount ? (
+        <div className="library-banner-strip">
+          <AltReadOnlyBanner
+            accountLabel={accountsState.selectedAccount.label}
+            context="library"
+          />
+        </div>
+      ) : null}
 
       <PlatformSearchBar search={search} />
 
@@ -76,7 +138,9 @@ export function TikTokLibrary() {
               emptyMessage={
                 library.loadingCollections
                   ? "Loading collections…"
-                  : "No TikTok saves yet."
+                  : isAltSelected && accountsState.selectedAccount
+                    ? `No TikTok saves in “${accountsState.selectedAccount.label}” yet.`
+                    : "No TikTok saves yet."
               }
               emptyDescription={
                 library.loadingCollections
@@ -84,9 +148,9 @@ export function TikTokLibrary() {
                   : "Import your TikTok user_data_tiktok.json export to browse your Favorite Videos and pre-imported collections here."
               }
               emptyAction={
-                library.loadingCollections ? undefined : (
+                library.loadingCollections || isAltReadOnly ? undefined : (
                   <Link
-                    href="/library?view=import&platform=tiktok"
+                    href={importHref}
                     className="landing-btn-primary landing-btn-sm"
                   >
                     Import TikTok favorites

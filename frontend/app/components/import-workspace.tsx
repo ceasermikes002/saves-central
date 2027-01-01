@@ -11,6 +11,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
@@ -19,6 +20,11 @@ import {
   ProgressLabel,
   ProgressValue,
 } from "@/components/ui/progress";
+import { useSharedBillingStatus } from "../hooks/use-billing-status";
+import {
+  syncAccountIdInUrl,
+  usePlatformAccounts,
+} from "../hooks/use-platform-accounts";
 import {
   INSTAGRAM_MAX_IMPORT_BYTES,
   importInstagramExport,
@@ -28,6 +34,10 @@ import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
 import { platforms, type PlatformId } from "../platforms/platform-registry";
 import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
+import {
+  AltReadOnlyBanner,
+  PlatformAccountSwitcher,
+} from "./platform-account-switcher";
 import { PlatformIcon } from "./platforms/platform-icon";
 import { PinterestImportPanel } from "./pinterest-import-panel";
 import { ScrollableStage } from "./scrollable-stage";
@@ -135,7 +145,7 @@ type ImportStage = "idle" | "importing" | "complete";
 interface ImportWorkspaceProps {
   selectedPlatform: PlatformId;
   onSelectPlatform: (platform: PlatformId) => void;
-  onOpenLibrary: (platform: PlatformId) => void;
+  onOpenLibrary: (platform: PlatformId, accountId?: string | null) => void;
 }
 
 const IMPORT_FOOTER_COPY: Record<PlatformId, { left: string; right: string }> = {
@@ -205,6 +215,22 @@ export function ImportWorkspace({
   onSelectPlatform,
   onOpenLibrary,
 }: ImportWorkspaceProps) {
+  const searchParams = useSearchParams();
+  const initialAccountId =
+    searchParams.get("account_id") ?? searchParams.get("accountId");
+
+  const billing = useSharedBillingStatus();
+  const accountsState = usePlatformAccounts({
+    platform: selectedPlatform,
+    initialAccountId,
+  });
+  const activeAccountId = accountsState.queryAccountId;
+  const activeAccountSlot = accountsState.selectedAccount?.slot ?? "main";
+  const activeAccountLabel = accountsState.selectedAccount?.label ?? "Main";
+  const isAltSelected = activeAccountSlot === "alt";
+  const isAltReadOnly =
+    isAltSelected && billing.loaded && !billing.multiAccountEnabled;
+
   const dropzoneInputId = useId();
   const postsInputId = useId();
   const collectionsInputId = useId();
@@ -391,6 +417,20 @@ export function ImportWorkspace({
     [slots],
   );
 
+  const handleSelectTargetAccount = (accountId: string) => {
+    if (stage === "importing") return;
+    const target = accountsState.accounts.find((a) => a.id === accountId);
+    accountsState.selectAccount(accountId);
+    syncAccountIdInUrl(target?.slot === "alt" ? accountId : null);
+    setSlots(EMPTY_SLOTS);
+    setStage("idle");
+    setProgress(0);
+    setStatusMessage("");
+    setResult(null);
+    setNotice(null);
+    setError(null);
+  };
+
   const handlePlatformSelect = (nextPlatform: PlatformId) => {
     if (stage === "importing") return;
     onSelectPlatform(nextPlatform);
@@ -505,7 +545,12 @@ export function ImportWorkspace({
   };
 
   const handleStartImport = async () => {
-    if (!slots.saved_posts || !slots.saved_collections || stage === "importing") {
+    if (
+      !slots.saved_posts ||
+      !slots.saved_collections ||
+      stage === "importing" ||
+      isAltReadOnly
+    ) {
       return;
     }
 
@@ -523,6 +568,7 @@ export function ImportWorkspace({
       const batch = await importInstagramExport({
         savedPosts: slots.saved_posts,
         savedCollections: slots.saved_collections,
+        accountId: activeAccountId,
         signal: controller.signal,
         onProgress: ({ phase, percent }) => {
           setProgress(percent);
@@ -537,6 +583,7 @@ export function ImportWorkspace({
       setResult(batch);
       setStatusRefreshKey((count) => count + 1);
       setStage("complete");
+      void accountsState.refresh();
     } catch (caught) {
       abortControllerRef.current = null;
       if (caught instanceof DOMException && caught.name === "AbortError") {
@@ -642,14 +689,84 @@ export function ImportWorkspace({
             </div>
           </section>
 
+          <section
+            className="import-section import-account-section"
+            aria-label="Target social account"
+          >
+            <PlatformAccountSwitcher
+              platform={selectedPlatform}
+              accounts={accountsState.accounts}
+              selectedAccount={accountsState.selectedAccount}
+              loading={accountsState.loading}
+              mutating={accountsState.mutating}
+              multiAccountEnabled={billing.multiAccountEnabled}
+              billingLoaded={billing.loaded}
+              mode="import"
+              disabled={stage === "importing"}
+              onSelectAccount={handleSelectTargetAccount}
+              onAddAlt={accountsState.addAlt}
+              onAccountCreated={(created) => syncAccountIdInUrl(created.id)}
+            />
+            {isAltReadOnly && accountsState.selectedAccount ? (
+              <AltReadOnlyBanner
+                accountLabel={accountsState.selectedAccount.label}
+                context="import"
+              />
+            ) : null}
+          </section>
+
           {selectedPlatform === "x" ? (
-            <XImportPanel onOpenLibrary={onOpenLibrary} />
+            <XImportPanel
+              accountId={activeAccountId}
+              accountSlot={activeAccountSlot}
+              accountLabel={activeAccountLabel}
+              isAltReadOnly={isAltReadOnly}
+              onOpenLibrary={(platformId) =>
+                onOpenLibrary(
+                  platformId,
+                  isAltSelected ? (accountsState.selectedAccount?.id ?? null) : null,
+                )
+              }
+            />
           ) : selectedPlatform === "youtube" ? (
-            <YouTubeImportPanel onOpenLibrary={onOpenLibrary} />
+            <YouTubeImportPanel
+              accountId={activeAccountId}
+              accountSlot={activeAccountSlot}
+              accountLabel={activeAccountLabel}
+              isAltReadOnly={isAltReadOnly}
+              onOpenLibrary={(platformId) =>
+                onOpenLibrary(
+                  platformId,
+                  isAltSelected ? (accountsState.selectedAccount?.id ?? null) : null,
+                )
+              }
+            />
           ) : selectedPlatform === "pinterest" ? (
-            <PinterestImportPanel onOpenLibrary={onOpenLibrary} />
+            <PinterestImportPanel
+              accountId={activeAccountId}
+              accountSlot={activeAccountSlot}
+              accountLabel={activeAccountLabel}
+              isAltReadOnly={isAltReadOnly}
+              onOpenLibrary={(platformId) =>
+                onOpenLibrary(
+                  platformId,
+                  isAltSelected ? (accountsState.selectedAccount?.id ?? null) : null,
+                )
+              }
+            />
           ) : selectedPlatform === "tiktok" ? (
-            <TikTokImportPanel onOpenLibrary={onOpenLibrary} />
+            <TikTokImportPanel
+              accountId={activeAccountId}
+              accountSlot={activeAccountSlot}
+              accountLabel={activeAccountLabel}
+              isAltReadOnly={isAltReadOnly}
+              onOpenLibrary={(platformId) =>
+                onOpenLibrary(
+                  platformId,
+                  isAltSelected ? (accountsState.selectedAccount?.id ?? null) : null,
+                )
+              }
+            />
           ) : !profile.supported ? (
             <section className="import-section" aria-labelledby="import-unavailable-heading">
               <div className="import-card import-unavailable-card">
@@ -760,7 +877,14 @@ export function ImportWorkspace({
               <div className="import-actions">
                 <Button
                   type="button"
-                  onClick={() => onOpenLibrary("instagram")}
+                  onClick={() =>
+                    onOpenLibrary(
+                      "instagram",
+                      isAltSelected
+                        ? (accountsState.selectedAccount?.id ?? null)
+                        : null,
+                    )
+                  }
                   className="import-primary-button"
                 >
                   Open Instagram library
@@ -779,6 +903,7 @@ export function ImportWorkspace({
             <section className="import-section" aria-labelledby="import-files-heading">
               <ManualImportFreshness
                 platform="instagram"
+                accountId={activeAccountId}
                 variant="card"
                 refreshKey={statusRefreshKey}
               />
@@ -804,7 +929,7 @@ export function ImportWorkspace({
                   onDragOver={handleDragOver}
                   onDragLeave={handleDragLeave}
                   onDrop={handleDrop}
-                  className={`import-dropzone${isDragActive ? " is-drag-active" : ""}${bothAttached ? " is-complete" : ""}${stage === "importing" ? " is-disabled" : ""}`}
+                  className={`import-dropzone${isDragActive ? " is-drag-active" : ""}${bothAttached ? " is-complete" : ""}${stage === "importing" || isAltReadOnly ? " is-disabled" : ""}`}
                 >
                   <input
                     id={dropzoneInputId}
@@ -812,7 +937,7 @@ export function ImportWorkspace({
                     type="file"
                     accept={JSON_ACCEPT}
                     multiple
-                    disabled={stage === "importing"}
+                    disabled={stage === "importing" || isAltReadOnly}
                     onChange={handleDropzoneInputChange}
                     className="sr-only"
                   />
@@ -997,11 +1122,13 @@ export function ImportWorkspace({
                     <>
                       <Button
                         type="button"
-                        disabled={!bothAttached}
+                        disabled={!bothAttached || isAltReadOnly}
                         onClick={handleStartImport}
                         className="import-primary-button"
                       >
-                        Import to Instagram
+                        {isAltSelected
+                          ? `Import to Instagram (${activeAccountLabel})`
+                          : "Import to Instagram"}
                       </Button>
                       {bothAttached && (
                         <Button

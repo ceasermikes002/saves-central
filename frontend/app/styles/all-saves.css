@@ -52,6 +52,17 @@
   gap: 12px;
 }
 
+.all-saves-account-slot {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
 .all-saves-platform-filters {
   display: inline-flex;
   flex-wrap: wrap;

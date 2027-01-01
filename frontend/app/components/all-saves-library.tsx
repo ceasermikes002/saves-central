@@ -15,7 +15,8 @@ import {
   type AllSavesPage,
   type PlatformFilter,
 } from "../lib/all-saves-api";
-import type { LibraryPlatform } from "../lib/saved-library-types";
+import { usePlatformAccounts } from "../hooks/use-platform-accounts";
+import type { AccountSlot, LibraryPlatform } from "../lib/saved-library-types";
 import {
   AllSavesCardPreview,
   hasInlineTikTokPreview,
@@ -28,6 +29,7 @@ import {
   type AiSearchErrorState,
 } from "./billing-upgrade-prompt";
 import { ManualImportFreshness } from "./manual-import-freshness";
+import { AccountSlotSwitcher } from "./platform-account-switcher";
 import { InstagramPost } from "./platforms/instagram-post";
 import { PinterestPost } from "./platforms/pinterest-post";
 import { PlatformIcon } from "./platforms/platform-icon";
@@ -43,11 +45,12 @@ type SearchMode = "keyword" | "ai";
 interface AiSearchSnapshot {
   result: AiSearchResult;
   searchedPlatform: PlatformFilter;
+  searchedAccountSlot: AccountSlot;
 }
 
 interface AllSavesLibraryProps {
-  onOpenImport: (platform?: LibraryPlatform) => void;
-  onOpenPlatform: (platform: LibraryPlatform) => void;
+  onOpenImport: (platform?: LibraryPlatform, accountId?: string | null) => void;
+  onOpenPlatform: (platform: LibraryPlatform, accountId?: string | null) => void;
 }
 
 function platformLabel(platform: LibraryPlatform): string {
@@ -136,6 +139,8 @@ export function AllSavesLibrary({
   onOpenImport,
   onOpenPlatform,
 }: AllSavesLibraryProps) {
+  const { accounts: allAccounts, hasAnyAlt } = usePlatformAccounts();
+  const [accountSlot, setAccountSlot] = useState<AccountSlot>("main");
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [searchMode, setSearchMode] = useState<SearchMode>("keyword");
   const [searchInput, setSearchInput] = useState("");
@@ -143,6 +148,37 @@ export function AllSavesLibrary({
   const [page, setPage] = useState(1);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+
+  const effectiveAccountSlot: AccountSlot = hasAnyAlt ? accountSlot : "main";
+
+  const altAccountByPlatform = useMemo(() => {
+    const map = new Map<LibraryPlatform, { id: string; label: string }>();
+    for (const account of allAccounts) {
+      if (account.slot === "alt") {
+        map.set(account.platform, { id: account.id, label: account.label });
+      }
+    }
+    return map;
+  }, [allAccounts]);
+
+  const mainAccountByPlatform = useMemo(() => {
+    const map = new Map<LibraryPlatform, { id: string; label: string }>();
+    for (const account of allAccounts) {
+      if (account.slot === "main") {
+        map.set(account.platform, { id: account.id, label: account.label });
+      }
+    }
+    return map;
+  }, [allAccounts]);
+
+  const slotMainLabel =
+    platform !== "all"
+      ? (mainAccountByPlatform.get(platform)?.label ?? "Main")
+      : "Main";
+  const slotAltLabel =
+    platform !== "all"
+      ? (altAccountByPlatform.get(platform)?.label ?? "Alt")
+      : "Alt";
 
   const [result, setResult] = useState<{
     key: string;
@@ -179,7 +215,11 @@ export function AllSavesLibrary({
   useEffect(() => abortActiveAiSearch, [abortActiveAiSearch]);
 
   const runAiSearch = useCallback(
-    (rawQuery: string, targetPlatform: PlatformFilter) => {
+    (
+      rawQuery: string,
+      targetPlatform: PlatformFilter,
+      targetSlot: AccountSlot = effectiveAccountSlot,
+    ) => {
       const trimmed = rawQuery.trim();
       if (!trimmed) {
         abortActiveAiSearch();
@@ -203,12 +243,17 @@ export function AllSavesLibrary({
       aiSearchSavedItems({
         query: trimmed,
         platform: targetPlatform,
+        accountSlot: targetSlot,
         signal: controller.signal,
       })
         .then((data) => {
           if (controller.signal.aborted) return;
           aiAbortRef.current = null;
-          setAiSnapshot({ result: data, searchedPlatform: targetPlatform });
+          setAiSnapshot({
+            result: data,
+            searchedPlatform: targetPlatform,
+            searchedAccountSlot: targetSlot,
+          });
           applyAiSearchUsage(data);
           setAiLoading(false);
           setAiPendingQuery(null);
@@ -227,7 +272,12 @@ export function AllSavesLibrary({
           setAiError(classified);
         });
     },
-    [abortActiveAiSearch, applyAiSearchUsage, markAiQuotaExhausted],
+    [
+      abortActiveAiSearch,
+      applyAiSearchUsage,
+      effectiveAccountSlot,
+      markAiQuotaExhausted,
+    ],
   );
 
   useEffect(() => {
@@ -242,7 +292,7 @@ export function AllSavesLibrary({
     return () => window.clearTimeout(timer);
   }, [searchInput, debouncedQuery, searchMode]);
 
-  const requestKey = `${platform}|${debouncedQuery}|${page}|${reloadNonce}`;
+  const requestKey = `${effectiveAccountSlot}|${platform}|${debouncedQuery}|${page}|${reloadNonce}`;
   const isFetching =
     result?.key !== requestKey && errorState?.key !== requestKey;
   const pageData = result?.data ?? null;
@@ -259,6 +309,7 @@ export function AllSavesLibrary({
 
     listAllSavedItems({
       platform,
+      accountSlot: effectiveAccountSlot,
       query: debouncedQuery,
       page,
       perPage: ALL_SAVES_PAGE_SIZE,
@@ -284,7 +335,7 @@ export function AllSavesLibrary({
       cancelled = true;
       controller.abort();
     };
-  }, [platform, debouncedQuery, page, requestKey]);
+  }, [effectiveAccountSlot, platform, debouncedQuery, page, requestKey]);
 
   // Press `/` anywhere outside text inputs to jump straight to library-wide search.
   useEffect(() => {
@@ -375,6 +426,28 @@ export function AllSavesLibrary({
     window.addEventListener("keydown", handleModalKey);
     return () => window.removeEventListener("keydown", handleModalKey);
   }, [previewIndex, activeItems.length]);
+
+  const handleSelectAccountSlot = (nextSlot: AccountSlot) => {
+    if (nextSlot === effectiveAccountSlot) return;
+    abortActiveAiSearch();
+    setAccountSlot(nextSlot);
+    setPage(1);
+    setPreviewIndex(null);
+    setAiLoading(false);
+    setAiPendingQuery(null);
+    setAiSnapshot(null);
+    setAiError(null);
+    stageRef.current?.scrollTo({ top: 0 });
+  };
+
+  const resolvePlatformAccountIdForNavigation = (
+    targetPlatform: LibraryPlatform,
+  ): string | null => {
+    if (effectiveAccountSlot === "alt") {
+      return altAccountByPlatform.get(targetPlatform)?.id ?? null;
+    }
+    return null;
+  };
 
   const handleSelectPlatform = (next: PlatformFilter) => {
     if (next === platform) return;
@@ -544,48 +617,109 @@ export function AllSavesLibrary({
       <header className="library-header all-saves-header">
         <div className="library-heading">
           <div className="library-section-meta">
-            <p className="section-label">Your library</p>
-            {(platform === "all" || platform === "instagram") && (
-              <ManualImportFreshness
-                platform="instagram"
-                variant="inline"
-                platformPrefix="Instagram"
-                onlyWhenAging={platform === "all"}
-                onReimport={() => onOpenImport("instagram")}
-              />
-            )}
-            {(platform === "all" || platform === "youtube") && (
-              <ManualImportFreshness
-                platform="youtube"
-                variant="inline"
-                platformPrefix="YouTube"
-                onlyWhenAging={platform === "all"}
-                onReimport={() => onOpenImport("youtube")}
-              />
-            )}
-            {(platform === "all" || platform === "pinterest") && (
-              <ManualImportFreshness
-                platform="pinterest"
-                variant="inline"
-                platformPrefix="Pinterest"
-                onlyWhenAging={platform === "all"}
-                onReimport={() => onOpenImport("pinterest")}
-              />
-            )}
-            {(platform === "all" || platform === "tiktok") && (
-              <ManualImportFreshness
-                platform="tiktok"
-                variant="inline"
-                platformPrefix="TikTok"
-                onlyWhenAging={platform === "all"}
-                onReimport={() => onOpenImport("tiktok")}
-              />
-            )}
+            <p className="section-label">
+              {effectiveAccountSlot === "alt"
+                ? `Your library · ${slotAltLabel}`
+                : "Your library"}
+            </p>
+            {(platform === "all" || platform === "instagram") &&
+              (effectiveAccountSlot === "main" ||
+                altAccountByPlatform.has("instagram")) && (
+                <ManualImportFreshness
+                  platform="instagram"
+                  accountId={
+                    effectiveAccountSlot === "alt"
+                      ? altAccountByPlatform.get("instagram")?.id
+                      : undefined
+                  }
+                  variant="inline"
+                  platformPrefix="Instagram"
+                  onlyWhenAging={platform === "all"}
+                  onReimport={() =>
+                    onOpenImport(
+                      "instagram",
+                      resolvePlatformAccountIdForNavigation("instagram"),
+                    )
+                  }
+                />
+              )}
+            {(platform === "all" || platform === "youtube") &&
+              (effectiveAccountSlot === "main" ||
+                altAccountByPlatform.has("youtube")) && (
+                <ManualImportFreshness
+                  platform="youtube"
+                  accountId={
+                    effectiveAccountSlot === "alt"
+                      ? altAccountByPlatform.get("youtube")?.id
+                      : undefined
+                  }
+                  variant="inline"
+                  platformPrefix="YouTube"
+                  onlyWhenAging={platform === "all"}
+                  onReimport={() =>
+                    onOpenImport(
+                      "youtube",
+                      resolvePlatformAccountIdForNavigation("youtube"),
+                    )
+                  }
+                />
+              )}
+            {(platform === "all" || platform === "pinterest") &&
+              (effectiveAccountSlot === "main" ||
+                altAccountByPlatform.has("pinterest")) && (
+                <ManualImportFreshness
+                  platform="pinterest"
+                  accountId={
+                    effectiveAccountSlot === "alt"
+                      ? altAccountByPlatform.get("pinterest")?.id
+                      : undefined
+                  }
+                  variant="inline"
+                  platformPrefix="Pinterest"
+                  onlyWhenAging={platform === "all"}
+                  onReimport={() =>
+                    onOpenImport(
+                      "pinterest",
+                      resolvePlatformAccountIdForNavigation("pinterest"),
+                    )
+                  }
+                />
+              )}
+            {(platform === "all" || platform === "tiktok") &&
+              (effectiveAccountSlot === "main" ||
+                altAccountByPlatform.has("tiktok")) && (
+                <ManualImportFreshness
+                  platform="tiktok"
+                  accountId={
+                    effectiveAccountSlot === "alt"
+                      ? altAccountByPlatform.get("tiktok")?.id
+                      : undefined
+                  }
+                  variant="inline"
+                  platformPrefix="TikTok"
+                  onlyWhenAging={platform === "all"}
+                  onReimport={() =>
+                    onOpenImport(
+                      "tiktok",
+                      resolvePlatformAccountIdForNavigation("tiktok"),
+                    )
+                  }
+                />
+              )}
           </div>
           <h1>All saves</h1>
         </div>
 
         <div className="all-saves-controls">
+          {hasAnyAlt ? (
+            <AccountSlotSwitcher
+              value={effectiveAccountSlot}
+              mainLabel={slotMainLabel}
+              altLabel={slotAltLabel}
+              onChange={handleSelectAccountSlot}
+            />
+          ) : null}
+
           <div
             className="all-saves-platform-filters"
             role="group"
@@ -1202,7 +1336,14 @@ export function AllSavesLibrary({
               <div className="all-saves-modal-meta">
                 <button
                   type="button"
-                  onClick={() => onOpenPlatform(previewItem.platform)}
+                  onClick={() =>
+                    onOpenPlatform(
+                      previewItem.platform,
+                      previewItem.account_slot === "alt"
+                        ? previewItem.platform_account_id
+                        : null,
+                    )
+                  }
                   className="all-saves-platform-badge is-clickable"
                   title={`Open ${platformLabel(previewItem.platform)} library`}
                 >

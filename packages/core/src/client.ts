@@ -7,15 +7,20 @@ import {
   parseBillingStatus,
   parseCollectionItemsPage,
   parseDeleteCollectionResult,
+  parseDeletePlatformAccountResult,
   parseLibraryCollectionSummary,
+  parseLibraryItem,
   parseManualImportStatus,
   parseMobileAuthResult,
+  parsePlatformAccount,
+  parsePlatformAccountList,
   parseXConnectionStatus,
   parseXSyncResult,
 } from "./parsers";
 import {
   OTHER_COLLECTION_ID,
   type AccountOverview,
+  type AccountSlot,
   type AiSearchResult,
   type AllSavesCollectionRef,
   type AllSavesPage,
@@ -25,11 +30,14 @@ import {
   type BillingStatus,
   type BillingSyncProvider,
   type CollectionItemsPage,
+  type CreateLibraryItemResult,
   type DeleteCollectionResult,
+  type DeletePlatformAccountResult,
   type LibraryCollection,
   type LibraryPlatform,
   type ManualImportStatus,
   type MobileAuthResult,
+  type PlatformAccount,
   type PlatformFilter,
   type XConnectionStatus,
   type XSyncResult,
@@ -118,7 +126,8 @@ export function getBillingErrorInfo(error: unknown): BillingErrorInfo | null {
     rawFeature === "mobile_share" ||
     rawFeature === "ai_search" ||
     rawFeature === "manual_collections" ||
-    rawFeature === "mcp"
+    rawFeature === "mcp" ||
+    rawFeature === "multi_account"
       ? rawFeature
       : null;
 
@@ -179,8 +188,72 @@ export interface ListItemsParams {
   query?: string;
   page?: number;
   perPage?: number;
+  cursor?: string;
+  accountId?: string;
+  accountSlot?: AccountSlot;
   signal?: AbortSignal;
 }
+
+export interface AiSearchOptions {
+  accountId?: string;
+  accountSlot?: AccountSlot;
+  signal?: AbortSignal;
+}
+
+export interface CreateItemInput {
+  url: string;
+  collectionId?: string | null;
+  caption?: string | null;
+  title?: string | null;
+  accountId?: string;
+  accountSlot?: AccountSlot;
+}
+
+export interface AccountScopedRequestOptions {
+  accountId?: string;
+  signal?: AbortSignal;
+}
+
+export interface ConnectXOptions {
+  client?: "web" | "mobile";
+  redirectUri?: string;
+  accountId?: string;
+}
+
+/**
+ * Runtime guard for distinguishing a bare `AbortSignal` from an options object
+ * without relying on `instanceof` across React Native / Node realms.
+ */
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "aborted" in value &&
+    typeof (value as { aborted: unknown }).aborted === "boolean"
+  );
+}
+
+function resolveAccountRequestOptions(
+  input?: AbortSignal | AccountScopedRequestOptions | string,
+): AccountScopedRequestOptions {
+  if (!input) return {};
+  if (typeof input === "string") return { accountId: input };
+  if (isAbortSignal(input)) return { signal: input };
+  return input;
+}
+
+function buildPlatformAccountQuery(
+  platform: LibraryPlatform,
+  accountId?: string,
+): string {
+  const search = new URLSearchParams({ platform });
+  if (accountId) {
+    search.set("account_id", accountId);
+  }
+  return search.toString();
+}
+
+export type SavesCentralClient = ReturnType<typeof createSavesCentralClient>;
 
 /**
  * Transport-agnostic Saves Central API client.
@@ -282,6 +355,60 @@ export function createSavesCentralClient(transport: HttpTransport) {
       },
     },
 
+    platformAccounts: {
+      async list(
+        platform?: LibraryPlatform,
+        signal?: AbortSignal,
+      ): Promise<PlatformAccount[]> {
+        const path = platform
+          ? `/api/v1/platform-accounts?platform=${encodeURIComponent(platform)}`
+          : "/api/v1/platform-accounts";
+        const raw = await transport(path, { signal });
+        return parsePlatformAccountList(raw);
+      },
+
+      async createAlt(
+        platform: LibraryPlatform,
+        label?: string,
+      ): Promise<PlatformAccount> {
+        const body: Record<string, unknown> = { platform };
+        if (label !== undefined) {
+          body.label = label;
+        }
+        const raw = await transport("/api/v1/platform-accounts", {
+          method: "POST",
+          body,
+        });
+        const payload =
+          isRecord(raw) && isRecord(raw.account) ? raw.account : raw;
+        return parsePlatformAccount(payload);
+      },
+
+      async rename(
+        accountId: string,
+        label: string,
+      ): Promise<PlatformAccount> {
+        const raw = await transport(
+          `/api/v1/platform-accounts/${encodeURIComponent(accountId)}`,
+          {
+            method: "PATCH",
+            body: { label },
+          },
+        );
+        const payload =
+          isRecord(raw) && isRecord(raw.account) ? raw.account : raw;
+        return parsePlatformAccount(payload);
+      },
+
+      async delete(accountId: string): Promise<DeletePlatformAccountResult> {
+        const raw = await transport(
+          `/api/v1/platform-accounts/${encodeURIComponent(accountId)}`,
+          { method: "DELETE" },
+        );
+        return parseDeletePlatformAccountResult(raw);
+      },
+    },
+
     library: {
       async listItems(params: ListItemsParams = {}): Promise<AllSavesPage> {
         const query = new URLSearchParams();
@@ -300,6 +427,15 @@ export function createSavesCentralClient(transport: HttpTransport) {
         if (params.perPage) {
           query.set("per_page", String(params.perPage));
         }
+        if (params.cursor) {
+          query.set("cursor", params.cursor);
+        }
+        if (params.accountId) {
+          query.set("account_id", params.accountId);
+        }
+        if (params.accountSlot) {
+          query.set("account_slot", params.accountSlot);
+        }
         const qs = query.toString();
         const raw = await transport(`/api/v1/items${qs ? `?${qs}` : ""}`, {
           signal: params.signal,
@@ -310,27 +446,65 @@ export function createSavesCentralClient(transport: HttpTransport) {
       async aiSearch(
         query: string,
         platform?: PlatformFilter,
-        signal?: AbortSignal,
+        signalOrOptions?: AbortSignal | AiSearchOptions,
       ): Promise<AiSearchResult> {
+        const options: AiSearchOptions = isAbortSignal(signalOrOptions)
+          ? { signal: signalOrOptions }
+          : (signalOrOptions ?? {});
+        const body: Record<string, unknown> = {
+          query,
+          platform: platform && platform !== "all" ? platform : null,
+        };
+        if (options.accountId) {
+          body.account_id = options.accountId;
+        }
+        if (options.accountSlot) {
+          body.account_slot = options.accountSlot;
+        }
         const raw = await transport("/api/v1/items/ai-search", {
           method: "POST",
-          body: {
-            query,
-            platform: platform && platform !== "all" ? platform : null,
-          },
-          signal,
+          body,
+          signal: options.signal,
         });
         return parseAiSearchResult(raw);
+      },
+
+      async createItem(input: CreateItemInput): Promise<CreateLibraryItemResult> {
+        const body: Record<string, unknown> = {
+          url: input.url,
+          collection_id: input.collectionId ?? null,
+          caption: input.caption ?? null,
+          title: input.title ?? null,
+        };
+        if (input.accountId) {
+          body.account_id = input.accountId;
+        }
+        if (input.accountSlot) {
+          body.account_slot = input.accountSlot;
+        }
+        const raw = await transport("/api/v1/items", {
+          method: "POST",
+          body,
+        });
+        if (!isRecord(raw) || !raw.item) {
+          throw new Error("The create-item response was invalid.");
+        }
+        return {
+          item: parseLibraryItem(raw.item),
+          created: raw.created !== false,
+        };
       },
     },
 
     collections: {
       async list(
         platform: LibraryPlatform,
-        signal?: AbortSignal,
+        optionsOrSignal?: AbortSignal | AccountScopedRequestOptions | string,
       ): Promise<LibraryCollection[]> {
+        const { accountId, signal } =
+          resolveAccountRequestOptions(optionsOrSignal);
         const raw = await transport(
-          `/api/v1/collections?platform=${encodeURIComponent(platform)}`,
+          `/api/v1/collections?${buildPlatformAccountQuery(platform, accountId)}`,
           { signal },
         );
         const rows = Array.isArray(raw)
@@ -349,12 +523,17 @@ export function createSavesCentralClient(transport: HttpTransport) {
       async create(
         platform: LibraryPlatform,
         name: string,
+        accountId?: string,
       ): Promise<LibraryCollection> {
         const raw = await transport(
-          `/api/v1/collections?platform=${encodeURIComponent(platform)}`,
+          `/api/v1/collections?${buildPlatformAccountQuery(platform, accountId)}`,
           {
             method: "POST",
-            body: { name, platform },
+            body: {
+              name,
+              platform,
+              ...(accountId ? { account_id: accountId } : {}),
+            },
           },
         );
         const payload = isRecord(raw) && isRecord(raw.collection) ? raw.collection : raw;
@@ -365,12 +544,17 @@ export function createSavesCentralClient(transport: HttpTransport) {
         platform: LibraryPlatform,
         collectionId: string,
         name: string,
+        accountId?: string,
       ): Promise<LibraryCollection> {
         const raw = await transport(
-          `/api/v1/collections/${encodeURIComponent(collectionId)}?platform=${encodeURIComponent(platform)}`,
+          `/api/v1/collections/${encodeURIComponent(collectionId)}?${buildPlatformAccountQuery(platform, accountId)}`,
           {
             method: "PATCH",
-            body: { name, platform },
+            body: {
+              name,
+              platform,
+              ...(accountId ? { account_id: accountId } : {}),
+            },
           },
         );
         return parseLibraryCollectionSummary(raw, platform);
@@ -379,9 +563,10 @@ export function createSavesCentralClient(transport: HttpTransport) {
       async delete(
         platform: LibraryPlatform,
         collectionId: string,
+        accountId?: string,
       ): Promise<DeleteCollectionResult> {
         const raw = await transport(
-          `/api/v1/collections/${encodeURIComponent(collectionId)}?platform=${encodeURIComponent(platform)}`,
+          `/api/v1/collections/${encodeURIComponent(collectionId)}?${buildPlatformAccountQuery(platform, accountId)}`,
           {
             method: "DELETE",
           },
@@ -395,7 +580,9 @@ export function createSavesCentralClient(transport: HttpTransport) {
         params: {
           page?: number;
           perPage?: number;
+          cursor?: string;
           query?: string;
+          accountId?: string;
           signal?: AbortSignal;
           collectionRef?: AllSavesCollectionRef;
         } = {},
@@ -403,7 +590,9 @@ export function createSavesCentralClient(transport: HttpTransport) {
         const search = new URLSearchParams({ platform });
         if (params.page) search.set("page", String(params.page));
         if (params.perPage) search.set("per_page", String(params.perPage));
+        if (params.cursor) search.set("cursor", params.cursor);
         if (params.query?.trim()) search.set("q", params.query.trim());
+        if (params.accountId) search.set("account_id", params.accountId);
         const raw = await transport(
           `/api/v1/collections/${encodeURIComponent(collectionId)}/items?${search.toString()}`,
           { signal: params.signal },
@@ -416,10 +605,12 @@ export function createSavesCentralClient(transport: HttpTransport) {
         itemId: string,
         fromCollectionId: string,
         toCollectionId: string,
+        accountId?: string,
       ): Promise<void> {
+        const qs = buildPlatformAccountQuery(platform, accountId);
         if (fromCollectionId === OTHER_COLLECTION_ID) {
           await transport(
-            `/api/v1/collections/${encodeURIComponent(toCollectionId)}/items?platform=${encodeURIComponent(platform)}`,
+            `/api/v1/collections/${encodeURIComponent(toCollectionId)}/items?${qs}`,
             {
               method: "POST",
               body: { item_ids: [itemId] },
@@ -428,7 +619,7 @@ export function createSavesCentralClient(transport: HttpTransport) {
           return;
         }
         await transport(
-          `/api/v1/items/${encodeURIComponent(itemId)}/move?platform=${encodeURIComponent(platform)}`,
+          `/api/v1/items/${encodeURIComponent(itemId)}/move?${qs}`,
           {
             method: "POST",
             body: {
@@ -443,10 +634,12 @@ export function createSavesCentralClient(transport: HttpTransport) {
     imports: {
       async getStatus(
         platform: LibraryPlatform,
-        signal?: AbortSignal,
+        optionsOrSignal?: AbortSignal | AccountScopedRequestOptions | string,
       ): Promise<ManualImportStatus> {
+        const { accountId, signal } =
+          resolveAccountRequestOptions(optionsOrSignal);
         const raw = await transport(
-          `/api/v1/imports/status?platform=${encodeURIComponent(platform)}`,
+          `/api/v1/imports/status?${buildPlatformAccountQuery(platform, accountId)}`,
           { signal },
         );
         return parseManualImportStatus(raw);
@@ -454,21 +647,40 @@ export function createSavesCentralClient(transport: HttpTransport) {
     },
 
     x: {
-      async getStatus(): Promise<XConnectionStatus> {
-        const raw = await transport("/api/v1/integrations/x/status");
+      async getStatus(
+        optionsOrAccountId?: AbortSignal | AccountScopedRequestOptions | string,
+      ): Promise<XConnectionStatus> {
+        const { accountId, signal } =
+          resolveAccountRequestOptions(optionsOrAccountId);
+        const path = accountId
+          ? `/api/v1/integrations/x/status?account_id=${encodeURIComponent(accountId)}`
+          : "/api/v1/integrations/x/status";
+        const raw = await transport(path, { signal });
         return parseXConnectionStatus(raw);
       },
 
       async startConnect(
-        client: "web" | "mobile",
+        clientOrOptions?: "web" | "mobile" | ConnectXOptions,
         redirectUri?: string,
+        accountId?: string,
       ): Promise<{ authorizeUrl: string }> {
+        const options: ConnectXOptions =
+          typeof clientOrOptions === "string"
+            ? { client: clientOrOptions, redirectUri, accountId }
+            : (clientOrOptions ?? {});
+        const body: Record<string, unknown> = {};
+        if (options.client) {
+          body.client = options.client;
+        }
+        if (options.redirectUri) {
+          body.redirect_uri = options.redirectUri;
+        }
+        if (options.accountId) {
+          body.account_id = options.accountId;
+        }
         const raw = await transport("/api/v1/integrations/x/connect", {
           method: "POST",
-          body: {
-            client,
-            ...(redirectUri ? { redirect_uri: redirectUri } : {}),
-          },
+          body,
         });
         if (!isRecord(raw) || typeof raw.authorize_url !== "string") {
           throw new Error("The X connect response is missing authorize_url.");
@@ -476,15 +688,21 @@ export function createSavesCentralClient(transport: HttpTransport) {
         return { authorizeUrl: raw.authorize_url };
       },
 
-      async syncNow(): Promise<XSyncResult> {
-        const raw = await transport("/api/v1/integrations/x/sync", {
+      async syncNow(accountId?: string): Promise<XSyncResult> {
+        const path = accountId
+          ? `/api/v1/integrations/x/sync?account_id=${encodeURIComponent(accountId)}`
+          : "/api/v1/integrations/x/sync";
+        const raw = await transport(path, {
           method: "POST",
         });
         return parseXSyncResult(raw);
       },
 
-      async disconnect(): Promise<void> {
-        await transport("/api/v1/integrations/x/disconnect", {
+      async disconnect(accountId?: string): Promise<void> {
+        const path = accountId
+          ? `/api/v1/integrations/x/disconnect?account_id=${encodeURIComponent(accountId)}`
+          : "/api/v1/integrations/x/disconnect";
+        await transport(path, {
           method: "DELETE",
         });
       },

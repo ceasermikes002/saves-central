@@ -5,6 +5,7 @@ pub(crate) mod billing;
 pub(crate) mod collections;
 pub(crate) mod imports;
 pub(crate) mod items;
+pub(crate) mod platform_accounts;
 pub(crate) mod x;
 pub(crate) mod youtube;
 
@@ -44,10 +45,12 @@ pub(crate) struct AppState {
     pub(crate) billing: BillingService,
 }
 
-/// Optional platform query parameter (defaults to `"instagram"` for backward compatibility).
+/// Optional platform and account query parameters (defaults to `"instagram"` and the platform's
+/// `main` account for backward compatibility).
 #[derive(Deserialize, Default)]
 pub(crate) struct PlatformQuery {
     pub(crate) platform: Option<String>,
+    pub(crate) account_id: Option<uuid::Uuid>,
 }
 
 /// Prevents intermediaries and browsers from serving stale counts after collection mutations.
@@ -106,6 +109,16 @@ pub(crate) fn build_app(
             get(account::get_account).delete(account::delete_account),
         )
         .route("/account/profile", patch(account::update_account_profile))
+        .route(
+            "/platform-accounts",
+            get(platform_accounts::list_platform_accounts)
+                .post(platform_accounts::create_alt_account),
+        )
+        .route(
+            "/platform-accounts/{id}",
+            patch(platform_accounts::rename_platform_account)
+                .delete(platform_accounts::delete_platform_account),
+        )
         .route("/billing/status", get(billing::get_billing_status))
         .route("/billing/checkout", post(billing::create_checkout))
         .route("/billing/portal", post(billing::create_portal))

@@ -1,12 +1,16 @@
-import { proxyToBackend } from "../../../../../lib/server/backend-proxy";
+import {
+  buildForwardedQuery,
+  proxyToBackend,
+} from "../../../../../lib/server/backend-proxy";
+
+const QUERY_KEYS = ["platform", "account_id"] as const;
 
 export async function POST(
   request: Request,
   context: { params: Promise<{ itemId: string }> },
 ) {
   const { itemId } = await context.params;
-  const platform = new URL(request.url).searchParams.get("platform");
-  const suffix = platform ? `?platform=${encodeURIComponent(platform)}` : "";
+  const suffix = buildForwardedQuery(request, QUERY_KEYS);
 
   return proxyToBackend(
     request,

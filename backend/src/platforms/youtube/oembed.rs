@@ -144,11 +144,13 @@ pub async fn enrich_single_item(
     Some(meta)
 }
 
-/// Fetches existing YouTube `identity_key` values that already have a stored title for `user_id`
-/// so re-imports never waste network calls re-fetching metadata we already saved.
+/// Fetches existing YouTube `identity_key` values that already have a stored title for
+/// `(user_id, account_id)` so re-imports never waste network calls re-fetching metadata we
+/// already saved for that account while still enriching videos newly imported into a sibling slot.
 pub async fn load_already_titled_video_ids(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     identity_keys: &[String],
 ) -> Result<HashSet<String>, sqlx::Error> {
     if identity_keys.is_empty() {
@@ -160,12 +162,13 @@ pub async fn load_already_titled_video_ids(
         SELECT identity_key
         FROM saved_items
         WHERE user_id = $1
-          AND platform = 'youtube'
-          AND identity_key = ANY($2::text[])
+          AND platform_account_id = $2
+          AND identity_key = ANY($3::text[])
           AND COALESCE(NULLIF(TRIM(title), ''), NULL) IS NOT NULL
         "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .bind(identity_keys)
     .fetch_all(pool)
     .await?;

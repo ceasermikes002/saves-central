@@ -1,5 +1,6 @@
 import type {
   AccountOverview,
+  AccountSlot,
   AiSearchMatch,
   AiSearchResult,
   AllSavesCollectionRef,
@@ -14,6 +15,7 @@ import type {
   CollectionItemsPage,
   CollectionSource,
   DeleteCollectionResult,
+  DeletePlatformAccountResult,
   LibraryCollection,
   LibraryItem,
   LibraryPlatform,
@@ -21,6 +23,7 @@ import type {
   ManualImportStatus,
   MembershipSource,
   MobileAuthResult,
+  PlatformAccount,
   PlatformItemCounts,
   PostMediaAttachment,
   SubscriptionStatus,
@@ -73,6 +76,94 @@ export function parseMembershipSource(value: unknown): MembershipSource | null {
     return value;
   }
   return null;
+}
+
+/** Parses an optional account slot token (`"main"` or `"alt"`), returning `null` otherwise. */
+export function parseAccountSlot(value: unknown): AccountSlot | null {
+  const normalized = normalizedEnumToken(value);
+  if (normalized === "main" || normalized === "alt") {
+    return normalized;
+  }
+  return null;
+}
+
+/**
+ * Parses a single platform account summary (`Main` or `Alt` slot) returned by
+ * `/api/v1/platform-accounts` or embedded in `/api/v1/account`.
+ */
+export function parsePlatformAccount(value: unknown): PlatformAccount {
+  if (!isRecord(value)) {
+    throw new Error("The platform account payload was invalid.");
+  }
+  const id = requiredString(value.id, "platform account ID").trim();
+  if (!id) {
+    throw new Error("Response is missing a valid platform account ID.");
+  }
+  const slot = parseAccountSlot(value.slot);
+  if (!slot) {
+    throw new Error(`Unsupported platform account slot "${String(value.slot)}".`);
+  }
+  const label = requiredString(value.label, "platform account label").trim();
+  if (!label) {
+    throw new Error("Response is missing a valid platform account label.");
+  }
+
+  return {
+    id,
+    platform: parsePlatform(value.platform),
+    slot,
+    label,
+    itemCount: nonNegativeNumber(value.item_count ?? value.itemCount, 0),
+    collectionCount: nonNegativeNumber(
+      value.collection_count ?? value.collectionCount,
+      0,
+    ),
+    createdAt: nullableString(value.created_at ?? value.createdAt) ?? "",
+  };
+}
+
+/**
+ * Parses a list of platform accounts from either a bare array or an
+ * `{ accounts: [...] }` envelope.
+ */
+export function parsePlatformAccountList(value: unknown): PlatformAccount[] {
+  const rows = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value.accounts)
+      ? value.accounts
+      : null;
+  if (!rows) {
+    throw new Error("The platform accounts response was invalid.");
+  }
+  return rows.map((entry) => parsePlatformAccount(entry));
+}
+
+/** Parses the cascade summary returned by `DELETE /api/v1/platform-accounts/:id`. */
+export function parseDeletePlatformAccountResult(
+  value: unknown,
+): DeletePlatformAccountResult {
+  if (!isRecord(value)) {
+    throw new Error("The delete platform account response was invalid.");
+  }
+  const deletedAccountId = requiredString(
+    value.deleted_account_id ?? value.deletedAccountId,
+    "deleted_account_id",
+  ).trim();
+  if (!deletedAccountId) {
+    throw new Error("Response is missing a valid deleted_account_id.");
+  }
+  return {
+    deletedAccountId,
+    platform: parsePlatform(value.platform),
+    deletedItems: nonNegativeNumber(
+      value.deleted_items ?? value.deletedItems,
+      0,
+    ),
+    deletedCollections: nonNegativeNumber(
+      value.deleted_collections ?? value.deletedCollections,
+      0,
+    ),
+  };
 }
 
 /** Extracts a numeric TikTok video ID from `externalId` or a TikTok web/share URL. */
@@ -208,6 +299,9 @@ export function parseLibraryCollectionSummary(
       typeof value.manual_item_count === "number"
         ? value.manual_item_count
         : 0,
+    platformAccountId: nullableString(
+      value.platform_account_id ?? value.platformAccountId,
+    ),
   };
 }
 
@@ -335,6 +429,11 @@ export function parseLibraryItem(
     isPrivate: Boolean(rawData && rawData.is_private === true),
     alive: rawData && typeof rawData.alive === "boolean" ? rawData.alive : true,
     isVideo: Boolean(rawData && rawData.is_video === true),
+    platformAccountId: nullableString(
+      value.platform_account_id ?? value.platformAccountId,
+    ),
+    accountSlot: parseAccountSlot(value.account_slot ?? value.accountSlot),
+    accountLabel: nullableString(value.account_label ?? value.accountLabel),
   };
 }
 
@@ -437,6 +536,9 @@ export function parseXConnectionStatus(value: unknown): XConnectionStatus {
       typeof value.manual_sync_cooldown_hours === "number"
         ? value.manual_sync_cooldown_hours
         : 24,
+    accountId: nullableString(value.account_id ?? value.accountId),
+    accountSlot: parseAccountSlot(value.account_slot ?? value.accountSlot),
+    accountLabel: nullableString(value.account_label ?? value.accountLabel),
   };
 }
 
@@ -464,6 +566,15 @@ export function parseAccountOverview(value: unknown): AccountOverview {
   const s = value.stats;
   const num = (v: unknown) =>
     typeof v === "number" && Number.isFinite(v) ? v : 0;
+  const rawAccounts =
+    value.platform_accounts !== undefined
+      ? value.platform_accounts
+      : value.platformAccounts;
+  const platformAccounts =
+    rawAccounts === undefined || rawAccounts === null
+      ? []
+      : parsePlatformAccountList(rawAccounts);
+
   return {
     user: parseAuthUser(value.user),
     hasPassword: Boolean(value.has_password),
@@ -481,6 +592,7 @@ export function parseAccountOverview(value: unknown): AccountOverview {
       xConnected: Boolean(s.x_connected),
       xUsername: nullableString(s.x_username),
     },
+    platformAccounts,
   };
 }
 
@@ -560,6 +672,7 @@ export function parseManualImportStatus(value: unknown): ManualImportStatus {
     importedCollections: nullableNumber(value.imported_collections),
     totalSavedItems:
       typeof value.total_saved_items === "number" ? value.total_saved_items : 0,
+    accountId: nullableString(value.account_id ?? value.accountId),
   };
 }
 
@@ -739,6 +852,9 @@ function parseBillingEntitlements(
         : typeof value.xOauthEnabled === "boolean"
           ? value.xOauthEnabled
           : true,
+    multiAccountEnabled: Boolean(
+      value.multi_account_enabled ?? value.multiAccountEnabled,
+    ),
   };
 }
 

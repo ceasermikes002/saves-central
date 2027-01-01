@@ -18,7 +18,7 @@ import { SITE_BASE_URL } from "@/api";
 import { PlatformIcon } from "@/components/platforms";
 import { Button, Input, ScreenHeader, UserAvatar } from "@/components/ui";
 import { formatMonthlyPrice, ProBadge } from "@/features/billing";
-import { useAuth, useBilling } from "@/state";
+import { useAuth, useBilling, useLibrary } from "@/state";
 import {
   centeredFrameStyle,
   colors,
@@ -50,6 +50,7 @@ export function SettingsScreen() {
     isManagedOnWeb,
     openSubscriptionManagement,
   } = useBilling();
+  const { getAccountsForPlatform } = useLibrary();
 
   const [displayName, setDisplayName] = useState(user?.name ?? "");
   const [savingName, setSavingName] = useState(false);
@@ -289,44 +290,50 @@ export function SettingsScreen() {
 
         <Text style={styles.sectionTitle}>Platforms</Text>
         <View style={styles.groupCard}>
-          {activePlatforms.map((platform, idx) => (
-            <Pressable
-              key={platform.id}
-              accessibilityRole="button"
-              onPress={() =>
-                router.push({
-                  pathname: "/settings/[platform]",
-                  params: { platform: platform.id },
-                })
-              }
-              style={({ pressed }) => [
-                styles.groupRow,
-                idx > 0 && styles.groupRowBorder,
-                pressed && styles.groupRowPressed,
-              ]}
-            >
-              <View style={styles.rowLeft}>
-                <View style={styles.platformIconBox}>
-                  <PlatformIcon
-                    platform={platform.id}
-                    size={16}
-                    color={colors.ink}
-                  />
+          {activePlatforms.map((platform, idx) => {
+            const pAccounts = getAccountsForPlatform(platform.id);
+            const hasAlt = pAccounts.some((acc) => acc.slot === "alt");
+            return (
+              <Pressable
+                key={platform.id}
+                accessibilityRole="button"
+                onPress={() =>
+                  router.push({
+                    pathname: "/settings/[platform]",
+                    params: { platform: platform.id },
+                  })
+                }
+                style={({ pressed }) => [
+                  styles.groupRow,
+                  idx > 0 && styles.groupRowBorder,
+                  pressed && styles.groupRowPressed,
+                ]}
+              >
+                <View style={styles.rowLeft}>
+                  <View style={styles.platformIconBox}>
+                    <PlatformIcon
+                      platform={platform.id}
+                      size={16}
+                      color={colors.ink}
+                    />
+                  </View>
+                  <View>
+                    <Text style={styles.rowTitle}>{platform.label}</Text>
+                    <Text style={styles.rowSubtitle}>
+                      {hasAlt
+                        ? "2 accounts · Manage collections & labels"
+                        : "Manage accounts, collections & sync"}
+                    </Text>
+                  </View>
                 </View>
-                <View>
-                  <Text style={styles.rowTitle}>{platform.label}</Text>
-                  <Text style={styles.rowSubtitle}>
-                    Organize collections & sync status
-                  </Text>
-                </View>
-              </View>
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={colors.muted}
-              />
-            </Pressable>
-          ))}
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={colors.muted}
+                />
+              </Pressable>
+            );
+          })}
         </View>
 
         <View style={styles.groupCard}>

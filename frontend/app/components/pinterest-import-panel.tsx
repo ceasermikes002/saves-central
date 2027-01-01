@@ -25,6 +25,7 @@ import {
   type PinterestImportBatch,
 } from "../lib/platforms/pinterest-api";
 import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
+import type { AccountSlot } from "../lib/saved-library-types";
 import type { PlatformId } from "../platforms/platform-registry";
 import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
@@ -42,6 +43,10 @@ type ImportStage = "idle" | "importing" | "complete";
 
 interface PinterestImportPanelProps {
   onOpenLibrary: (platform: PlatformId) => void;
+  accountId?: string | null;
+  accountSlot?: AccountSlot;
+  accountLabel?: string;
+  isAltReadOnly?: boolean;
 }
 
 function getFileExtension(filename: string): string {
@@ -81,8 +86,13 @@ function UploadTrayIcon() {
 
 export function PinterestImportPanel({
   onOpenLibrary,
+  accountId,
+  accountSlot = "main",
+  accountLabel = "Main",
+  isAltReadOnly = false,
 }: PinterestImportPanelProps) {
   const dropzoneInputId = useId();
+  const isAltSelected = accountSlot === "alt";
 
   const [files, setFiles] = useState<File[]>([]);
   const [stage, setStage] = useState<ImportStage>("idle");
@@ -104,8 +114,23 @@ export function PinterestImportPanel({
     };
   }, []);
 
+  const prevAccountIdRef = useRef<string | null | undefined>(accountId);
+  useEffect(() => {
+    if (prevAccountIdRef.current === accountId) return;
+    prevAccountIdRef.current = accountId;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setFiles([]);
+    setStage("idle");
+    setProgress(0);
+    setStatusMessage("");
+    setResult(null);
+    setError(null);
+    setNotice(null);
+  }, [accountId]);
+
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  const canImport = files.length > 0 && stage !== "importing";
+  const canImport = files.length > 0 && stage !== "importing" && !isAltReadOnly;
 
   const addFiles = useCallback(
     (incoming: FileList | File[]) => {
@@ -267,6 +292,7 @@ export function PinterestImportPanel({
     try {
       const batch = await importPinterestExport({
         files,
+        accountId,
         signal: controller.signal,
         onProgress: (update) => {
           setProgress(update.percent);
@@ -332,6 +358,7 @@ export function PinterestImportPanel({
 
       <ManualImportFreshness
         platform="pinterest"
+        accountId={accountId}
         variant="card"
         refreshKey={statusRefreshKey}
       />
@@ -412,7 +439,7 @@ export function PinterestImportPanel({
           <label
             htmlFor={dropzoneInputId}
             className={`import-dropzone${isDragActive ? " is-drag-active" : ""}${
-              stage === "importing" ? " is-disabled" : ""
+              stage === "importing" || isAltReadOnly ? " is-disabled" : ""
             }${files.length > 0 ? " is-complete" : ""}`}
             onDragEnter={handleDragEnter}
             onDragOver={handleDragOver}
@@ -424,7 +451,7 @@ export function PinterestImportPanel({
               type="file"
               accept={HTML_ACCEPT}
               multiple
-              disabled={stage === "importing"}
+              disabled={stage === "importing" || isAltReadOnly}
               onChange={handleFileInput}
               className="sr-only"
             />
@@ -517,7 +544,9 @@ export function PinterestImportPanel({
             >
               {stage === "importing"
                 ? "Importing pins…"
-                : `Import ${files.length > 0 ? `${files.length} ${files.length === 1 ? "file" : "files"}` : "Pinterest pins"}`}
+                : isAltSelected
+                  ? `Import to Pinterest (${accountLabel})`
+                  : `Import ${files.length > 0 ? `${files.length} ${files.length === 1 ? "file" : "files"}` : "Pinterest pins"}`}
             </Button>
             {stage === "importing" ? (
               <Button

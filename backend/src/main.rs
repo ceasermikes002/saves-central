@@ -41,11 +41,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     tracing::info!("Applied database migrations");
 
+    let billing_service = BillingService::new(config.billing.clone())?;
+    let billing_providers = billing_service.provider_availability();
+
     let x_cipher = TokenCipher::from_secret(&config.auth_secret);
     let x_client = match config.x_oauth.clone() {
         Some(x_config) => {
             let client = XApiClient::new(x_config)?;
-            x_importer::spawn_x_sync_worker(pool.clone(), client.clone(), x_cipher.clone());
+            x_importer::spawn_x_sync_worker(
+                pool.clone(),
+                client.clone(),
+                x_cipher.clone(),
+                billing_service.clone(),
+            );
             Some(client)
         }
         None => {
@@ -57,7 +65,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let youtube_client = match config.youtube_api.clone() {
         Some(yt_config) => {
             let client = YouTubeDataApiClient::new(yt_config)?;
-            youtube_sync::spawn_youtube_sync_worker(pool.clone(), client.clone());
+            youtube_sync::spawn_youtube_sync_worker(
+                pool.clone(),
+                client.clone(),
+                billing_service.clone(),
+            );
             Some(client)
         }
         None => {
@@ -79,9 +91,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
-
-    let billing_service = BillingService::new(config.billing.clone())?;
-    let billing_providers = billing_service.provider_availability();
 
     let auth_state = auth::build_auth_state(pool.clone(), &config)?;
     let email_provider = auth_state.service.email.provider_name();

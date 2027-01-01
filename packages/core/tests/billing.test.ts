@@ -41,6 +41,7 @@ function baseEntitlements(overrides: Record<string, unknown> = {}) {
     mobile_share_enabled: false,
     mcp_enabled: false,
     x_oauth_enabled: true,
+    multi_account_enabled: false,
     ...overrides,
   };
 }
@@ -68,6 +69,7 @@ describe("parseBillingStatus", () => {
     assert.equal(status.subscription, null);
     assert.equal(status.entitlements.manualCollectionsLimit, 5);
     assert.equal(status.entitlements.mobileShareEnabled, false);
+    assert.equal(status.entitlements.multiAccountEnabled, false);
     assert.equal(status.providers.mobileIapEnabled, true);
   });
 
@@ -108,6 +110,7 @@ describe("parseBillingStatus", () => {
           manual_collections_limit: entry.status === "expired" ? 5 : null,
           mobile_share_enabled: entry.status !== "expired",
           mcp_enabled: entry.status !== "expired",
+          multi_account_enabled: entry.status !== "expired",
         }),
       });
 
@@ -117,6 +120,10 @@ describe("parseBillingStatus", () => {
       assert.equal(
         parsed.subscription.managementPlatform,
         entry.expectedPlatform,
+      );
+      assert.equal(
+        parsed.entitlements.multiAccountEnabled,
+        entry.status !== "expired",
       );
       if (entry.provider === "early_adopter") {
         assert.equal(parsed.subscription.discountPercent, 100);
@@ -144,6 +151,7 @@ describe("parseBillingStatus", () => {
         aiSearchUsed: 15,
         mobileShareEnabled: true,
         mcpEnabled: true,
+        multiAccountEnabled: true,
       },
     });
 
@@ -156,6 +164,7 @@ describe("parseBillingStatus", () => {
     assert.equal(parsed.entitlements.aiSearchRemaining, 185);
     assert.equal(parsed.entitlements.manualCollectionsLimit, null);
     assert.equal(parsed.entitlements.xOauthEnabled, true);
+    assert.equal(parsed.entitlements.multiAccountEnabled, true);
     assert.deepEqual(parsed.providers, {
       webCheckoutEnabled: false,
       webPortalEnabled: false,
@@ -174,6 +183,7 @@ describe("parseBillingStatus", () => {
     });
 
     assert.equal(parsed.entitlements.manualCollectionsLimit, 5);
+    assert.equal(parsed.entitlements.multiAccountEnabled, false);
   });
 
   it("rejects out-of-range discountPercent values and normalizes unknown status/provider", () => {
@@ -237,6 +247,20 @@ describe("getBillingErrorInfo", () => {
       feature: "mobile_share",
       message: "This feature requires Saves Central Pro.",
     });
+
+    const multiAccountErr = new ApiError(
+      "Adding an Alt social media account requires Saves Central Pro.",
+      402,
+      "pro_required",
+      "multi_account",
+    );
+    assert.deepEqual(getBillingErrorInfo(multiAccountErr), {
+      status: 402,
+      code: "pro_required",
+      feature: "multi_account",
+      message: "Adding an Alt social media account requires Saves Central Pro.",
+    });
+    assert.equal(isBillingError(multiAccountErr), true);
   });
 
   it("infers billing codes from HTTP 402 even when code is missing or unrecognized", () => {
@@ -265,6 +289,20 @@ describe("getBillingErrorInfo", () => {
         code: "manual_collection_limit_reached",
         feature: "manual_collections",
         message: "This feature requires Saves Central Pro.",
+      },
+    );
+
+    assert.deepEqual(
+      getBillingErrorInfo({
+        status: 402,
+        feature: "multi_account",
+        message: "Pro required for Alt accounts",
+      }),
+      {
+        status: 402,
+        code: "pro_required",
+        feature: "multi_account",
+        message: "Pro required for Alt accounts",
       },
     );
 

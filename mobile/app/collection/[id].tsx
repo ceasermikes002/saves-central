@@ -4,15 +4,17 @@ import { CollectionDetailScreen } from "@/features/collections/collection-detail
 import { isLibraryPlatform } from "@/types";
 
 export default function CollectionDetailRoute() {
-  const { id, platform } = useLocalSearchParams<{
+  const { id, platform, accountId } = useLocalSearchParams<{
     id?: string;
     platform?: string;
+    accountId?: string;
   }>();
   const resolvedPlatform = isLibraryPlatform(platform) ? platform : undefined;
   return (
     <CollectionDetailScreen
       collectionId={id ?? ""}
       platform={resolvedPlatform}
+      accountId={accountId}
     />
   );
 }

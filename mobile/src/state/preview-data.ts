@@ -2,6 +2,7 @@ import type {
   AuthUser,
   BillingStatus,
   LibraryCollection,
+  PlatformAccount,
   PlatformImportSummary,
   SavedPost,
   XConnectionStatus,
@@ -325,6 +326,54 @@ export const PREVIEW_IMPORT_SUMMARIES: PlatformImportSummary[] = [
   },
 ];
 
+export const PREVIEW_PLATFORM_ACCOUNTS: PlatformAccount[] = [
+  {
+    id: "acc-ig-main",
+    platform: "instagram",
+    slot: "main",
+    label: "Main",
+    itemCount: 1,
+    collectionCount: 2,
+    createdAt: "2026-09-14T10:00:00Z",
+  },
+  {
+    id: "acc-x-main",
+    platform: "x",
+    slot: "main",
+    label: "Main",
+    itemCount: 2,
+    collectionCount: 2,
+    createdAt: "2026-09-14T10:00:00Z",
+  },
+  {
+    id: "acc-yt-main",
+    platform: "youtube",
+    slot: "main",
+    label: "Main",
+    itemCount: 1,
+    collectionCount: 1,
+    createdAt: "2026-09-14T10:00:00Z",
+  },
+  {
+    id: "acc-pin-main",
+    platform: "pinterest",
+    slot: "main",
+    label: "Main",
+    itemCount: 2,
+    collectionCount: 1,
+    createdAt: "2026-09-14T10:00:00Z",
+  },
+  {
+    id: "acc-tt-main",
+    platform: "tiktok",
+    slot: "main",
+    label: "Main",
+    itemCount: 0,
+    collectionCount: 0,
+    createdAt: "2026-09-14T10:00:00Z",
+  },
+];
+
 export const PREVIEW_BILLING_STATUS: BillingStatus = {
   plan: "free",
   isPro: false,
@@ -341,6 +390,7 @@ export const PREVIEW_BILLING_STATUS: BillingStatus = {
     mobileShareEnabled: false,
     mcpEnabled: false,
     xOauthEnabled: true,
+    multiAccountEnabled: false,
   },
   providers: {
     webCheckoutEnabled: true,

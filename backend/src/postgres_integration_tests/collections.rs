@@ -176,7 +176,14 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             assert_eq!(initial_status.total_saved_items, 0);
 
             // 1. Initial Instagram import for Alice: 1 exported collection ("Design") + 3 unassigned ("Other") posts.
-            let batch_id = create_batch(&pool, alice.user.id)
+            let alice_ig_main = crate::repositories::platform_accounts::ensure_main_account(
+                &pool,
+                alice.user.id,
+                "instagram",
+            )
+            .await
+            .unwrap_or_else(|_| panic!("ensure Alice Instagram main account"));
+            let batch_id = create_batch(&pool, alice.user.id, alice_ig_main.id)
                 .await
                 .expect("create batch");
             let posts = json!([
@@ -229,9 +236,15 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             ]);
             let parsed = platforms::instagram::model::parse(posts, collections)
                 .expect("parse initial export");
-            platforms::instagram::importer::persist(&pool, alice.user.id, batch_id, parsed)
-                .await
-                .expect("persist initial export");
+            platforms::instagram::importer::persist(
+                &pool,
+                alice.user.id,
+                alice_ig_main.id,
+                batch_id,
+                parsed,
+            )
+            .await
+            .expect("persist initial export");
 
             // 1b. Manual import status reflects Alice's completed import and remains empty for Bob.
             let (_, Json(after_import_status)) = get_import_status(
@@ -239,6 +252,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 alice.clone(),
                 Query(PlatformQuery {
                     platform: Some("instagram".to_owned()),
+                    account_id: None,
                 }),
             )
             .await
@@ -251,7 +265,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             assert_eq!(after_import_status.total_saved_items, 4);
 
             // A failed subsequent batch must not hide the last completed import timestamp.
-            let failed_batch_id = create_batch(&pool, alice.user.id)
+            let failed_batch_id = create_batch(&pool, alice.user.id, alice_ig_main.id)
                 .await
                 .expect("create failed batch");
             sqlx::query(
@@ -321,6 +335,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path(design.id.clone()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: Some(1),
                     per_page: Some(20),
                     cursor: None,
@@ -341,6 +356,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Design".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -357,6 +373,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Renamed".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -394,6 +411,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Travel ✈️".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -408,6 +426,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Others".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -422,6 +441,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Desgin".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -442,6 +462,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path("other".to_owned()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: Some(1),
                     per_page: Some(20),
                     cursor: None,
@@ -460,6 +481,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path("other".to_owned()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: Some(1),
                     per_page: Some(20),
                     cursor: None,
@@ -483,6 +505,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "  Travel  ".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -501,6 +524,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Hijacked".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -516,6 +540,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Trips".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -530,6 +555,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Travel".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -543,6 +569,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path("other".to_owned()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: Some(1),
                     per_page: Some(20),
                     cursor: None,
@@ -563,6 +590,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Query(PlatformQuery::default()),
                 Json(MoveItemsPayload {
                     item_ids: vec![other1_id],
+                    account_id: None,
                 }),
             )
             .await
@@ -576,6 +604,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path("other".to_owned()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: Some(1),
                     per_page: Some(1),
                     cursor: None,
@@ -602,6 +631,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Query(PlatformQuery::default()),
                 Json(MoveItemsPayload {
                     item_ids: vec![other1_id],
+                    account_id: None,
                 }),
             )
             .await
@@ -616,6 +646,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Query(PlatformQuery::default()),
                 Json(MoveItemsPayload {
                     item_ids: vec![other1_id],
+                    account_id: None,
                 }),
             )
             .await
@@ -630,6 +661,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path("other".to_owned()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: None,
                     per_page: Some(10),
                     cursor: Some(cursor_after_first),
@@ -652,6 +684,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Query(PlatformQuery::default()),
                 Json(MoveItemsPayload {
                     item_ids: vec![other2_id, other3_id],
+                    account_id: None,
                 }),
             )
             .await
@@ -683,6 +716,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path(design_id.to_string()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: Some(1),
                     per_page: Some(20),
                     cursor: None,
@@ -705,6 +739,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Path(design_id.to_string()),
                 Query(CollectionItemsQuery {
                     platform: None,
+                    account_id: None,
                     page: Some(1),
                     per_page: Some(20),
                     cursor: None,
@@ -758,6 +793,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(ReassignItemPayload {
                     from_collection_id: design_id,
                     to_collection_id: travel_id,
+                    account_id: None,
                 }),
             )
             .await
@@ -765,7 +801,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             assert_eq!(reassigned.to_collection_id, travel_id);
 
             // 9. Re-import: "Design" renamed to "Inspiration" on IG, and "Travel" now exists on IG too!
-            let batch2_id = create_batch(&pool, alice.user.id)
+            let batch2_id = create_batch(&pool, alice.user.id, alice_ig_main.id)
                 .await
                 .expect("create batch 2");
             let posts2 = json!([
@@ -822,9 +858,15 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
             ]);
             let parsed2 = platforms::instagram::model::parse(posts2, collections2)
                 .expect("parse re-import");
-            platforms::instagram::importer::persist(&pool, alice.user.id, batch2_id, parsed2)
-                .await
-                .expect("persist re-import");
+            platforms::instagram::importer::persist(
+                &pool,
+                alice.user.id,
+                alice_ig_main.id,
+                batch2_id,
+                parsed2,
+            )
+            .await
+            .expect("persist re-import");
 
             let (_, Json(list_after_reimport)) = get_collections(
                 State(state.clone()),
@@ -854,6 +896,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Json(CollectionNamePayload {
                     name: "Temporary".to_owned(),
                     platform: None,
+                    account_id: None,
                 }),
             )
             .await
@@ -865,6 +908,7 @@ async fn verifies_full_collection_lifecycle_and_user_isolation_on_live_postgres(
                 Query(PlatformQuery::default()),
                 Json(MoveItemsPayload {
                     item_ids: vec![other2_id],
+                    account_id: None,
                 }),
             )
             .await
@@ -926,15 +970,30 @@ async fn verifies_ai_search_candidate_and_hydration_queries_on_live_postgres() {
             );
             let alice = signup_test_user(&auth_state, "alice-ai@example.com", "Alice").await;
 
+            let alice_x_main = crate::repositories::platform_accounts::ensure_main_account(
+                &pool,
+                alice.user.id,
+                "x",
+            )
+            .await
+            .unwrap_or_else(|_| panic!("ensure Alice X main account"));
+            let alice_ig_main = crate::repositories::platform_accounts::ensure_main_account(
+                &pool,
+                alice.user.id,
+                "instagram",
+            )
+            .await
+            .unwrap_or_else(|_| panic!("ensure Alice Instagram main account"));
+
             let item_id = Uuid::new_v4();
             sqlx::query(
                 r#"
                 INSERT INTO saved_items (
-                    id, user_id, platform, identity_key, url, canonical_url,
+                    id, user_id, platform, platform_account_id, identity_key, url, canonical_url,
                     caption, hashtags, owner_name, owner_username, raw_data
                 )
                 VALUES (
-                    $1, $2, 'x', 'ai-test-1', 'https://x.com/u/status/1', 'https://x.com/u/status/1',
+                    $1, $2, 'x', $3, 'ai-test-1', 'https://x.com/u/status/1', 'https://x.com/u/status/1',
                     'Check out Base UI for accessible headless React components',
                     ARRAY['react', 'ui'], 'Alex', 'alexdev',
                     '{"media":[{"media_key":"m1","type":"photo","alt_text":"UI kit preview"}]}'::jsonb
@@ -943,6 +1002,7 @@ async fn verifies_ai_search_candidate_and_hydration_queries_on_live_postgres() {
             )
             .bind(item_id)
             .bind(alice.user.id)
+            .bind(alice_x_main.id)
             .execute(&pool)
             .await
             .expect("insert sample saved item");
@@ -951,6 +1011,8 @@ async fn verifies_ai_search_candidate_and_hydration_queries_on_live_postgres() {
                 &pool,
                 alice.user.id,
                 None,
+                None,
+                "main",
                 &["ui".to_owned(), "framework".to_owned()],
                 50,
             )
@@ -971,17 +1033,20 @@ async fn verifies_ai_search_candidate_and_hydration_queries_on_live_postgres() {
             .unwrap_or_else(|_| panic!("fetch_saved_items_by_ids failed on live Postgres"));
             assert_eq!(hydrated.len(), 1);
             assert_eq!(hydrated[0].id, item_id);
+            assert_eq!(hydrated[0].platform_account_id, alice_x_main.id);
+            assert_eq!(hydrated[0].account_slot, "main");
+            assert_eq!(hydrated[0].account_label, "Main");
 
             // Insert a second item and run with limit=1 to exercise the large-library CTE branch too.
             let item_id_2 = Uuid::new_v4();
             sqlx::query(
                 r#"
                 INSERT INTO saved_items (
-                    id, user_id, platform, identity_key, url, canonical_url,
+                    id, user_id, platform, platform_account_id, identity_key, url, canonical_url,
                     caption, hashtags, owner_name, owner_username, raw_data
                 )
                 VALUES (
-                    $1, $2, 'instagram', 'ai-test-2', 'https://instagram.com/p/2', 'https://instagram.com/p/2',
+                    $1, $2, 'instagram', $3, 'ai-test-2', 'https://instagram.com/p/2', 'https://instagram.com/p/2',
                     'Homemade sourdough recipe with 75% hydration',
                     ARRAY['baking'], 'Chef', 'chef_ig', '{}'::jsonb
                 )
@@ -989,6 +1054,7 @@ async fn verifies_ai_search_candidate_and_hydration_queries_on_live_postgres() {
             )
             .bind(item_id_2)
             .bind(alice.user.id)
+            .bind(alice_ig_main.id)
             .execute(&pool)
             .await
             .expect("insert second sample saved item");
@@ -998,6 +1064,8 @@ async fn verifies_ai_search_candidate_and_hydration_queries_on_live_postgres() {
                     &pool,
                     alice.user.id,
                     None,
+                    None,
+                    "main",
                     &["sourdough".to_owned()],
                     1,
                 )
@@ -1073,22 +1141,38 @@ async fn verifies_youtube_takeout_import_and_collection_queries_on_live_postgres
             parsed.items[0].title = Some("Rust & Postgres Deep Dive".to_owned());
             parsed.items[0].owner_name = Some("Dev Channel".to_owned());
 
-            let batch_id = crate::routes::imports::create_batch_for_platform(
+            let alice_yt_main = crate::repositories::platform_accounts::ensure_main_account(
                 &pool,
                 alice.user.id,
                 "youtube",
             )
             .await
+            .unwrap_or_else(|_| panic!("ensure Alice YouTube main account"));
+
+            let batch_id = crate::routes::imports::create_batch_for_platform(
+                &pool,
+                alice.user.id,
+                "youtube",
+                alice_yt_main.id,
+            )
+            .await
             .expect("create YouTube batch");
 
-            platforms::youtube::importer::persist(&pool, alice.user.id, batch_id, parsed)
-                .await
-                .expect("persist YouTube import");
+            platforms::youtube::importer::persist(
+                &pool,
+                alice.user.id,
+                alice_yt_main.id,
+                batch_id,
+                parsed,
+            )
+            .await
+            .expect("persist YouTube import");
 
             let yt_collections = crate::repositories::collections::list_collections(
                 &pool,
                 alice.user.id,
                 "youtube",
+                alice_yt_main.id,
             )
             .await
             .unwrap_or_else(|_| panic!("list YouTube collections failed"));
@@ -1099,6 +1183,8 @@ async fn verifies_youtube_takeout_import_and_collection_queries_on_live_postgres
                 alice.user.id,
                 crate::repositories::saved_items::ListSavedItemsParams {
                     platform: Some("youtube".to_owned()),
+                    account_id: None,
+                    account_slot: None,
                     collection_id: None,
                     query: Some("Postgres".to_owned()),
                     page: Some(1),
@@ -1205,22 +1291,38 @@ Private: No
             ])
             .expect("parse Pinterest SAR HTML");
 
-            let batch_id = crate::routes::imports::create_batch_for_platform(
+            let alice_pin_main = crate::repositories::platform_accounts::ensure_main_account(
                 &pool,
                 alice.user.id,
                 "pinterest",
             )
             .await
+            .unwrap_or_else(|_| panic!("ensure Alice Pinterest main account"));
+
+            let batch_id = crate::routes::imports::create_batch_for_platform(
+                &pool,
+                alice.user.id,
+                "pinterest",
+                alice_pin_main.id,
+            )
+            .await
             .expect("create Pinterest batch");
 
-            platforms::pinterest::importer::persist(&pool, alice.user.id, batch_id, parsed)
-                .await
-                .expect("persist Pinterest import");
+            platforms::pinterest::importer::persist(
+                &pool,
+                alice.user.id,
+                alice_pin_main.id,
+                batch_id,
+                parsed,
+            )
+            .await
+            .expect("persist Pinterest import");
 
             let boards = crate::repositories::collections::list_collections(
                 &pool,
                 alice.user.id,
                 "pinterest",
+                alice_pin_main.id,
             )
             .await
             .unwrap_or_else(|_| panic!("list Pinterest collections failed"));
@@ -1231,6 +1333,8 @@ Private: No
                 alice.user.id,
                 crate::repositories::saved_items::ListSavedItemsParams {
                     platform: Some("pinterest".to_owned()),
+                    account_id: None,
+                    account_slot: None,
                     collection_id: None,
                     query: Some("bento".to_owned()),
                     page: Some(1),

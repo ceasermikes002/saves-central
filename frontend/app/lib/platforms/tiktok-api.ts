@@ -238,10 +238,12 @@ function parseErrorMessage(responseText: string, status: number): string {
  */
 export function importTikTokExport({
   files,
+  accountId,
   onProgress,
   signal,
 }: {
   files: File[];
+  accountId?: string | null;
   onProgress?: (progress: TikTokImportProgress) => void;
   signal?: AbortSignal;
 }): Promise<TikTokImportBatch> {
@@ -256,8 +258,11 @@ export function importTikTokExport({
       formData.append("files", file, file.name);
     }
 
+    const suffix = accountId
+      ? `?account_id=${encodeURIComponent(accountId)}`
+      : "";
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/v1/imports/tiktok");
+    xhr.open("POST", `/api/v1/imports/tiktok${suffix}`);
     xhr.setRequestHeader("Accept", "application/json");
 
     const onAbort = () => {
@@ -343,12 +348,13 @@ export function importTikTokExport({
 export const tiktokLibraryApi: PlatformLibraryApi<TikTokSavedVideo> = {
   platform: "tiktok",
 
-  async listCollections(signal) {
+  async listCollections(signal, accountId) {
+    const query = new URLSearchParams({ platform: "tiktok" });
+    if (accountId) {
+      query.set("account_id", accountId);
+    }
     const load = async () => {
-      const data = await requestJson(
-        "/api/v1/collections?platform=tiktok",
-        signal,
-      );
+      const data = await requestJson(`/api/v1/collections?${query}`, signal);
       if (!Array.isArray(data)) {
         throw new Error("The TikTok collections response was invalid.");
       }
@@ -356,7 +362,9 @@ export const tiktokLibraryApi: PlatformLibraryApi<TikTokSavedVideo> = {
         parseLibraryCollectionSummary(entry, "TikTok"),
       ) as LibraryCollection[];
     };
-    return signal ? load() : cacheRequest("tiktok:collections", load);
+    return signal
+      ? load()
+      : cacheRequest(`tiktok:collections:${accountId ?? "main"}`, load);
   },
 
   async listItems(
@@ -371,6 +379,9 @@ export const tiktokLibraryApi: PlatformLibraryApi<TikTokSavedVideo> = {
       page: String(page),
       per_page: String(perPage),
     });
+    if (options?.accountId) {
+      query.set("account_id", options.accountId);
+    }
     if (options?.source) {
       query.set("source", options.source);
     }
@@ -393,7 +404,7 @@ export const tiktokLibraryApi: PlatformLibraryApi<TikTokSavedVideo> = {
         throw error;
       }
     };
-    const cacheKey = `tiktok:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
+    const cacheKey = `tiktok:account:${options?.accountId ?? "main"}:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
     return signal ? load() : cacheRequest(cacheKey, load);
   },
 };

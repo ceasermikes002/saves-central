@@ -12,9 +12,10 @@ import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { ImportBatchResult } from "@/api/imports";
+import { PlatformAccountBar } from "@/components/library";
 import { PlatformIcon } from "@/components/platforms";
 import { Button, ScreenHeader } from "@/components/ui";
-import { useLibrary } from "@/state";
+import { useBilling, useLibrary } from "@/state";
 import {
   centeredFrameStyle,
   colors,
@@ -26,7 +27,12 @@ import {
   typography,
   useResponsiveLayout,
 } from "@/theme";
-import { PLATFORMS, type LibraryPlatform, type PlatformMeta } from "@/types";
+import {
+  PLATFORMS,
+  type AccountSlot,
+  type LibraryPlatform,
+  type PlatformMeta,
+} from "@/types";
 import { ArchiveImportSheet } from "./archive-import-sheet";
 
 const ARCHIVE_SHORT_DESCRIPTIONS: Record<LibraryPlatform, string> = {
@@ -60,20 +66,37 @@ function formatShortDate(iso: string | null): string {
 export function SyncScreen() {
   const router = useRouter();
   const layout = useResponsiveLayout();
+  const { status: billingStatus } = useBilling();
   const {
-    xStatus,
     importSummaries,
+    getAccountsForPlatform,
+    getXStatusForAccount,
+    createAltAccount,
     refreshLibrary,
     connectXAccount,
     syncXNow,
     disconnectXAccount,
   } = useLibrary();
 
+  const [xActiveSlot, setXActiveSlot] = useState<AccountSlot>("main");
+  const [addingXAlt, setAddingXAlt] = useState(false);
   const [activeArchivePlatform, setActiveArchivePlatform] =
     useState<PlatformMeta | null>(null);
   const [recentImports, setRecentImports] = useState<
     Partial<Record<LibraryPlatform, number>>
   >({});
+
+  const multiAccountEnabled = Boolean(
+    billingStatus?.entitlements.multiAccountEnabled,
+  );
+
+  const xAccounts = getAccountsForPlatform("x");
+  const xAltAccount = xAccounts.find((acc) => acc.slot === "alt");
+  const effectiveXSlot: AccountSlot =
+    xActiveSlot === "alt" && !xAltAccount ? "main" : xActiveSlot;
+  const xSelectedAccount = xAccounts.find((acc) => acc.slot === effectiveXSlot);
+  const activeXStatus = getXStatusForAccount(xSelectedAccount?.id);
+  const isXAltReadOnly = effectiveXSlot === "alt" && !multiAccountEnabled;
 
   const archivePlatforms = useMemo(
     () => PLATFORMS.filter((entry) => entry.importMode === "archive"),
@@ -85,9 +108,39 @@ export function SyncScreen() {
     return map;
   }, [importSummaries]);
 
+  const handleAddXAlt = () => {
+    if (!multiAccountEnabled) {
+      router.push("/settings/billing" as never);
+      return;
+    }
+    if (addingXAlt) return;
+    setAddingXAlt(true);
+    createAltAccount("x")
+      .then(() => {
+        setXActiveSlot("alt");
+        Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
+      })
+      .catch((err) => {
+        Alert.alert(
+          "Could not add Alt account",
+          err instanceof Error ? err.message : "Please try again.",
+        );
+      })
+      .finally(() => {
+        setAddingXAlt(false);
+      });
+  };
+
   const handleXPrimaryAction = () => {
-    if (xStatus.connected) {
-      syncXNow().catch((err) => {
+    if (isXAltReadOnly) {
+      router.push("/settings/billing" as never);
+      return;
+    }
+    const targetAccountId = xSelectedAccount?.id;
+    if (activeXStatus.connected) {
+      syncXNow(targetAccountId).catch((err) => {
         Alert.alert(
           "Sync failed",
           err instanceof Error ? err.message : "Could not refresh X bookmarks.",
@@ -96,7 +149,7 @@ export function SyncScreen() {
       return;
     }
 
-    connectXAccount()
+    connectXAccount(targetAccountId)
       .then((res) => {
         if (res.error) {
           Alert.alert("X connection failed", res.error);
@@ -114,8 +167,11 @@ export function SyncScreen() {
 
   const handleXDisconnect = () => {
     Haptics.selectionAsync().catch(() => {});
+    const targetLabel = xSelectedAccount?.label
+      ? ` (${xSelectedAccount.label})`
+      : "";
     Alert.alert(
-      "Disconnect X?",
+      `Disconnect X${targetLabel}?`,
       "Your already-imported X bookmarks stay in Saves Central.",
       [
         { text: "Cancel", style: "cancel" },
@@ -123,7 +179,7 @@ export function SyncScreen() {
           text: "Disconnect",
           style: "destructive",
           onPress: () => {
-            disconnectXAccount().catch(() => {});
+            disconnectXAccount(xSelectedAccount?.id).catch(() => {});
           },
         },
       ],
@@ -194,6 +250,16 @@ export function SyncScreen() {
           </View>
 
           <View style={styles.liveCard}>
+            <PlatformAccountBar
+              accounts={xAccounts}
+              activeSlot={effectiveXSlot}
+              onSelectSlot={setXActiveSlot}
+              onAddAlt={handleAddXAlt}
+              canAddAlt={multiAccountEnabled}
+              addingAlt={addingXAlt}
+              compact
+            />
+
             <View style={styles.liveHeader}>
               <View style={styles.liveIdentity}>
                 <View style={styles.xTile}>
@@ -202,8 +268,8 @@ export function SyncScreen() {
                 <View style={styles.liveTitleBlock}>
                   <Text style={styles.liveTitle}>X Bookmarks</Text>
                   <Text style={styles.liveHandle} numberOfLines={1}>
-                    {xStatus.connected && xStatus.xUsername
-                      ? `@${xStatus.xUsername} — auto-syncs every ${xStatus.autoSyncIntervalDays} days`
+                    {activeXStatus.connected && activeXStatus.xUsername
+                      ? `@${activeXStatus.xUsername} — auto-syncs every ${activeXStatus.autoSyncIntervalDays} days`
                       : "Automatic bookmark & folder sync"}
                   </Text>
                 </View>
@@ -212,7 +278,7 @@ export function SyncScreen() {
               <View
                 style={[
                   styles.statusBadge,
-                  xStatus.connected
+                  activeXStatus.connected
                     ? styles.statusBadgeConnected
                     : styles.statusBadgeIdle,
                 ]}
@@ -220,7 +286,7 @@ export function SyncScreen() {
                 <View
                   style={[
                     styles.statusDot,
-                    xStatus.connected
+                    activeXStatus.connected
                       ? styles.statusDotConnected
                       : styles.statusDotIdle,
                   ]}
@@ -228,55 +294,77 @@ export function SyncScreen() {
                 <Text
                   style={[
                     styles.statusBadgeText,
-                    xStatus.connected && styles.statusBadgeTextConnected,
+                    activeXStatus.connected && styles.statusBadgeTextConnected,
                   ]}
                 >
-                  {xStatus.connected ? "Live" : "Off"}
+                  {activeXStatus.connected ? "Live" : "Off"}
                 </Text>
               </View>
             </View>
 
-            {xStatus.connected ? (
+            {isXAltReadOnly ? (
+              <View style={styles.readOnlyBanner}>
+                <Ionicons
+                  name="lock-closed-outline"
+                  size={15}
+                  color={colors.ink}
+                />
+                <Text style={styles.readOnlyText}>
+                  Read-only — renew Saves Central Pro to connect or sync into
+                  your Alt X account. Existing bookmarks stay readable.
+                </Text>
+              </View>
+            ) : null}
+
+            {activeXStatus.connected ? (
               <View style={styles.metricsStrip}>
                 <View style={styles.metricCell}>
                   <Text style={styles.metricLabel}>Last synced</Text>
                   <Text style={styles.metricValue}>
-                    {formatShortDate(xStatus.lastSyncedAt)}
+                    {formatShortDate(activeXStatus.lastSyncedAt)}
                   </Text>
                 </View>
                 <View style={styles.metricDivider} />
                 <View style={styles.metricCell}>
                   <Text style={styles.metricLabel}>Saved bookmarks</Text>
                   <Text style={styles.metricValue}>
-                    {xStatus.totalSavedItems}
+                    {activeXStatus.totalSavedItems}
                   </Text>
                 </View>
               </View>
             ) : (
               <Text style={styles.liveDescription}>
-                Sign in securely with X to keep your bookmarks and folders up to
-                date without exporting files.
+                {effectiveXSlot === "alt"
+                  ? "Make sure you're signed into your second X account in your browser before connecting."
+                  : "Sign in securely with X to keep your bookmarks and folders up to date without exporting files."}
               </Text>
             )}
 
             <View style={styles.liveActions}>
               <Button
-                label={xStatus.connected ? "Sync now" : "Connect X"}
-                variant={xStatus.connected ? "accent" : "primary"}
+                label={
+                  activeXStatus.connected ? "Sync now" : "Connect X"
+                }
+                variant={activeXStatus.connected ? "accent" : "primary"}
                 size="md"
-                loading={xStatus.syncInProgress}
+                loading={activeXStatus.syncInProgress}
+                disabled={isXAltReadOnly}
                 icon={
                   <Ionicons
-                    name={xStatus.connected ? "sync-outline" : "add-outline"}
+                    name={
+                      activeXStatus.connected ? "sync-outline" : "add-outline"
+                    }
                     size={17}
-                    color={xStatus.connected ? colors.ink : colors.background}
+                    color={
+                      activeXStatus.connected ? colors.ink : colors.background
+                    }
                   />
                 }
                 onPress={handleXPrimaryAction}
                 style={styles.flexBtn}
               />
 
-              {xStatus.connected ? (
+              {activeXStatus.connected ? (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Disconnect X account"
@@ -313,6 +401,9 @@ export function SyncScreen() {
               const palette = platformColors[platform.id];
               const importedCount = recentImports[platform.id];
               const hasExisting = Boolean(summary && summary.totalItems > 0);
+              const hasAlt = getAccountsForPlatform(platform.id).some(
+                (acc) => acc.slot === "alt",
+              );
               const isLast = index === archivePlatforms.length - 1;
 
               return (
@@ -349,7 +440,16 @@ export function SyncScreen() {
                     ]}
                   >
                     <View style={styles.sourceCopy}>
-                      <Text style={styles.sourceName}>{platform.label}</Text>
+                      <View style={styles.sourceNameRow}>
+                        <Text style={styles.sourceName}>{platform.label}</Text>
+                        {hasAlt ? (
+                          <View style={styles.multiBadge}>
+                            <Text style={styles.multiBadgeText}>
+                              2 accounts
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
                       {importedCount !== undefined ? (
                         <View style={styles.recentBadgeRow}>
                           <Ionicons
@@ -583,6 +683,25 @@ const styles = StyleSheet.create({
     color: colors.muted,
     lineHeight: 19,
   },
+  readOnlyBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 2,
+    borderRadius: 12,
+    borderCurve: "continuous",
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+  },
+  readOnlyText: {
+    ...typography.caption,
+    fontSize: 12.5,
+    color: colors.inkSecondary,
+    flex: 1,
+    lineHeight: 18,
+  },
   metricsStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -684,6 +803,24 @@ const styles = StyleSheet.create({
     fontSize: 15.5,
     color: colors.ink,
     letterSpacing: -0.2,
+  },
+  sourceNameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  multiBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: radii.pill,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  multiBadgeText: {
+    fontFamily: fonts.semibold,
+    fontSize: 10.5,
+    color: colors.inkSecondary,
   },
   sourceSubtitle: {
     ...typography.caption,

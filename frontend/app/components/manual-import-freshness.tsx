@@ -51,10 +51,11 @@ function ClockIcon() {
  */
 export function useManualImportStatus(
   platform: ManualImportPlatform,
-  options?: { enabled?: boolean; refreshKey?: number },
+  options?: { accountId?: string | null; enabled?: boolean; refreshKey?: number },
 ): StatusSnapshot | null {
   const enabled = options?.enabled ?? true;
   const refreshKey = options?.refreshKey ?? 0;
+  const accountId = options?.accountId?.trim() || undefined;
   const [snapshot, setSnapshot] = useState<StatusSnapshot | null>(null);
 
   useEffect(() => {
@@ -63,6 +64,7 @@ export function useManualImportStatus(
     const controller = new AbortController();
 
     getManualImportStatus(platform, {
+      accountId,
       bypassCache: refreshKey > 0,
       signal: refreshKey > 0 ? controller.signal : undefined,
     })
@@ -79,7 +81,7 @@ export function useManualImportStatus(
       cancelled = true;
       controller.abort();
     };
-  }, [enabled, platform, refreshKey]);
+  }, [accountId, enabled, platform, refreshKey]);
 
   useEffect(() => {
     if (!enabled || !snapshot?.status.hasImport) return;
@@ -96,6 +98,8 @@ export function useManualImportStatus(
 
 interface ManualImportFreshnessProps {
   platform: ManualImportPlatform;
+  /** Optional platform account UUID (`Main` by default when omitted). */
+  accountId?: string | null;
   /**
    * Presentation style:
    * - `inline`: compact header cue for library views (`InstagramLibrary`, `AllSavesLibrary`)
@@ -122,13 +126,14 @@ interface ManualImportFreshnessProps {
  */
 export function ManualImportFreshness({
   platform,
+  accountId,
   variant,
   platformPrefix,
   onlyWhenAging = false,
   onReimport,
   refreshKey = 0,
 }: ManualImportFreshnessProps) {
-  const snapshot = useManualImportStatus(platform, { refreshKey });
+  const snapshot = useManualImportStatus(platform, { accountId, refreshKey });
   if (!snapshot || !snapshot.status.hasImport) {
     return null;
   }
@@ -145,7 +150,9 @@ export function ManualImportFreshness({
     return null;
   }
 
-  const importHref = `/library?view=import&platform=${encodeURIComponent(platform)}`;
+  const importHref = accountId
+    ? `/library?view=import&platform=${encodeURIComponent(platform)}&account_id=${encodeURIComponent(accountId)}`
+    : `/library?view=import&platform=${encodeURIComponent(platform)}`;
   const platformName = platformDisplayName(platform);
   const countFormatter = new Intl.NumberFormat();
 

@@ -97,6 +97,9 @@ impl From<XSyncError> for ApiError {
             XSyncError::NotConnected => Self::new(StatusCode::NOT_FOUND, error.to_string()),
             XSyncError::ReauthRequired(_) => Self::new(StatusCode::UNAUTHORIZED, error.to_string()),
             XSyncError::AlreadyInProgress => Self::new(StatusCode::CONFLICT, error.to_string()),
+            XSyncError::AccountAlreadyConnectedElsewhere(_) => {
+                Self::new(StatusCode::CONFLICT, error.to_string())
+            }
             XSyncError::CooldownActive {
                 next_manual_sync_at,
             } => Self(Box::new(ApiErrorInner {

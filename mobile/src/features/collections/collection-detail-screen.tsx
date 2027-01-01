@@ -80,21 +80,42 @@ function formatSourceLabel(source: LibraryCollection["source"]): string {
 export function CollectionDetailScreen({
   collectionId,
   platform,
+  accountId,
 }: {
   collectionId: string;
   platform?: LibraryPlatform;
+  accountId?: string;
 }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
   const {
     posts,
-    collections,
     getCollectionById,
+    getCollectionsForAccount,
+    getAccountsForPlatform,
     registerPosts,
     movePostToCollection,
   } = useLibrary();
-  const collection = getCollectionById(collectionId, platform);
+  const collection = getCollectionById(collectionId, platform, accountId);
+  const effectiveAccountId =
+    accountId ?? collection?.platformAccountId ?? undefined;
+  const accountCollections = useMemo(
+    () =>
+      collection
+        ? getCollectionsForAccount(collection.platform, effectiveAccountId)
+        : [],
+    [collection, effectiveAccountId, getCollectionsForAccount],
+  );
+  const accountBadgeLabel = useMemo(() => {
+    if (!collection) return null;
+    const accounts = getAccountsForPlatform(collection.platform);
+    if (!accounts.some((acc) => acc.slot === "alt")) return null;
+    const matched = effectiveAccountId
+      ? accounts.find((acc) => acc.id === effectiveAccountId)
+      : accounts.find((acc) => acc.slot === "main");
+    return matched?.label ?? null;
+  }, [collection, effectiveAccountId, getAccountsForPlatform]);
 
   const [displayMode, setDisplayMode] = useState<DetailDisplayMode>("cards");
   const [movingPost, setMovingPost] = useState<SavedPost | null>(null);
@@ -153,6 +174,7 @@ export function CollectionDetailScreen({
           {
             page: pageNum,
             perPage: COLLECTION_PAGE_SIZE,
+            accountId: effectiveAccountId,
             collectionRef: {
               id: collection.id,
               name: collection.name,
@@ -182,7 +204,7 @@ export function CollectionDetailScreen({
         setLoadingMore(false);
       }
     },
-    [collection, registerPosts],
+    [collection, effectiveAccountId, registerPosts],
   );
 
   useEffect(() => {
@@ -304,6 +326,13 @@ export function CollectionDetailScreen({
                       {formatSourceLabel(collection.source)}
                     </Text>
                   </View>
+                  {accountBadgeLabel ? (
+                    <View style={styles.accountPill}>
+                      <Text style={styles.accountPillText}>
+                        {accountBadgeLabel}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
 
@@ -397,11 +426,15 @@ export function CollectionDetailScreen({
       <MoveCollectionModal
         visible={Boolean(movingPost)}
         post={movingPost}
-        collections={collections}
+        collections={accountCollections}
         onClose={() => setMovingPost(null)}
         onSelectCollection={async (targetId) => {
           if (!movingPost) return;
-          await movePostToCollection(movingPost.id, targetId);
+          await movePostToCollection(
+            movingPost.id,
+            targetId,
+            effectiveAccountId,
+          );
           setMovingPost(null);
           if (!USE_PREVIEW_DATA && targetId !== collection.id) {
             setLiveItems((prev) => prev.filter((p) => p.id !== movingPost.id));
@@ -503,6 +536,17 @@ const styles = StyleSheet.create({
     fontFamily: fonts.semibold,
     fontSize: 11,
     color: colors.inkSecondary,
+  },
+  accountPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: radii.pill,
+    backgroundColor: colors.ink,
+  },
+  accountPillText: {
+    fontFamily: fonts.semibold,
+    fontSize: 11,
+    color: colors.accent,
   },
   errorBanner: {
     flexDirection: "row",

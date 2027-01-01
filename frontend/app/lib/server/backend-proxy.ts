@@ -13,6 +13,32 @@ type ProxyInit = {
 };
 
 /**
+ * Extracts an allowlisted set of non-empty query parameters from an incoming Next.js
+ * request and formats them as a query-string suffix (`""` or `"?a=1&b=2"`).
+ */
+export function buildForwardedQuery(
+  request: Request,
+  allowedKeys: readonly string[],
+  defaults?: Record<string, string>,
+): string {
+  const incoming = new URL(request.url).searchParams;
+  const forwarded = new URLSearchParams();
+  if (defaults) {
+    for (const [key, value] of Object.entries(defaults)) {
+      forwarded.set(key, value);
+    }
+  }
+  for (const key of allowedKeys) {
+    const value = incoming.get(key);
+    if (value !== null && value !== "") {
+      forwarded.set(key, value);
+    }
+  }
+  const encoded = forwarded.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+/**
  * Forwards an incoming Next.js route-handler request to the Rust Axum backend while preserving
  * authentication cookies (`Cookie` in, all `Set-Cookie` headers out) and client metadata.
  */

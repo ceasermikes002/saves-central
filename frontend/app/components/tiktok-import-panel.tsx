@@ -24,6 +24,7 @@ import {
   type TikTokImportBatch,
 } from "../lib/platforms/tiktok-api";
 import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
+import type { AccountSlot } from "../lib/saved-library-types";
 import type { PlatformId } from "../platforms/platform-registry";
 import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
@@ -41,6 +42,10 @@ type ImportStage = "idle" | "importing" | "complete";
 
 interface TikTokImportPanelProps {
   onOpenLibrary: (platform: PlatformId) => void;
+  accountId?: string | null;
+  accountSlot?: AccountSlot;
+  accountLabel?: string;
+  isAltReadOnly?: boolean;
 }
 
 function getFileExtension(filename: string): string {
@@ -78,8 +83,15 @@ function UploadTrayIcon() {
   );
 }
 
-export function TikTokImportPanel({ onOpenLibrary }: TikTokImportPanelProps) {
+export function TikTokImportPanel({
+  onOpenLibrary,
+  accountId,
+  accountSlot = "main",
+  accountLabel = "Main",
+  isAltReadOnly = false,
+}: TikTokImportPanelProps) {
   const dropzoneInputId = useId();
+  const isAltSelected = accountSlot === "alt";
 
   const [files, setFiles] = useState<File[]>([]);
   const [stage, setStage] = useState<ImportStage>("idle");
@@ -101,8 +113,23 @@ export function TikTokImportPanel({ onOpenLibrary }: TikTokImportPanelProps) {
     };
   }, []);
 
+  const prevAccountIdRef = useRef<string | null | undefined>(accountId);
+  useEffect(() => {
+    if (prevAccountIdRef.current === accountId) return;
+    prevAccountIdRef.current = accountId;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setFiles([]);
+    setStage("idle");
+    setProgress(0);
+    setStatusMessage("");
+    setResult(null);
+    setError(null);
+    setNotice(null);
+  }, [accountId]);
+
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
-  const canImport = files.length > 0 && stage !== "importing";
+  const canImport = files.length > 0 && stage !== "importing" && !isAltReadOnly;
 
   const addFiles = useCallback(
     (incoming: FileList | File[]) => {
@@ -266,6 +293,7 @@ export function TikTokImportPanel({ onOpenLibrary }: TikTokImportPanelProps) {
     try {
       const batch = await importTikTokExport({
         files,
+        accountId,
         signal: controller.signal,
         onProgress: ({ phase, percent }) => {
           setProgress(percent);
@@ -386,6 +414,7 @@ export function TikTokImportPanel({ onOpenLibrary }: TikTokImportPanelProps) {
     <section className="import-section" aria-labelledby="tiktok-files-heading">
       <ManualImportFreshness
         platform="tiktok"
+        accountId={accountId}
         variant="card"
         refreshKey={statusRefreshKey}
       />
@@ -412,14 +441,14 @@ export function TikTokImportPanel({ onOpenLibrary }: TikTokImportPanelProps) {
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={`import-dropzone${isDragActive ? " is-drag-active" : ""}${files.length > 0 ? " is-complete" : ""}${stage === "importing" ? " is-disabled" : ""}`}
+          className={`import-dropzone${isDragActive ? " is-drag-active" : ""}${files.length > 0 ? " is-complete" : ""}${stage === "importing" || isAltReadOnly ? " is-disabled" : ""}`}
         >
           <input
             id={dropzoneInputId}
             name="tiktok-export-files"
             type="file"
             accept={JSON_ACCEPT}
-            disabled={stage === "importing"}
+            disabled={stage === "importing" || isAltReadOnly}
             onChange={handleInputChange}
             className="sr-only"
           />
@@ -514,7 +543,9 @@ export function TikTokImportPanel({ onOpenLibrary }: TikTokImportPanelProps) {
           >
             {stage === "importing"
               ? "Importing favorites…"
-              : "Import TikTok favorites"}
+              : isAltSelected
+                ? `Import to TikTok (${accountLabel})`
+                : "Import TikTok favorites"}
           </Button>
           {stage === "importing" ? (
             <Button

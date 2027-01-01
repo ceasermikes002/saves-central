@@ -5,10 +5,13 @@ use crate::{
         MAX_AI_SEARCH_CANDIDATES, MAX_AI_SEARCH_QUERY_CHARS, extract_query_keywords,
     },
     error::ApiError,
-    repositories::saved_items::{
-        self as saved_items_repo, CreateManualSavedItemParams, CreateManualSavedItemResult,
-        LibraryItemResponse, LibraryItemsResponse, ListSavedItemsParams, PlatformItemCounts,
-        parse_optional_platform,
+    repositories::{
+        platform_accounts::{parse_account_slot, resolve_account_by_id},
+        saved_items::{
+            self as saved_items_repo, CreateManualSavedItemParams, CreateManualSavedItemResult,
+            LibraryItemResponse, LibraryItemsResponse, ListSavedItemsParams, PlatformItemCounts,
+            parse_optional_platform, resolve_account_scope,
+        },
     },
     routes::{AppState, no_store_headers},
 };
@@ -22,10 +25,14 @@ use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
-/// Query parameters for browsing and searching across all saved items.
+/// Query parameters for browsing and searching across saved items within an account scope.
 #[derive(Deserialize, Default)]
 pub(crate) struct ListItemsQuery {
     pub(crate) platform: Option<String>,
+    #[serde(default)]
+    pub(crate) account_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) account_slot: Option<String>,
     pub(crate) collection_id: Option<String>,
     pub(crate) q: Option<String>,
     pub(crate) page: Option<i64>,
@@ -37,6 +44,10 @@ pub(crate) struct ListItemsQuery {
 #[derive(Deserialize)]
 pub(crate) struct CreateItemRequest {
     pub(crate) url: String,
+    #[serde(default)]
+    pub(crate) account_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) account_slot: Option<String>,
     pub(crate) collection_id: Option<String>,
     pub(crate) caption: Option<String>,
     pub(crate) title: Option<String>,
@@ -47,6 +58,10 @@ pub(crate) struct CreateItemRequest {
 pub(crate) struct AiSearchRequest {
     pub(crate) query: String,
     pub(crate) platform: Option<String>,
+    #[serde(default)]
+    pub(crate) account_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) account_slot: Option<String>,
 }
 
 /// Single AI-matched saved item paired with Gemini's concise explanation.
@@ -84,6 +99,8 @@ pub(crate) async fn list_items(
         user.id,
         ListSavedItemsParams {
             platform: query.platform,
+            account_id: query.account_id,
+            account_slot: query.account_slot,
             collection_id: query.collection_id,
             query: query.q,
             page: query.page,
@@ -110,6 +127,21 @@ pub(crate) async fn create_item(
         .require_pro_entitlement(&state.pool, user.id, "mobile_share")
         .await?;
 
+    // Explicitly enforce Alt write entitlement when saving into an Alt account.
+    if let Some(account_id) = payload.account_id {
+        let account = resolve_account_by_id(&state.pool, user.id, account_id).await?;
+        state
+            .billing
+            .require_account_write_entitlement(&state.pool, user.id, &account.slot)
+            .await?;
+    } else {
+        let slot = parse_account_slot(payload.account_slot.as_deref())?;
+        state
+            .billing
+            .require_account_write_entitlement(&state.pool, user.id, slot)
+            .await?;
+    }
+
     let resolved_url = saved_items_repo::resolve_short_share_url(&payload.url).await;
 
     let mut result = saved_items_repo::create_manual_saved_item(
@@ -117,6 +149,8 @@ pub(crate) async fn create_item(
         user.id,
         CreateManualSavedItemParams {
             url: resolved_url,
+            account_id: payload.account_id,
+            account_slot: payload.account_slot,
             collection_id: payload.collection_id,
             caption: payload.caption,
             title: payload.title,
@@ -219,6 +253,17 @@ pub(crate) async fn ai_search_items(
     }
 
     let platform_filter = parse_optional_platform(payload.platform.as_deref())?;
+    let account_slot = parse_account_slot(payload.account_slot.as_deref())?;
+    // Validate the account scope before reserving monthly AI search quota so bad requests never
+    // consume quota.
+    let account_scope = resolve_account_scope(
+        &state.pool,
+        user.id,
+        platform_filter,
+        payload.account_id,
+        Some(account_slot),
+    )
+    .await?;
     let keywords = extract_query_keywords(query);
 
     // Atomically reserve one monthly AI search unit BEFORE calling Gemini so concurrent
@@ -232,6 +277,8 @@ pub(crate) async fn ai_search_items(
         &state.pool,
         user.id,
         platform_filter,
+        payload.account_id,
+        account_slot,
         &keywords,
         MAX_AI_SEARCH_CANDIDATES,
     )
@@ -281,6 +328,7 @@ pub(crate) async fn ai_search_items(
         };
     let mut by_id: HashMap<Uuid, LibraryItemResponse> = hydrated
         .into_iter()
+        .filter(|item| account_scope.matches(item))
         .map(|item| (item.id, item))
         .collect();
 

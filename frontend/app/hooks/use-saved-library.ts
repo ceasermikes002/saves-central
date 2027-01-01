@@ -12,6 +12,7 @@ const PAGE_SIZE = 20;
 
 export function useSavedLibrary<TItem extends LibraryItemBase>(
   api: PlatformLibraryApi<TItem>,
+  accountId?: string | null,
 ) {
   const [collections, setCollections] = useState<LibraryCollection[]>([]);
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(
@@ -24,13 +25,20 @@ export function useSavedLibrary<TItem extends LibraryItemBase>(
   const [error, setError] = useState<string | null>(null);
   const collectionRequestId = useRef(0);
   const itemsRequestId = useRef(0);
+  const normalizedAccountId = accountId?.trim() || undefined;
 
   const loadCollections = useCallback(async () => {
     const requestId = ++collectionRequestId.current;
+    itemsRequestId.current += 1;
     setLoadingCollections(true);
+    setLoadingItems(false);
     setError(null);
+    setCollections([]);
+    setSelectedCollectionId(null);
+    setPageData(null);
+    setItemIndex(0);
     try {
-      const result = await api.listCollections();
+      const result = await api.listCollections(undefined, normalizedAccountId);
       if (requestId !== collectionRequestId.current) return;
       setCollections(result);
       setSelectedCollectionId((current) =>
@@ -53,7 +61,7 @@ export function useSavedLibrary<TItem extends LibraryItemBase>(
         setLoadingCollections(false);
       }
     }
-  }, [api]);
+  }, [api, normalizedAccountId]);
 
   const loadItems = useCallback(
     async (collectionId: string, page: number) => {
@@ -63,7 +71,9 @@ export function useSavedLibrary<TItem extends LibraryItemBase>(
       setPageData(null);
       setItemIndex(0);
       try {
-        const result = await api.listItems(collectionId, page, PAGE_SIZE);
+        const result = await api.listItems(collectionId, page, PAGE_SIZE, undefined, {
+          accountId: normalizedAccountId,
+        });
         if (requestId !== itemsRequestId.current) return null;
         setPageData(result);
         return result;
@@ -82,7 +92,7 @@ export function useSavedLibrary<TItem extends LibraryItemBase>(
         }
       }
     },
-    [api],
+    [api, normalizedAccountId],
   );
 
   useEffect(() => {

@@ -1,7 +1,7 @@
 //! Transactional persistence for parsed TikTok JSON data exports.
 
 use super::model::{TikTokCollection, TikTokImport, TikTokSavedItem};
-use crate::repositories::collections::platform_collections_lock_key;
+use crate::repositories::platform_accounts::account_collections_lock_key;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -19,6 +19,7 @@ const ITEM_UPSERT_CHUNK_SIZE: usize = 200;
 pub async fn persist(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     import: TikTokImport,
 ) -> Result<(), sqlx::Error> {
@@ -29,7 +30,7 @@ pub async fn persist(
     let discrepancies = Value::Array(import.discrepancies);
 
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key("tiktok", user_id);
+    let lock_key = account_collections_lock_key("tiktok", user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
@@ -81,13 +82,14 @@ pub async fn persist(
         sqlx::query(
             r#"
             INSERT INTO saved_items (
-                id, user_id, platform, identity_key, external_id, url, canonical_url,
+                id, user_id, platform, platform_account_id, identity_key, external_id, url, canonical_url,
                 title, caption, hashtags, owner_name, owner_username, owner_url, saved_at, raw_data
             )
             SELECT
                 u.id,
                 $1,
                 'tiktok',
+                $2,
                 u.identity_key,
                 u.external_id,
                 u.url,
@@ -101,24 +103,24 @@ pub async fn persist(
                 u.saved_at,
                 u.raw_data
             FROM UNNEST(
-                $2::uuid[],
-                $3::text[],
+                $3::uuid[],
                 $4::text[],
                 $5::text[],
                 $6::text[],
                 $7::text[],
                 $8::text[],
-                $9::jsonb[],
-                $10::text[],
+                $9::text[],
+                $10::jsonb[],
                 $11::text[],
                 $12::text[],
-                $13::timestamptz[],
-                $14::jsonb[]
+                $13::text[],
+                $14::timestamptz[],
+                $15::jsonb[]
             ) AS u(
                 id, identity_key, external_id, url, canonical_url,
                 title, caption, hashtags_json, owner_name, owner_username, owner_url, saved_at, raw_data
             )
-            ON CONFLICT (user_id, platform, identity_key) DO UPDATE SET
+            ON CONFLICT (user_id, platform_account_id, identity_key) DO UPDATE SET
                 external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
                 url = CASE
                     WHEN EXCLUDED.owner_username IS NOT NULL THEN EXCLUDED.url
@@ -149,6 +151,7 @@ pub async fn persist(
             "#,
         )
         .bind(user_id)
+        .bind(account_id)
         .bind(&ids)
         .bind(&identity_keys)
         .bind(&external_ids)
@@ -172,11 +175,12 @@ pub async fn persist(
         r#"
         SELECT id, name, source
         FROM collections
-        WHERE user_id = $1 AND platform = 'tiktok'
+        WHERE user_id = $1 AND platform_account_id = $2
         ORDER BY (source = 'import') DESC, created_at ASC
         "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .fetch_all(&mut *transaction)
     .await?;
 
@@ -264,15 +268,16 @@ pub async fn persist(
                 raw_data = u.raw_data,
                 updated_at = NOW()
             FROM UNNEST(
-                $2::uuid[],
-                $3::text[],
-                $4::timestamptz[],
-                $5::jsonb[]
+                $3::uuid[],
+                $4::text[],
+                $5::timestamptz[],
+                $6::jsonb[]
             ) AS u(id, source_name, updated_at_source, raw_data)
-            WHERE c.id = u.id AND c.user_id = $1
+            WHERE c.id = u.id AND c.user_id = $1 AND c.platform_account_id = $2
             "#,
         )
         .bind(user_id)
+        .bind(account_id)
         .bind(&update_ids)
         .bind(&update_source_names)
         .bind(&update_updated_ats)
@@ -285,25 +290,26 @@ pub async fn persist(
         sqlx::query(
             r#"
             INSERT INTO collections (
-                id, user_id, platform, name, source, source_name, updated_at_source, raw_data
+                id, user_id, platform, platform_account_id, name, source, source_name, updated_at_source, raw_data
             )
             SELECT
                 u.id,
                 $1,
                 'tiktok',
+                $2,
                 u.name,
                 'import',
                 u.source_name,
                 u.updated_at_source,
                 u.raw_data
             FROM UNNEST(
-                $2::uuid[],
-                $3::text[],
+                $3::uuid[],
                 $4::text[],
-                $5::timestamptz[],
-                $6::jsonb[]
+                $5::text[],
+                $6::timestamptz[],
+                $7::jsonb[]
             ) AS u(id, name, source_name, updated_at_source, raw_data)
-            ON CONFLICT (user_id, platform, name) DO UPDATE SET
+            ON CONFLICT (user_id, platform_account_id, name) DO UPDATE SET
                 source_name = EXCLUDED.source_name,
                 updated_at_source = COALESCE(EXCLUDED.updated_at_source, collections.updated_at_source),
                 raw_data = EXCLUDED.raw_data,
@@ -311,6 +317,7 @@ pub async fn persist(
             "#,
         )
         .bind(user_id)
+        .bind(account_id)
         .bind(&insert_ids)
         .bind(&insert_names)
         .bind(&insert_source_names)
@@ -342,6 +349,7 @@ pub async fn persist(
     tracing::info!(
         %batch_id,
         user_id,
+        %account_id,
         imported_items = total_items,
         imported_collections = total_collections,
         discrepancies = discrepancy_count,

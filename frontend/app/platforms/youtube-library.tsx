@@ -2,10 +2,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
 import { CollectionNavigation } from "../components/collection-navigation";
 import { ManualImportFreshness } from "../components/manual-import-freshness";
+import {
+  AltReadOnlyBanner,
+  PlatformAccountSwitcher,
+} from "../components/platform-account-switcher";
 import {
   PlatformSearchBar,
   PlatformSearchFooter,
@@ -14,6 +19,11 @@ import {
 } from "../components/platform-search";
 import { YouTubePost } from "../components/platforms/youtube-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
+import { useSharedBillingStatus } from "../hooks/use-billing-status";
+import {
+  syncAccountIdInUrl,
+  usePlatformAccounts,
+} from "../hooks/use-platform-accounts";
 import { useSavedLibrary } from "../hooks/use-saved-library";
 import {
   getYouTubeSyncStatus,
@@ -60,8 +70,23 @@ function formatDateLabel(isoDate: string | null): string | null {
 }
 
 export function YouTubeLibrary() {
-  const library = useSavedLibrary(youtubeLibraryApi);
-  const search = usePlatformSearch("youtube");
+  const searchParams = useSearchParams();
+  const initialAccountId =
+    searchParams.get("account_id") ?? searchParams.get("accountId");
+
+  const billing = useSharedBillingStatus();
+  const accountsState = usePlatformAccounts({
+    platform: "youtube",
+    initialAccountId,
+  });
+  const activeAccountId = accountsState.queryAccountId;
+  const mutationAccountId = accountsState.selectedAccount?.id ?? activeAccountId;
+  const isAltSelected = accountsState.selectedAccount?.slot === "alt";
+  const isAltReadOnly =
+    isAltSelected && billing.loaded && !billing.multiAccountEnabled;
+
+  const library = useSavedLibrary(youtubeLibraryApi, activeAccountId);
+  const search = usePlatformSearch("youtube", activeAccountId);
   const { retry: retryLibrary } = library;
 
   const [status, setStatus] = useState<YouTubeSyncStatus | null>(null);
@@ -72,10 +97,18 @@ export function YouTubeLibrary() {
   const [actionError, setActionError] = useState<string | null>(null);
   const wasSyncingRef = useRef(false);
 
+  const handleSelectAccount = (accountId: string) => {
+    const target = accountsState.accounts.find((a) => a.id === accountId);
+    accountsState.selectAccount(accountId);
+    syncAccountIdInUrl(target?.slot === "alt" ? accountId : null);
+    setActionError(null);
+    setActionMessage(null);
+  };
+
   const refreshStatus = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const next = await getYouTubeSyncStatus(signal);
+        const next = await getYouTubeSyncStatus(signal, activeAccountId);
         if (signal?.aborted) return;
         const finishedSync = wasSyncingRef.current && !next.syncInProgress;
         wasSyncingRef.current = next.syncInProgress;
@@ -95,13 +128,18 @@ export function YouTubeLibrary() {
         }
       }
     },
-    [retryLibrary],
+    [activeAccountId, retryLibrary],
   );
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    getYouTubeSyncStatus(controller.signal)
+    wasSyncingRef.current = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoadingStatus(true);
+    setStatus(null);
+    setStatusError(null);
+    getYouTubeSyncStatus(controller.signal, activeAccountId)
       .then((next) => {
         if (cancelled) return;
         wasSyncingRef.current = next.syncInProgress;
@@ -122,7 +160,7 @@ export function YouTubeLibrary() {
       cancelled = true;
       controller.abort();
     };
-  }, []);
+  }, [activeAccountId]);
 
   useEffect(() => {
     if (!status?.syncInProgress) return;
@@ -137,11 +175,12 @@ export function YouTubeLibrary() {
   }, [status?.syncInProgress, refreshStatus]);
 
   const handleSyncNow = async () => {
+    if (isAltReadOnly) return;
     setActionBusy(true);
     setActionError(null);
     setActionMessage(null);
     try {
-      const result = await syncAllYouTubePlaylists();
+      const result = await syncAllYouTubePlaylists(mutationAccountId);
       setActionMessage(
         result.newItems > 0
           ? `Synced ${result.newItems} new ${result.newItems === 1 ? "video" : "videos"} across ${result.syncedPlaylists} ${result.syncedPlaylists === 1 ? "playlist" : "playlists"}.`
@@ -188,6 +227,15 @@ export function YouTubeLibrary() {
     statusError ??
     (status?.lastSyncError ? `Last sync issue: ${status.lastSyncError}` : null);
 
+  const settingsHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/settings/youtube?accountId=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/settings/youtube";
+  const importHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/library?view=import&platform=youtube&account_id=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/library?view=import&platform=youtube";
+
   return (
     <div className="library">
       <header className="library-header">
@@ -199,18 +247,32 @@ export function YouTubeLibrary() {
                 ? ` · ${numberFormatter.format(status.playlistCount)} ${status.playlistCount === 1 ? "playlist" : "playlists"} synced`
                 : ""}
             </p>
+            <PlatformAccountSwitcher
+              platform="youtube"
+              accounts={accountsState.accounts}
+              selectedAccount={accountsState.selectedAccount}
+              loading={accountsState.loading}
+              mutating={accountsState.mutating}
+              multiAccountEnabled={billing.multiAccountEnabled}
+              billingLoaded={billing.loaded}
+              mode="compact"
+              onSelectAccount={handleSelectAccount}
+              onAddAlt={accountsState.addAlt}
+              onAccountCreated={(created) => syncAccountIdInUrl(created.id)}
+            />
             {!loadingStatus && !isConnected && (
-              <ManualImportFreshness platform="youtube" variant="inline" />
+              <ManualImportFreshness
+                platform="youtube"
+                accountId={activeAccountId}
+                variant="inline"
+              />
             )}
           </div>
           <h1>{selectedCollection?.name ?? "Saved videos"}</h1>
           {isOther && (
             <p className="library-heading-note">
               Saved videos not in any playlist.{" "}
-              <Link
-                href="/settings/youtube"
-                className="library-heading-note-link"
-              >
+              <Link href={settingsHref} className="library-heading-note-link">
                 Organize in Settings
               </Link>
             </p>
@@ -224,16 +286,18 @@ export function YouTubeLibrary() {
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={!status.canManualSync || isSyncing}
+                disabled={!status.canManualSync || isSyncing || isAltReadOnly}
                 onClick={handleSyncNow}
                 title={
-                  cooldownLabel
-                    ? `Manual sync is limited to ${
-                        status.manualSyncCooldownHours === 1
-                          ? "once per hour"
-                          : `once every ${status.manualSyncCooldownHours} hours`
-                      } (available in ${cooldownLabel}).`
-                    : "Check linked YouTube playlists for new videos"
+                  isAltReadOnly
+                    ? "Renew Saves Central Pro to sync this Alt account."
+                    : cooldownLabel
+                      ? `Manual sync is limited to ${
+                          status.manualSyncCooldownHours === 1
+                            ? "once per hour"
+                            : `once every ${status.manualSyncCooldownHours} hours`
+                        } (available in ${cooldownLabel}).`
+                      : "Check linked YouTube playlists for new videos"
                 }
               >
                 {isSyncing
@@ -253,6 +317,15 @@ export function YouTubeLibrary() {
           />
         </div>
       </header>
+
+      {isAltReadOnly && accountsState.selectedAccount ? (
+        <div className="library-banner-strip">
+          <AltReadOnlyBanner
+            accountLabel={accountsState.selectedAccount.label}
+            context="library"
+          />
+        </div>
+      ) : null}
 
       {hasSavedItems && <PlatformSearchBar search={search} />}
 
@@ -312,7 +385,9 @@ export function YouTubeLibrary() {
                 emptyMessage={
                   library.loadingCollections
                     ? "Loading playlists…"
-                    : "No YouTube saves yet."
+                    : isAltSelected && accountsState.selectedAccount
+                      ? `No YouTube saves in “${accountsState.selectedAccount.label}” yet.`
+                      : "No YouTube saves yet."
                 }
                 emptyDescription={
                   library.loadingCollections
@@ -320,9 +395,9 @@ export function YouTubeLibrary() {
                     : "Link any public or unlisted YouTube playlist to import and auto-sync your saved videos for keyword and AI search. Google Takeout CSV is also available for private Watch Later."
                 }
                 emptyAction={
-                  library.loadingCollections ? undefined : (
+                  library.loadingCollections || isAltReadOnly ? undefined : (
                     <Link
-                      href="/library?view=import&platform=youtube"
+                      href={importHref}
                       className="landing-btn-primary landing-btn-sm"
                     >
                       Link YouTube playlist

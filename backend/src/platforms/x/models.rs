@@ -185,6 +185,9 @@ pub struct NormalizedXBookmark {
 /// Public connection and sync-cadence summary returned by `GET /api/v1/integrations/x/status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct XConnectionStatusResponse {
+    pub account_id: Uuid,
+    pub account_slot: String,
+    pub account_label: String,
     pub configured: bool,
     pub connected: bool,
     pub status: Option<String>,

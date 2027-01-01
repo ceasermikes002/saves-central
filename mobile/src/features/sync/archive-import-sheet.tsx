@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as Haptics from "expo-haptics";
+import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { USE_PREVIEW_DATA } from "@/api/config";
@@ -21,8 +22,10 @@ import {
   type ImportBatchResult,
   type ImportFileAsset,
 } from "@/api/imports";
+import { PlatformAccountBar } from "@/components/library";
 import { PlatformIcon } from "@/components/platforms";
 import { Button } from "@/components/ui";
+import { useBilling, useLibrary } from "@/state";
 import {
   centeredFrameStyle,
   colors,
@@ -35,6 +38,7 @@ import {
   useResponsiveLayout,
 } from "@/theme";
 import type {
+  AccountSlot,
   LibraryPlatform,
   PlatformImportSummary,
   PlatformMeta,
@@ -113,9 +117,18 @@ export function ArchiveImportSheet({
   onClose,
   onImportComplete,
 }: ArchiveImportSheetProps): React.JSX.Element | null {
+  const router = useRouter();
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
+  const { status: billingStatus } = useBilling();
+  const {
+    getAccountsForPlatform,
+    getImportSummaryForAccount,
+    createAltAccount,
+  } = useLibrary();
 
+  const [targetSlot, setTargetSlot] = useState<AccountSlot>("main");
+  const [addingAlt, setAddingAlt] = useState(false);
   const [selectedFiles, setSelectedFiles] = useState<ImportFileAsset[]>([]);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -127,6 +140,7 @@ export function ArchiveImportSheet({
 
   // Reset transient upload state whenever the user opens a different platform.
   useEffect(() => {
+    setTargetSlot("main");
     setSelectedFiles([]);
     setUploading(false);
     setProgress(0);
@@ -136,6 +150,21 @@ export function ArchiveImportSheet({
   }, [platform?.id]);
 
   const platformId = platform?.id ?? null;
+  const multiAccountEnabled = Boolean(
+    billingStatus?.entitlements.multiAccountEnabled,
+  );
+  const platformAccounts = platformId ? getAccountsForPlatform(platformId) : [];
+  const altAccount = platformAccounts.find((acc) => acc.slot === "alt");
+  const effectiveSlot: AccountSlot =
+    targetSlot === "alt" && !altAccount ? "main" : targetSlot;
+  const targetAccount = platformAccounts.find(
+    (acc) => acc.slot === effectiveSlot,
+  );
+  const isAltReadOnly = effectiveSlot === "alt" && !multiAccountEnabled;
+  const activeSummary = platformId
+    ? (getImportSummaryForAccount(platformId, targetAccount?.id) ??
+      (effectiveSlot === "main" ? summary : undefined))
+    : undefined;
 
   const instagramSlots = useMemo(
     () =>
@@ -144,7 +173,12 @@ export function ArchiveImportSheet({
   );
 
   const canUpload = useMemo(() => {
-    if (!platformId || !isImportablePlatform(platformId) || uploading) {
+    if (
+      !platformId ||
+      !isImportablePlatform(platformId) ||
+      uploading ||
+      isAltReadOnly
+    ) {
       return false;
     }
     if (platformId === "instagram") {
@@ -153,7 +187,13 @@ export function ArchiveImportSheet({
       );
     }
     return selectedFiles.length > 0;
-  }, [platformId, uploading, instagramSlots, selectedFiles.length]);
+  }, [
+    platformId,
+    uploading,
+    isAltReadOnly,
+    instagramSlots,
+    selectedFiles.length,
+  ]);
 
   if (!platform || !platformId) {
     return null;
@@ -184,8 +224,37 @@ export function ArchiveImportSheet({
     onClose();
   };
 
+  const handleAddAlt = () => {
+    if (!multiAccountEnabled) {
+      onClose();
+      router.push("/settings/billing" as never);
+      return;
+    }
+    if (addingAlt) return;
+    setAddingAlt(true);
+    setError(null);
+    createAltAccount(platformId)
+      .then(() => {
+        setTargetSlot("alt");
+        setResult(null);
+        Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success,
+        ).catch(() => {});
+      })
+      .catch((caught) => {
+        setError(
+          caught instanceof Error
+            ? caught.message
+            : "Could not add Alt account.",
+        );
+      })
+      .finally(() => {
+        setAddingAlt(false);
+      });
+  };
+
   const handlePickFiles = async () => {
-    if (!isImportablePlatform(platformId) || uploading) return;
+    if (!isImportablePlatform(platformId) || uploading || isAltReadOnly) return;
 
     Haptics.selectionAsync().catch(() => {});
     setError(null);
@@ -292,6 +361,7 @@ export function ArchiveImportSheet({
         };
       } else {
         batchResult = await uploadPlatformArchive(platformId, selectedFiles, {
+          accountId: targetAccount?.id,
           onProgress: (ratio) => setProgress(ratio),
           signal: controller.signal,
         });
@@ -374,8 +444,8 @@ export function ArchiveImportSheet({
               <View style={styles.headerText}>
                 <Text style={styles.title}>Import {platform.label}</Text>
                 <Text style={styles.subtitle}>
-                  {summary && summary.totalItems > 0
-                    ? `${summary.totalItems} saves across ${summary.collectionCount} ${summary.collectionCount === 1 ? "collection" : "collections"}`
+                  {activeSummary && activeSummary.totalItems > 0
+                    ? `${activeSummary.totalItems} saves across ${activeSummary.collectionCount} ${activeSummary.collectionCount === 1 ? "collection" : "collections"}`
                     : guide.acceptedFormats}
                 </Text>
               </View>
@@ -400,19 +470,65 @@ export function ArchiveImportSheet({
             contentContainerStyle={styles.bodyContent}
             showsVerticalScrollIndicator={false}
           >
+            {/* Target account selector */}
+            <View style={styles.accountSelectorBlock}>
+              <Text style={styles.accountSelectorLabel}>Import into</Text>
+              <PlatformAccountBar
+                accounts={platformAccounts}
+                activeSlot={effectiveSlot}
+                onSelectSlot={(next) => {
+                  if (uploading) return;
+                  setTargetSlot(next);
+                  setResult(null);
+                  setError(null);
+                }}
+                onAddAlt={handleAddAlt}
+                canAddAlt={multiAccountEnabled}
+                addingAlt={addingAlt}
+                compact
+              />
+            </View>
+
+            {isAltReadOnly ? (
+              <View style={styles.readOnlyBanner}>
+                <Ionicons
+                  name="lock-closed-outline"
+                  size={15}
+                  color={colors.ink}
+                />
+                <View style={styles.readOnlyCopy}>
+                  <Text style={styles.readOnlyText}>
+                    Read-only — renew Saves Central Pro to import new archives
+                    into your Alt account. Existing saves stay readable.
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      onClose();
+                      router.push("/settings/billing" as never);
+                    }}
+                  >
+                    <Text style={styles.readOnlyLink}>View Pro plan →</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : null}
+
             {/* Plain-language guidance */}
             <Text style={styles.instructions}>{guide.instructions}</Text>
 
             {/* Tactile file dropzone */}
             <Pressable
               accessibilityRole="button"
-              disabled={uploading || !isImportablePlatform(platformId)}
+              disabled={
+                uploading || isAltReadOnly || !isImportablePlatform(platformId)
+              }
               onPress={handlePickFiles}
               style={({ pressed }) => [
                 styles.dropzone,
                 selectedFiles.length > 0 && styles.dropzoneCompact,
-                pressed && !uploading && styles.dropzonePressed,
-                uploading && styles.dropzoneDisabled,
+                pressed && !uploading && !isAltReadOnly && styles.dropzonePressed,
+                (uploading || isAltReadOnly) && styles.dropzoneDisabled,
               ]}
             >
               <View style={styles.dropzoneBadge}>
@@ -643,7 +759,9 @@ export function ArchiveImportSheet({
                   uploading
                     ? "Importing..."
                     : selectedFiles.length > 0
-                      ? `Import ${platform.label} saves`
+                      ? altAccount
+                        ? `Import to ${targetAccount?.label || (effectiveSlot === "alt" ? "Alt" : "Main")}`
+                        : `Import ${platform.label} saves`
                       : guide.pickerTitle
                 }
                 variant={selectedFiles.length > 0 ? "primary" : "secondary"}
@@ -651,9 +769,10 @@ export function ArchiveImportSheet({
                 fullWidth
                 loading={uploading}
                 disabled={
-                  selectedFiles.length > 0
+                  isAltReadOnly ||
+                  (selectedFiles.length > 0
                     ? !canUpload
-                    : !isImportablePlatform(platformId)
+                    : !isImportablePlatform(platformId))
                 }
                 trailingIcon={
                   selectedFiles.length > 0 && canUpload ? (
@@ -803,6 +922,41 @@ const styles = StyleSheet.create({
   bodyContent: {
     gap: spacing.md,
     paddingBottom: spacing.xs,
+  },
+  accountSelectorBlock: {
+    gap: 6,
+  },
+  accountSelectorLabel: {
+    ...typography.micro,
+    fontFamily: fonts.semibold,
+    color: colors.muted,
+  },
+  readOnlyBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.sm,
+    borderRadius: 14,
+    borderCurve: "continuous",
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+  },
+  readOnlyCopy: {
+    flex: 1,
+    gap: 4,
+  },
+  readOnlyText: {
+    ...typography.caption,
+    fontSize: 12.5,
+    color: colors.inkSecondary,
+    lineHeight: 18,
+  },
+  readOnlyLink: {
+    fontFamily: fonts.semibold,
+    fontSize: 12.5,
+    color: colors.ink,
   },
   instructions: {
     ...typography.body,

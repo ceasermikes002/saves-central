@@ -22,7 +22,11 @@ import {
   parseApiErrorDetails,
   requestJson,
 } from "./saved-library-api";
-import type { CollectionSource, LibraryPlatform } from "./saved-library-types";
+import type {
+  AccountSlot,
+  CollectionSource,
+  LibraryPlatform,
+} from "./saved-library-types";
 
 export type PlatformFilter = "all" | LibraryPlatform;
 
@@ -35,6 +39,9 @@ export interface AllSavesCollectionRef {
 export interface AllSavesItem {
   id: string;
   platform: LibraryPlatform;
+  platform_account_id: string | null;
+  account_slot: AccountSlot | null;
+  account_label: string | null;
   external_id: string | null;
   url: string;
   canonical_url: string;
@@ -94,11 +101,15 @@ export interface AiSearchResult {
 export interface AiSearchOptions {
   query: string;
   platform?: PlatformFilter;
+  accountSlot?: AccountSlot;
+  accountId?: string | null;
   signal?: AbortSignal;
 }
 
 export interface ListAllSavesOptions {
   platform?: PlatformFilter;
+  accountSlot?: AccountSlot;
+  accountId?: string | null;
   query?: string;
   page?: number;
   perPage?: number;
@@ -208,9 +219,17 @@ function parseItem(value: unknown): AllSavesItem {
   const authorObj = rawData && isRecord(rawData.author) ? rawData.author : null;
   const url = requiredString(value.url, "post URL");
 
+  const accountSlot =
+    value.account_slot === "main" || value.account_slot === "alt"
+      ? value.account_slot
+      : null;
+
   return {
     id: requiredString(value.id, "item ID"),
     platform: parsePlatform(value.platform),
+    platform_account_id: nullableString(value.platform_account_id),
+    account_slot: accountSlot,
+    account_label: nullableString(value.account_label),
     external_id: nullableString(value.external_id),
     url,
     canonical_url: nullableString(value.canonical_url) ?? url,
@@ -346,6 +365,8 @@ export async function listAllSavedItems(
   const page = options.page ?? 1;
   const perPage = options.perPage ?? 24;
   const trimmedQuery = options.query?.trim() ?? "";
+  const accountId = options.accountId?.trim() || null;
+  const accountSlot = accountId ? null : (options.accountSlot ?? null);
 
   const params = new URLSearchParams({
     page: String(page),
@@ -353,6 +374,11 @@ export async function listAllSavedItems(
   });
   if (platform !== "all") {
     params.set("platform", platform);
+  }
+  if (accountId) {
+    params.set("account_id", accountId);
+  } else if (accountSlot) {
+    params.set("account_slot", accountSlot);
   }
   if (trimmedQuery) {
     params.set("q", trimmedQuery);
@@ -370,7 +396,7 @@ export async function listAllSavedItems(
     }
   };
 
-  const cacheKey = `all-saves:platform:${platform}:page:${page}:per-page:${perPage}:q:${trimmedQuery}`;
+  const cacheKey = `all-saves:platform:${platform}:account:${accountId ?? accountSlot ?? "main"}:page:${page}:per-page:${perPage}:q:${trimmedQuery}`;
   return options.signal ? load() : cacheRequest(cacheKey, load);
 }
 
@@ -383,6 +409,8 @@ export async function aiSearchSavedItems(
 ): Promise<AiSearchResult> {
   const query = options.query.trim();
   const platform = options.platform ?? "all";
+  const accountId = options.accountId?.trim() || undefined;
+  const accountSlot = accountId ? undefined : options.accountSlot;
 
   const response = await fetch("/api/v1/items/ai-search", {
     method: "POST",
@@ -390,6 +418,8 @@ export async function aiSearchSavedItems(
     body: JSON.stringify({
       query,
       platform: platform === "all" ? undefined : platform,
+      account_id: accountId,
+      account_slot: accountSlot,
     }),
     cache: "no-store",
     signal: options.signal,

@@ -2,9 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
 import { CollectionNavigation } from "../components/collection-navigation";
+import {
+  AltReadOnlyBanner,
+  PlatformAccountSwitcher,
+} from "../components/platform-account-switcher";
 import {
   PlatformSearchBar,
   PlatformSearchFooter,
@@ -13,6 +18,11 @@ import {
 } from "../components/platform-search";
 import { XPost } from "../components/platforms/x-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
+import { useSharedBillingStatus } from "../hooks/use-billing-status";
+import {
+  syncAccountIdInUrl,
+  usePlatformAccounts,
+} from "../hooks/use-platform-accounts";
 import { useSavedLibrary } from "../hooks/use-saved-library";
 import {
   getXConnectionStatus,
@@ -60,8 +70,23 @@ function formatDateLabel(isoDate: string | null): string | null {
 }
 
 export function XLibrary() {
-  const library = useSavedLibrary(xLibraryApi);
-  const search = usePlatformSearch("x");
+  const searchParams = useSearchParams();
+  const initialAccountId =
+    searchParams.get("account_id") ?? searchParams.get("accountId");
+
+  const billing = useSharedBillingStatus();
+  const accountsState = usePlatformAccounts({
+    platform: "x",
+    initialAccountId,
+  });
+  const activeAccountId = accountsState.queryAccountId;
+  const mutationAccountId = accountsState.selectedAccount?.id ?? activeAccountId;
+  const isAltSelected = accountsState.selectedAccount?.slot === "alt";
+  const isAltReadOnly =
+    isAltSelected && billing.loaded && !billing.multiAccountEnabled;
+
+  const library = useSavedLibrary(xLibraryApi, activeAccountId);
+  const search = usePlatformSearch("x", activeAccountId);
   const { retry: retryLibrary } = library;
   const [status, setStatus] = useState<XConnectionStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -71,33 +96,49 @@ export function XLibrary() {
   const [actionError, setActionError] = useState<string | null>(null);
   const wasSyncingRef = useRef(false);
 
-  const refreshStatus = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const next = await getXConnectionStatus(signal);
-      if (signal?.aborted) return;
-      const finishedSync = wasSyncingRef.current && !next.syncInProgress;
-      wasSyncingRef.current = next.syncInProgress;
-      setStatus(next);
-      setStatusError(null);
-      if (finishedSync) {
-        clearApiResponseCache();
-        retryLibrary();
+  const handleSelectAccount = (accountId: string) => {
+    const target = accountsState.accounts.find((a) => a.id === accountId);
+    accountsState.selectAccount(accountId);
+    syncAccountIdInUrl(target?.slot === "alt" ? accountId : null);
+    setActionError(null);
+    setActionMessage(null);
+  };
+
+  const refreshStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await getXConnectionStatus(signal, activeAccountId);
+        if (signal?.aborted) return;
+        const finishedSync = wasSyncingRef.current && !next.syncInProgress;
+        wasSyncingRef.current = next.syncInProgress;
+        setStatus(next);
+        setStatusError(null);
+        if (finishedSync) {
+          clearApiResponseCache();
+          retryLibrary();
+        }
+      } catch (caught) {
+        if (!signal?.aborted) {
+          setStatusError(formatStatusError(caught));
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoadingStatus(false);
+        }
       }
-    } catch (caught) {
-      if (!signal?.aborted) {
-        setStatusError(formatStatusError(caught));
-      }
-    } finally {
-      if (!signal?.aborted) {
-        setLoadingStatus(false);
-      }
-    }
-  }, [retryLibrary]);
+    },
+    [activeAccountId, retryLibrary],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    getXConnectionStatus(controller.signal)
+    wasSyncingRef.current = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoadingStatus(true);
+    setStatus(null);
+    setStatusError(null);
+    getXConnectionStatus(controller.signal, activeAccountId)
       .then((next) => {
         if (cancelled) return;
         wasSyncingRef.current = next.syncInProgress;
@@ -118,7 +159,7 @@ export function XLibrary() {
       cancelled = true;
       controller.abort();
     };
-  }, []);
+  }, [activeAccountId]);
 
   useEffect(() => {
     if (!status?.syncInProgress) return;
@@ -142,11 +183,12 @@ export function XLibrary() {
   };
 
   const handleConnect = async () => {
+    if (isAltReadOnly) return;
     setActionBusy(true);
     setActionError(null);
     setActionMessage(null);
     try {
-      const authorizeUrl = await startXConnect();
+      const authorizeUrl = await startXConnect(mutationAccountId);
       window.location.assign(authorizeUrl);
     } catch (caught) {
       setActionBusy(false);
@@ -159,11 +201,12 @@ export function XLibrary() {
   };
 
   const handleSyncNow = async () => {
+    if (isAltReadOnly) return;
     setActionBusy(true);
     setActionError(null);
     setActionMessage(null);
     try {
-      const result = await syncXBookmarks();
+      const result = await syncXBookmarks(mutationAccountId);
       setActionMessage(
         result.newItems > 0
           ? `Synced ${result.newItems} new ${result.newItems === 1 ? "bookmark" : "bookmarks"}.`
@@ -201,18 +244,42 @@ export function XLibrary() {
     (!showStatusErrorCard ? statusError : null) ??
     (status?.lastSyncError ? `Last sync issue: ${status.lastSyncError}` : null);
 
+  const settingsHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/settings/x?accountId=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/settings/x";
+  const importHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/library?view=import&platform=x&account_id=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/library?view=import&platform=x";
+
   return (
     <div className="library">
       <header className="library-header">
         <div className="library-heading">
-          <p className="section-label">
-            X{status?.xUsername ? ` · @${status.xUsername}` : ""}
-          </p>
+          <div className="library-section-meta">
+            <p className="section-label">
+              X{status?.xUsername ? ` · @${status.xUsername}` : ""}
+            </p>
+            <PlatformAccountSwitcher
+              platform="x"
+              accounts={accountsState.accounts}
+              selectedAccount={accountsState.selectedAccount}
+              loading={accountsState.loading}
+              mutating={accountsState.mutating}
+              multiAccountEnabled={billing.multiAccountEnabled}
+              billingLoaded={billing.loaded}
+              mode="compact"
+              onSelectAccount={handleSelectAccount}
+              onAddAlt={accountsState.addAlt}
+              onAccountCreated={(created) => syncAccountIdInUrl(created.id)}
+            />
+          </div>
           <h1>{selectedCollection?.name ?? "Saved bookmarks"}</h1>
           {selectedCollection?.id === "other" && (
             <p className="library-heading-note">
               Bookmarks not in any collection.{" "}
-              <Link href="/settings/x" className="library-heading-note-link">
+              <Link href={settingsHref} className="library-heading-note-link">
                 Organize in Settings
               </Link>
             </p>
@@ -226,7 +293,7 @@ export function XLibrary() {
                 <Button
                   type="button"
                   size="sm"
-                  disabled={actionBusy}
+                  disabled={actionBusy || isAltReadOnly}
                   onClick={handleConnect}
                   className="import-primary-button"
                 >
@@ -237,12 +304,14 @@ export function XLibrary() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!status.canManualSync || isSyncing}
+                  disabled={!status.canManualSync || isSyncing || isAltReadOnly}
                   onClick={handleSyncNow}
                   title={
-                    cooldownLabel
-                      ? `Manual sync is limited to once every ${status.manualSyncCooldownHours} hours (available in ${cooldownLabel}).`
-                      : "Check X for new bookmarks"
+                    isAltReadOnly
+                      ? "Renew Saves Central Pro to sync this Alt account."
+                      : cooldownLabel
+                        ? `Manual sync is limited to once every ${status.manualSyncCooldownHours} hours (available in ${cooldownLabel}).`
+                        : "Check X for new bookmarks"
                   }
                 >
                   {isSyncing
@@ -268,6 +337,15 @@ export function XLibrary() {
           />
         </div>
       </header>
+
+      {isAltReadOnly && accountsState.selectedAccount ? (
+        <div className="library-banner-strip">
+          <AltReadOnlyBanner
+            accountLabel={accountsState.selectedAccount.label}
+            context="library"
+          />
+        </div>
+      ) : null}
 
       {hasSavedItems && <PlatformSearchBar search={search} />}
 
@@ -325,14 +403,27 @@ export function XLibrary() {
                   <strong>Other</strong> so you can organize them into custom
                   collections.
                 </p>
+                {isAltSelected && (
+                  <p className="x-alt-switch-note">
+                    Connecting an Alt X account: make sure you are signed into
+                    your second X account on <strong>x.com</strong> before
+                    clicking Connect.
+                  </p>
+                )}
                 <div className="import-actions">
                   <Button
                     type="button"
-                    disabled={actionBusy || status?.configured === false}
+                    disabled={
+                      actionBusy || status?.configured === false || isAltReadOnly
+                    }
                     onClick={handleConnect}
                     className="import-primary-button"
                   >
-                    {actionBusy ? "Redirecting to X…" : "Connect X account"}
+                    {actionBusy
+                      ? "Redirecting to X…"
+                      : isAltSelected && accountsState.selectedAccount
+                        ? `Connect X (${accountsState.selectedAccount.label})`
+                        : "Connect X account"}
                   </Button>
                 </div>
                 {status?.configured === false && (
@@ -379,9 +470,9 @@ export function XLibrary() {
                     : "Sync your X account from Import & sync to bring your bookmarks into your library."
                 }
                 emptyAction={
-                  library.loadingCollections ? undefined : (
+                  library.loadingCollections || isAltReadOnly ? undefined : (
                     <Link
-                      href="/library?view=import&platform=x"
+                      href={importHref}
                       className="landing-btn-primary landing-btn-sm"
                     >
                       Open Import &amp; sync

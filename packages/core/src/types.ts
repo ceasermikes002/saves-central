@@ -15,6 +15,8 @@ export type LibraryPlatform =
 
 export type PlatformFilter = "all" | LibraryPlatform;
 
+export type AccountSlot = "main" | "alt";
+
 export type CollectionSource = "import" | "manual" | "virtual";
 export type MembershipSource = "import" | "manual";
 
@@ -34,6 +36,23 @@ export interface MobileAuthResult {
   requiresVerification: boolean;
 }
 
+export interface PlatformAccount {
+  id: string;
+  platform: LibraryPlatform;
+  slot: AccountSlot;
+  label: string;
+  itemCount: number;
+  collectionCount: number;
+  createdAt: string;
+}
+
+export interface DeletePlatformAccountResult {
+  deletedAccountId: string;
+  platform: LibraryPlatform;
+  deletedItems: number;
+  deletedCollections: number;
+}
+
 export interface LibraryCollection {
   id: string;
   platform: LibraryPlatform;
@@ -42,6 +61,7 @@ export interface LibraryCollection {
   itemCount: number;
   importedItemCount: number;
   manualItemCount: number;
+  platformAccountId?: string | null;
 }
 
 export interface AllSavesCollectionRef {
@@ -87,6 +107,14 @@ export interface LibraryItem {
   isPrivate: boolean;
   alive: boolean;
   isVideo: boolean;
+  platformAccountId?: string | null;
+  accountSlot?: AccountSlot | null;
+  accountLabel?: string | null;
+}
+
+export interface CreateLibraryItemResult {
+  item: LibraryItem;
+  created: boolean;
 }
 
 export interface PlatformItemCounts {
@@ -142,6 +170,9 @@ export interface XConnectionStatus {
   totalSavedItems: number;
   autoSyncIntervalDays: number;
   manualSyncCooldownHours: number;
+  accountId?: string | null;
+  accountSlot?: AccountSlot | null;
+  accountLabel?: string | null;
 }
 
 export interface XSyncResult {
@@ -171,6 +202,7 @@ export interface AccountOverview {
   user: AuthUser;
   hasPassword: boolean;
   stats: AccountLibraryStats;
+  platformAccounts: PlatformAccount[];
 }
 
 export interface DeleteCollectionResult {
@@ -195,6 +227,7 @@ export interface ManualImportStatus {
   importedItems: number | null;
   importedCollections: number | null;
   totalSavedItems: number;
+  accountId?: string | null;
 }
 
 export type BillingPlan = "free" | "pro";
@@ -221,7 +254,8 @@ export type BillingFeature =
   | "mobile_share"
   | "ai_search"
   | "manual_collections"
-  | "mcp";
+  | "mcp"
+  | "multi_account";
 
 export interface BillingSubscriptionSummary {
   id: string;
@@ -246,6 +280,7 @@ export interface BillingEntitlements {
   mobileShareEnabled: boolean;
   mcpEnabled: boolean;
   xOauthEnabled: boolean;
+  multiAccountEnabled: boolean;
 }
 
 export interface BillingProviderAvailability {

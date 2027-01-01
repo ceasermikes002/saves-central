@@ -217,8 +217,10 @@ export interface PlatformSearchController {
  */
 export function usePlatformSearch(
   platform: LibraryPlatform,
+  accountId?: string | null,
 ): PlatformSearchController {
   const copy = PLATFORM_COPY[platform];
+  const normalizedAccountId = accountId?.trim() || undefined;
 
   const [searchMode, setSearchMode] = useState<PlatformSearchMode>("keyword");
   const [searchInput, setSearchInput] = useState("");
@@ -249,7 +251,7 @@ export function usePlatformSearch(
   const isShowingAiResults = isAiMode && aiResult !== null;
   const keywordRequestKey =
     !isAiMode && debouncedQuery
-      ? `${platform}:${debouncedQuery}:${page}:${reloadNonce}`
+      ? `${platform}:${normalizedAccountId ?? "main"}:${debouncedQuery}:${page}:${reloadNonce}`
       : null;
   const isFetching =
     keywordRequestKey !== null && resolvedRequestKey !== keywordRequestKey;
@@ -269,6 +271,26 @@ export function usePlatformSearch(
       abortActiveAiSearch();
     };
   }, [abortActiveAiSearch]);
+
+  // Clear active search state whenever the user switches between Main and Alt accounts
+  // so results from the previous account never flash under the newly selected account.
+  const prevAccountIdRef = useRef<string | undefined>(normalizedAccountId);
+  useEffect(() => {
+    if (prevAccountIdRef.current === normalizedAccountId) return;
+    prevAccountIdRef.current = normalizedAccountId;
+    abortActiveAiSearch();
+    setSearchInput("");
+    setDebouncedQuery("");
+    setPage(1);
+    setPageData(null);
+    setResolvedRequestKey(null);
+    setError(null);
+    setAiLoading(false);
+    setAiPendingQuery(null);
+    setAiResult(null);
+    setAiError(null);
+    setPreviewIndex(null);
+  }, [normalizedAccountId, abortActiveAiSearch]);
 
   // Debounce keyword search input (AI mode runs only on explicit submit).
   useEffect(() => {
@@ -297,6 +319,7 @@ export function usePlatformSearch(
 
     listAllSavedItems({
       platform,
+      accountId: normalizedAccountId,
       query: debouncedQuery,
       page,
       perPage: PLATFORM_SEARCH_PAGE_SIZE,
@@ -328,6 +351,7 @@ export function usePlatformSearch(
   }, [
     keywordRequestKey,
     platform,
+    normalizedAccountId,
     debouncedQuery,
     page,
     copy.itemPlural,
@@ -350,6 +374,7 @@ export function usePlatformSearch(
       aiSearchSavedItems({
         query: trimmed,
         platform,
+        accountId: normalizedAccountId,
         signal: controller.signal,
       })
         .then((result) => {
@@ -377,7 +402,13 @@ export function usePlatformSearch(
           }
         });
     },
-    [abortActiveAiSearch, applyAiSearchUsage, markAiQuotaExhausted, platform],
+    [
+      abortActiveAiSearch,
+      applyAiSearchUsage,
+      markAiQuotaExhausted,
+      platform,
+      normalizedAccountId,
+    ],
   );
 
   const activeItems = useMemo<AllSavesItem[]>(() => {

@@ -71,6 +71,10 @@ async function AuthenticatedLibrary({
       initialUser={session.user}
       initialViewParam={firstSearchParam(resolvedParams.view)}
       initialPlatformParam={firstSearchParam(resolvedParams.platform)}
+      initialAccountIdParam={
+        firstSearchParam(resolvedParams.account_id) ??
+        firstSearchParam(resolvedParams.accountId)
+      }
     />
   );
 }

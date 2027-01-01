@@ -1,4 +1,6 @@
 import type {
+  AccountScopedRequestOptions,
+  AiSearchOptions,
   AiSearchResult,
   AllSavesCollectionRef,
   AllSavesPage,
@@ -26,38 +28,46 @@ export async function listLibraryItems(
 export async function aiSearchItems(
   query: string,
   platform?: PlatformFilter,
-  signal?: AbortSignal,
+  signalOrOptions?: AbortSignal | AiSearchOptions,
 ): Promise<AiSearchResult> {
-  return savesCentralApi.library.aiSearch(query, platform, signal);
+  return savesCentralApi.library.aiSearch(query, platform, signalOrOptions);
 }
 
 export async function listCollections(
   platform: LibraryPlatform,
-  signal?: AbortSignal,
+  optionsOrSignal?: AbortSignal | AccountScopedRequestOptions | string,
 ): Promise<LibraryCollection[]> {
-  return savesCentralApi.collections.list(platform, signal);
+  return savesCentralApi.collections.list(platform, optionsOrSignal);
 }
 
 export async function createCollection(
   platform: LibraryPlatform,
   name: string,
+  accountId?: string,
 ): Promise<LibraryCollection> {
-  return savesCentralApi.collections.create(platform, name);
+  return savesCentralApi.collections.create(platform, name, accountId);
 }
 
 export async function renameCollection(
   platform: LibraryPlatform,
   collectionId: string,
   name: string,
+  accountId?: string,
 ): Promise<LibraryCollection> {
-  return savesCentralApi.collections.rename(platform, collectionId, name);
+  return savesCentralApi.collections.rename(
+    platform,
+    collectionId,
+    name,
+    accountId,
+  );
 }
 
 export async function deleteCollection(
   platform: LibraryPlatform,
   collectionId: string,
+  accountId?: string,
 ): Promise<DeleteCollectionResult> {
-  return savesCentralApi.collections.delete(platform, collectionId);
+  return savesCentralApi.collections.delete(platform, collectionId, accountId);
 }
 
 export async function listCollectionItems(
@@ -67,6 +77,7 @@ export async function listCollectionItems(
     page?: number;
     perPage?: number;
     query?: string;
+    accountId?: string;
     signal?: AbortSignal;
     collectionRef?: AllSavesCollectionRef;
   } = {},
@@ -74,11 +85,13 @@ export async function listCollectionItems(
   return savesCentralApi.collections.listItems(platform, collectionId, params);
 }
 
+export const getCollectionItems = listCollectionItems;
+
 export async function getManualImportStatus(
   platform: LibraryPlatform,
-  signal?: AbortSignal,
+  optionsOrSignal?: AbortSignal | AccountScopedRequestOptions | string,
 ): Promise<ManualImportStatus> {
-  return savesCentralApi.imports.getStatus(platform, signal);
+  return savesCentralApi.imports.getStatus(platform, optionsOrSignal);
 }
 
 export async function moveItemToCollection(
@@ -86,12 +99,14 @@ export async function moveItemToCollection(
   itemId: string,
   targetCollectionId: string,
   fromCollectionId = OTHER_COLLECTION_ID,
+  accountId?: string,
 ): Promise<void> {
   await savesCentralApi.collections.moveItem(
     platform,
     itemId,
     fromCollectionId,
     targetCollectionId,
+    accountId,
   );
 }
 
@@ -100,25 +115,38 @@ export async function removeItemFromCollection(
   platform: LibraryPlatform,
   collectionId: string,
   itemId: string,
+  accountId?: string,
 ): Promise<void> {
+  const search = new URLSearchParams({ platform });
+  if (accountId) {
+    search.set("account_id", accountId);
+  }
   await apiRequest(
-    `/api/v1/collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(itemId)}?platform=${encodeURIComponent(platform)}`,
+    `/api/v1/collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(itemId)}?${search.toString()}`,
     { method: "DELETE" },
   );
 }
 
-export async function getXConnectionStatus(): Promise<XConnectionStatus> {
-  return savesCentralApi.x.getStatus();
+export async function getXConnectionStatus(
+  optionsOrAccountId?: AbortSignal | AccountScopedRequestOptions | string,
+): Promise<XConnectionStatus> {
+  return savesCentralApi.x.getStatus(optionsOrAccountId);
 }
 
-export async function startXConnect(): Promise<{ authorizeUrl: string }> {
-  return savesCentralApi.x.startConnect("mobile", MOBILE_X_REDIRECT_URI);
+export async function startXConnect(
+  accountId?: string,
+): Promise<{ authorizeUrl: string }> {
+  return savesCentralApi.x.startConnect({
+    client: "mobile",
+    redirectUri: MOBILE_X_REDIRECT_URI,
+    accountId,
+  });
 }
 
-export async function triggerXSync(): Promise<XSyncResult> {
-  return savesCentralApi.x.syncNow();
+export async function triggerXSync(accountId?: string): Promise<XSyncResult> {
+  return savesCentralApi.x.syncNow(accountId);
 }
 
-export async function disconnectX(): Promise<void> {
-  return savesCentralApi.x.disconnect();
+export async function disconnectX(accountId?: string): Promise<void> {
+  return savesCentralApi.x.disconnect(accountId);
 }

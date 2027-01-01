@@ -200,6 +200,7 @@ async fn verifies_billing_entitlements_webhooks_sync_and_account_deletion() {
             assert_eq!(status_json["entitlements"]["mobile_share_enabled"], false);
             assert_eq!(status_json["entitlements"]["mcp_enabled"], false);
             assert_eq!(status_json["entitlements"]["x_oauth_enabled"], true);
+            assert_eq!(status_json["entitlements"]["multi_account_enabled"], false);
 
             // 3. Free user is blocked from POST /api/v1/items with 402 pro_required.
             let (status, _, body) = send_http_request(
@@ -306,6 +307,7 @@ async fn verifies_billing_entitlements_webhooks_sync_and_account_deletion() {
             assert_eq!(pro_status["subscription"]["provider"], "polar");
             assert_eq!(pro_status["entitlements"]["manual_collections_limit"], Value::Null);
             assert_eq!(pro_status["entitlements"]["mobile_share_enabled"], true);
+            assert_eq!(pro_status["entitlements"]["multi_account_enabled"], true);
 
             // Active Polar sub triggers 409 already_subscribed on checkout.
             let (status, _, body) = send_http_request(

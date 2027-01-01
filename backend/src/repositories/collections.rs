@@ -1,8 +1,11 @@
 //! PostgreSQL queries and transactional mutations for platform-scoped collections.
 
-use crate::platforms::instagram::collections::{
-    CollectionNameError, ItemCursor, decode_cursor, encode_cursor, escape_like_pattern,
-    validate_collection_name,
+use crate::{
+    platforms::instagram::collections::{
+        CollectionNameError, ItemCursor, decode_cursor, encode_cursor, escape_like_pattern,
+        validate_collection_name,
+    },
+    repositories::platform_accounts::account_collections_lock_key,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -27,6 +30,7 @@ pub fn parse_platform(raw: Option<&str>) -> Result<&'static str, RepoError> {
 
 /// Builds a per-user, per-platform advisory lock key shared between collection mutations and
 /// platform importers so concurrent writes never race on collection names or memberships.
+#[allow(dead_code)]
 pub fn platform_collections_lock_key(platform: &str, user_id: i64) -> String {
     format!("saves_central:{platform}_collections:{user_id}")
 }
@@ -38,7 +42,7 @@ pub fn user_manual_collections_quota_lock_key(user_id: i64) -> String {
 }
 
 /// Acquires the per-user transaction-scoped advisory lock that serializes manual collection
-/// quota checks and inserts. Always acquire this BEFORE `platform_collections_lock_key` to keep
+/// quota checks and inserts. Always acquire this BEFORE `account_collections_lock_key` to keep
 /// lock ordering strictly acyclic and deadlock-free.
 pub async fn acquire_manual_collection_quota_lock(
     conn: &mut sqlx::PgConnection,
@@ -62,6 +66,7 @@ pub const MAX_BULK_MOVE_ITEMS: usize = 500;
 #[derive(sqlx::FromRow, Serialize)]
 pub struct CollectionSummary {
     pub id: String,
+    pub platform_account_id: Uuid,
     pub name: String,
     pub source_name: String,
     pub source: String,
@@ -206,17 +211,20 @@ impl From<CollectionNameError> for RepoError {
     }
 }
 
-/// Lists collections for `platform` with total, imported, and manual item counts.
+/// Lists collections for `(platform, account_id)` with total, imported, and manual item counts.
 ///
-/// The synthetic `"Other"` collection is included only when at least one unassigned post exists.
+/// The synthetic `"Other"` collection is included only when at least one unassigned post exists
+/// in `account_id`.
 pub async fn list_collections(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
 ) -> Result<Vec<CollectionSummary>, RepoError> {
     let mut rows = sqlx::query_as::<_, CollectionSummary>(
         r#"
         SELECT c.id::text AS id,
+               c.platform_account_id,
                c.name,
                c.source_name,
                c.source,
@@ -227,13 +235,16 @@ pub async fn list_collections(
                COUNT(sic.saved_item_id) FILTER (WHERE sic.source = 'manual') AS manual_item_count
         FROM collections c
         LEFT JOIN saved_item_collections sic ON sic.collection_id = c.id
-        WHERE c.user_id = $1 AND c.platform = $2
+        WHERE c.user_id = $1
+          AND c.platform = $2
+          AND c.platform_account_id = $3
         GROUP BY c.id
         ORDER BY c.name
         "#,
     )
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_all(pool)
     .await?;
 
@@ -243,6 +254,7 @@ pub async fn list_collections(
         FROM saved_items si
         WHERE si.user_id = $1
           AND si.platform = $2
+          AND si.platform_account_id = $3
           AND NOT EXISTS (
               SELECT 1
               FROM saved_item_collections sic
@@ -252,12 +264,14 @@ pub async fn list_collections(
     )
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_one(pool)
     .await?;
 
     if other_item_count > 0 {
         rows.push(CollectionSummary {
             id: OTHER_COLLECTION_ID.to_owned(),
+            platform_account_id: account_id,
             name: "Other".to_owned(),
             source_name: "Other".to_owned(),
             source: "virtual".to_owned(),
@@ -272,11 +286,13 @@ pub async fn list_collections(
     Ok(rows)
 }
 
-/// Fetches a page (offset or keyset cursor) of saved posts in a collection or `"other"`.
+/// Fetches a page (offset or keyset cursor) of saved posts in a collection or `"other"` scoped
+/// strictly to `account_id`.
 pub async fn get_collection_items(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
     id: &str,
     params: CollectionItemsParams,
 ) -> Result<CollectionItemsResponse, RepoError> {
@@ -354,25 +370,27 @@ pub async fn get_collection_items(
             FROM saved_items si
             WHERE si.user_id = $1
               AND si.platform = $2
+              AND si.platform_account_id = $3
               AND NOT EXISTS (
                   SELECT 1 FROM saved_item_collections sic
                   WHERE sic.saved_item_id = si.id
               )
               AND (
-                  $3::text IS NULL
-                  OR fold_search_text(si.caption) ILIKE fold_search_text($3) ESCAPE '\'
-                  OR fold_search_text(si.title) ILIKE fold_search_text($3) ESCAPE '\'
-                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($3) ESCAPE '\'
-                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($3) ESCAPE '\'
+                  $4::text IS NULL
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($4) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($4) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($4) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($4) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE fold_search_text(tag) ILIKE fold_search_text($3) ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($4) ESCAPE '\'
                   )
               )
             "#,
         )
         .bind(user_id)
         .bind(platform)
+        .bind(account_id)
         .bind(&search_pattern)
         .fetch_one(pool)
         .await?;
@@ -385,36 +403,38 @@ pub async fn get_collection_items(
             FROM saved_items si
             WHERE si.user_id = $1
               AND si.platform = $2
+              AND si.platform_account_id = $3
               AND NOT EXISTS (
                   SELECT 1 FROM saved_item_collections sic
                   WHERE sic.saved_item_id = si.id
               )
               AND (
-                  $3::text IS NULL
-                  OR fold_search_text(si.caption) ILIKE fold_search_text($3) ESCAPE '\'
-                  OR fold_search_text(si.title) ILIKE fold_search_text($3) ESCAPE '\'
-                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($3) ESCAPE '\'
-                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($3) ESCAPE '\'
+                  $4::text IS NULL
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($4) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($4) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($4) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($4) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE fold_search_text(tag) ILIKE fold_search_text($3) ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($4) ESCAPE '\'
                   )
               )
               AND (
-                  NOT $4
-                  OR ($5 AND (
-                      si.saved_at < $6
-                      OR (si.saved_at = $6 AND si.id > $7)
+                  NOT $5
+                  OR ($6 AND (
+                      si.saved_at < $7
+                      OR (si.saved_at = $7 AND si.id > $8)
                       OR si.saved_at IS NULL
                   ))
-                  OR (NOT $5 AND si.saved_at IS NULL AND si.id > $7)
+                  OR (NOT $6 AND si.saved_at IS NULL AND si.id > $8)
               )
             ORDER BY si.saved_at DESC NULLS LAST, si.id ASC
-            LIMIT $8 OFFSET $9
+            LIMIT $9 OFFSET $10
             "#,
         )
         .bind(user_id)
         .bind(platform)
+        .bind(account_id)
         .bind(&search_pattern)
         .bind(has_cursor)
         .bind(cursor_has_ts)
@@ -444,13 +464,17 @@ pub async fn get_collection_items(
                    COUNT(sic.saved_item_id) FILTER (WHERE sic.source = 'manual') AS manual_item_count
             FROM collections c
             LEFT JOIN saved_item_collections sic ON sic.collection_id = c.id
-            WHERE c.id = $1 AND c.user_id = $2 AND c.platform = $3
+            WHERE c.id = $1
+              AND c.user_id = $2
+              AND c.platform = $3
+              AND c.platform_account_id = $4
             GROUP BY c.id
             "#,
         )
         .bind(collection_id)
         .bind(user_id)
         .bind(platform)
+        .bind(account_id)
         .fetch_optional(pool)
         .await?
         .ok_or_else(|| RepoError::NotFound("Collection not found".to_owned()))?;
@@ -463,16 +487,17 @@ pub async fn get_collection_items(
                 ON sic.saved_item_id = si.id AND sic.collection_id = $1
             WHERE si.user_id = $2
               AND si.platform = $3
-              AND ($4::text IS NULL OR sic.source = $4)
+              AND si.platform_account_id = $4
+              AND ($5::text IS NULL OR sic.source = $5)
               AND (
-                  $5::text IS NULL
-                  OR fold_search_text(si.caption) ILIKE fold_search_text($5) ESCAPE '\'
-                  OR fold_search_text(si.title) ILIKE fold_search_text($5) ESCAPE '\'
-                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($5) ESCAPE '\'
-                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($5) ESCAPE '\'
+                  $6::text IS NULL
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($6) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($6) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($6) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($6) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE fold_search_text(tag) ILIKE fold_search_text($5) ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($6) ESCAPE '\'
                   )
               )
             "#,
@@ -480,6 +505,7 @@ pub async fn get_collection_items(
         .bind(collection_id)
         .bind(user_id)
         .bind(platform)
+        .bind(account_id)
         .bind(&source_filter)
         .bind(&search_pattern)
         .fetch_one(pool)
@@ -495,34 +521,36 @@ pub async fn get_collection_items(
                 ON sic.saved_item_id = si.id AND sic.collection_id = $1
             WHERE si.user_id = $2
               AND si.platform = $3
-              AND ($4::text IS NULL OR sic.source = $4)
+              AND si.platform_account_id = $4
+              AND ($5::text IS NULL OR sic.source = $5)
               AND (
-                  $5::text IS NULL
-                  OR fold_search_text(si.caption) ILIKE fold_search_text($5) ESCAPE '\'
-                  OR fold_search_text(si.title) ILIKE fold_search_text($5) ESCAPE '\'
-                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($5) ESCAPE '\'
-                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($5) ESCAPE '\'
+                  $6::text IS NULL
+                  OR fold_search_text(si.caption) ILIKE fold_search_text($6) ESCAPE '\'
+                  OR fold_search_text(si.title) ILIKE fold_search_text($6) ESCAPE '\'
+                  OR fold_search_text(si.owner_name) ILIKE fold_search_text($6) ESCAPE '\'
+                  OR fold_search_text(si.owner_username) ILIKE fold_search_text($6) ESCAPE '\'
                   OR EXISTS (
                       SELECT 1 FROM unnest(si.hashtags) AS tag
-                      WHERE fold_search_text(tag) ILIKE fold_search_text($5) ESCAPE '\'
+                      WHERE fold_search_text(tag) ILIKE fold_search_text($6) ESCAPE '\'
                   )
               )
               AND (
-                  NOT $6
-                  OR ($7 AND (
-                      si.saved_at < $8
-                      OR (si.saved_at = $8 AND si.id > $9)
+                  NOT $7
+                  OR ($8 AND (
+                      si.saved_at < $9
+                      OR (si.saved_at = $9 AND si.id > $10)
                       OR si.saved_at IS NULL
                   ))
-                  OR (NOT $7 AND si.saved_at IS NULL AND si.id > $9)
+                  OR (NOT $8 AND si.saved_at IS NULL AND si.id > $10)
               )
             ORDER BY si.saved_at DESC NULLS LAST, si.id ASC
-            LIMIT $10 OFFSET $11
+            LIMIT $11 OFFSET $12
             "#,
         )
         .bind(collection_id)
         .bind(user_id)
         .bind(platform)
+        .bind(account_id)
         .bind(&source_filter)
         .bind(&search_pattern)
         .bind(has_cursor)
@@ -569,25 +597,27 @@ pub async fn get_collection_items(
     })
 }
 
-/// Creates a new manual collection for `platform` inside an active transaction after enforcing
-/// emoji and near-duplicate checks.
+/// Creates a new manual collection for `(platform, account_id)` inside an active transaction
+/// after enforcing emoji and near-duplicate checks strictly within `account_id`.
 pub async fn create_manual_collection_in_tx(
     conn: &mut sqlx::PgConnection,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
     raw_name: &str,
 ) -> Result<CollectionSummary, RepoError> {
-    let lock_key = platform_collections_lock_key(platform, user_id);
+    let lock_key = account_collections_lock_key(platform, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *conn)
         .await?;
 
     let existing_names: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM collections WHERE user_id = $1 AND platform = $2 ORDER BY name",
+        "SELECT name FROM collections WHERE user_id = $1 AND platform = $2 AND platform_account_id = $3 ORDER BY name",
     )
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_all(&mut *conn)
     .await?;
 
@@ -596,22 +626,31 @@ pub async fn create_manual_collection_in_tx(
 
     sqlx::query(
         r#"
-        INSERT INTO collections (id, user_id, platform, name, source, source_name, raw_data)
-        VALUES ($1, $2, $3, $4, 'manual', $4, $5)
+        INSERT INTO collections (id, user_id, platform, platform_account_id, name, source, source_name, raw_data)
+        VALUES ($1, $2, $3, $4, $5, 'manual', $5, $6)
         "#,
     )
     .bind(id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .bind(&clean_name)
     .bind(json!({}))
     .execute(&mut *conn)
     .await?;
 
-    tracing::info!(user_id, platform, collection_id = %id, name = %clean_name, "Created manual collection");
+    tracing::info!(
+        user_id,
+        platform,
+        %account_id,
+        collection_id = %id,
+        name = %clean_name,
+        "Created manual collection"
+    );
 
     Ok(CollectionSummary {
         id: id.to_string(),
+        platform_account_id: account_id,
         name: clean_name.clone(),
         source_name: clean_name,
         source: "manual".to_owned(),
@@ -623,11 +662,12 @@ pub async fn create_manual_collection_in_tx(
     })
 }
 
-/// Renames a manual collection. Imported collections and `"other"` cannot be renamed.
+/// Renames a manual collection within `account_id`. Imported collections and `"other"` cannot be renamed.
 pub async fn rename_manual_collection(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
     id: &str,
     raw_name: &str,
 ) -> Result<CollectionSummary, RepoError> {
@@ -640,18 +680,19 @@ pub async fn rename_manual_collection(
         .map_err(|_| RepoError::BadRequest("Collection ID must be a UUID".to_owned()))?;
 
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(platform, user_id);
+    let lock_key = account_collections_lock_key(platform, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let source: Option<String> = sqlx::query_scalar(
-        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3",
+        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3 AND platform_account_id = $4",
     )
     .bind(collection_id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_optional(&mut *transaction)
     .await?;
 
@@ -663,10 +704,11 @@ pub async fn rename_manual_collection(
     }
 
     let other_names: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM collections WHERE user_id = $1 AND platform = $2 AND id <> $3 ORDER BY name",
+        "SELECT name FROM collections WHERE user_id = $1 AND platform = $2 AND platform_account_id = $3 AND id <> $4 ORDER BY name",
     )
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .bind(collection_id)
     .fetch_all(&mut *transaction)
     .await?;
@@ -676,15 +718,16 @@ pub async fn rename_manual_collection(
     sqlx::query(
         r#"
         UPDATE collections
-        SET name = $4,
-            source_name = $4,
+        SET name = $5,
+            source_name = $5,
             updated_at = NOW()
-        WHERE id = $1 AND user_id = $2 AND platform = $3
+        WHERE id = $1 AND user_id = $2 AND platform = $3 AND platform_account_id = $4
         "#,
     )
     .bind(collection_id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .bind(&clean_name)
     .execute(&mut *transaction)
     .await?;
@@ -692,6 +735,7 @@ pub async fn rename_manual_collection(
     let summary = sqlx::query_as::<_, CollectionSummary>(
         r#"
         SELECT c.id::text AS id,
+               c.platform_account_id,
                c.name,
                c.source_name,
                c.source,
@@ -702,26 +746,32 @@ pub async fn rename_manual_collection(
                COUNT(sic.saved_item_id) FILTER (WHERE sic.source = 'manual') AS manual_item_count
         FROM collections c
         LEFT JOIN saved_item_collections sic ON sic.collection_id = c.id
-        WHERE c.id = $1 AND c.user_id = $2 AND c.platform = $3
+        WHERE c.id = $1
+          AND c.user_id = $2
+          AND c.platform = $3
+          AND c.platform_account_id = $4
         GROUP BY c.id
         "#,
     )
     .bind(collection_id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_one(&mut *transaction)
     .await?;
 
     transaction.commit().await?;
-    tracing::info!(user_id, platform, %collection_id, name = %clean_name, "Renamed manual collection");
+    tracing::info!(user_id, platform, %account_id, %collection_id, name = %clean_name, "Renamed manual collection");
     Ok(summary)
 }
 
-/// Deletes a manual collection, cascading its memberships so orphaned posts return to `"Other"`.
+/// Deletes a manual collection within `account_id`, cascading its memberships so orphaned posts
+/// return to `"Other"`.
 pub async fn delete_manual_collection(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
     id: &str,
 ) -> Result<DeleteCollectionResult, RepoError> {
     if id == OTHER_COLLECTION_ID {
@@ -733,18 +783,19 @@ pub async fn delete_manual_collection(
         .map_err(|_| RepoError::BadRequest("Collection ID must be a UUID".to_owned()))?;
 
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(platform, user_id);
+    let lock_key = account_collections_lock_key(platform, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let source: Option<String> = sqlx::query_scalar(
-        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3",
+        "SELECT source FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3 AND platform_account_id = $4",
     )
     .bind(collection_id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_optional(&mut *transaction)
     .await?;
 
@@ -772,26 +823,38 @@ pub async fn delete_manual_collection(
     .fetch_one(&mut *transaction)
     .await?;
 
-    sqlx::query("DELETE FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3")
-        .bind(collection_id)
-        .bind(user_id)
-        .bind(platform)
-        .execute(&mut *transaction)
-        .await?;
+    sqlx::query(
+        "DELETE FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3 AND platform_account_id = $4",
+    )
+    .bind(collection_id)
+    .bind(user_id)
+    .bind(platform)
+    .bind(account_id)
+    .execute(&mut *transaction)
+    .await?;
 
     transaction.commit().await?;
-    tracing::info!(user_id, platform, %collection_id, returned_to_other_count, "Deleted manual collection");
+    tracing::info!(
+        user_id,
+        platform,
+        %account_id,
+        %collection_id,
+        returned_to_other_count,
+        "Deleted manual collection"
+    );
     Ok(DeleteCollectionResult {
         deleted_collection_id: collection_id,
         returned_to_other_count,
     })
 }
 
-/// Moves one or more unassigned (`"Other"`) posts into `target_id` atomically.
+/// Moves one or more unassigned (`"Other"`) posts into `target_id` atomically, strictly requiring
+/// both the target collection and every item to belong to `account_id`.
 pub async fn move_unassigned_items(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
     target_id_str: &str,
     item_ids: Vec<Uuid>,
 ) -> Result<MoveItemsResult, RepoError> {
@@ -821,29 +884,33 @@ pub async fn move_unassigned_items(
     }
 
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(platform, user_id);
+    let lock_key = account_collections_lock_key(platform, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let target_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3)",
+        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3 AND platform_account_id = $4)",
     )
     .bind(target_id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_one(&mut *transaction)
     .await?;
     if !target_exists {
         return Err(RepoError::NotFound("Target collection not found".to_owned()));
     }
 
+    // Require every item to belong to the exact same (user_id, platform, platform_account_id) so
+    // items can never cross between Main and Alt sub-accounts.
     let existing_item_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform = $2 AND id = ANY($3)",
+        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform = $2 AND platform_account_id = $3 AND id = ANY($4)",
     )
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .bind(&deduped_ids)
     .fetch_one(&mut *transaction)
     .await?;
@@ -882,6 +949,7 @@ pub async fn move_unassigned_items(
     tracing::info!(
         user_id,
         platform,
+        %account_id,
         collection_id = %target_id,
         moved_count = deduped_ids.len(),
         "Moved unassigned items into collection"
@@ -893,11 +961,13 @@ pub async fn move_unassigned_items(
     })
 }
 
-/// Undoes a manual collection assignment, returning the post to `"Other"` if it has no other collections.
+/// Undoes a manual collection assignment within `account_id`, returning the post to `"Other"` if
+/// it has no other collections.
 pub async fn undo_manual_item_move(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
     collection_id_str: &str,
     item_id: Uuid,
 ) -> Result<UndoItemMoveResult, RepoError> {
@@ -910,7 +980,7 @@ pub async fn undo_manual_item_move(
         .map_err(|_| RepoError::BadRequest("Collection ID must be a UUID".to_owned()))?;
 
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(platform, user_id);
+    let lock_key = account_collections_lock_key(platform, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
@@ -925,12 +995,16 @@ pub async fn undo_manual_item_move(
         WHERE c.user_id = $1
           AND si.user_id = $1
           AND c.platform = $2
-          AND sic.collection_id = $3
-          AND sic.saved_item_id = $4
+          AND si.platform = $2
+          AND c.platform_account_id = $3
+          AND si.platform_account_id = $3
+          AND sic.collection_id = $4
+          AND sic.saved_item_id = $5
         "#,
     )
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .bind(collection_id)
     .bind(item_id)
     .fetch_optional(&mut *transaction)
@@ -958,7 +1032,7 @@ pub async fn undo_manual_item_move(
     .await?;
 
     transaction.commit().await?;
-    tracing::info!(user_id, platform, %collection_id, %item_id, "Undid manual collection assignment");
+    tracing::info!(user_id, platform, %account_id, %collection_id, %item_id, "Undid manual collection assignment");
     Ok(UndoItemMoveResult {
         collection_id,
         item_id,
@@ -966,11 +1040,13 @@ pub async fn undo_manual_item_move(
     })
 }
 
-/// Moves a manually-assigned item from one collection to a different single collection.
+/// Moves a manually-assigned item from one collection to a different collection within the same
+/// `account_id`.
 pub async fn reassign_manual_item(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
     item_id: Uuid,
     from_collection_id: Uuid,
     to_collection_id: Uuid,
@@ -982,18 +1058,19 @@ pub async fn reassign_manual_item(
     }
 
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(platform, user_id);
+    let lock_key = account_collections_lock_key(platform, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     let target_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3)",
+        "SELECT EXISTS(SELECT 1 FROM collections WHERE id = $1 AND user_id = $2 AND platform = $3 AND platform_account_id = $4)",
     )
     .bind(to_collection_id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .fetch_one(&mut *transaction)
     .await?;
     if !target_exists {
@@ -1009,12 +1086,16 @@ pub async fn reassign_manual_item(
         WHERE c.user_id = $1
           AND si.user_id = $1
           AND c.platform = $2
-          AND sic.collection_id = $3
-          AND sic.saved_item_id = $4
+          AND si.platform = $2
+          AND c.platform_account_id = $3
+          AND si.platform_account_id = $3
+          AND sic.collection_id = $4
+          AND sic.saved_item_id = $5
         "#,
     )
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .bind(from_collection_id)
     .bind(item_id)
     .fetch_optional(&mut *transaction)
@@ -1076,6 +1157,7 @@ pub async fn reassign_manual_item(
     tracing::info!(
         user_id,
         platform,
+        %account_id,
         %item_id,
         %from_collection_id,
         %to_collection_id,

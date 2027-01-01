@@ -1,16 +1,17 @@
-import {
-  isRecord,
-  parseLibraryItem,
-  type LibraryItem,
-  type LibraryPlatform,
+import type {
+  AccountSlot,
+  LibraryItem,
+  LibraryPlatform,
 } from "@saves-central/core";
-import { apiRequest } from "./client";
+import { savesCentralApi } from "./client";
 
 export interface QuickSaveUrlInput {
   url: string;
   collectionId?: string | null;
   caption?: string | null;
   title?: string | null;
+  accountId?: string;
+  accountSlot?: AccountSlot;
 }
 
 export interface QuickSaveUrlResult {
@@ -193,22 +194,14 @@ export async function quickSaveUrl(
     throw new Error("Enter a valid http:// or https:// URL to save.");
   }
 
-  const raw = await apiRequest("/api/v1/items", {
-    method: "POST",
-    body: {
-      url: normalizedUrl,
-      collection_id: input.collectionId ?? null,
-      caption: input.caption?.trim() ? input.caption.trim() : null,
-      title: input.title?.trim() ? input.title.trim() : null,
-    },
+  return savesCentralApi.library.createItem({
+    url: normalizedUrl,
+    collectionId: input.collectionId ?? null,
+    caption: input.caption?.trim() ? input.caption.trim() : null,
+    title: input.title?.trim() ? input.title.trim() : null,
+    accountId: input.accountId,
+    accountSlot: input.accountSlot,
   });
-
-  if (!isRecord(raw) || !raw.item) {
-    throw new Error("The quick-save response was invalid.");
-  }
-
-  return {
-    item: parseLibraryItem(raw.item),
-    created: raw.created !== false,
-  };
 }
+
+export const saveSharedLink = quickSaveUrl;

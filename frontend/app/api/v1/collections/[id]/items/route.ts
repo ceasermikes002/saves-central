@@ -1,25 +1,33 @@
-import { proxyToBackend } from "../../../../../lib/server/backend-proxy";
+import {
+  buildForwardedQuery,
+  proxyToBackend,
+} from "../../../../../lib/server/backend-proxy";
+
+const GET_QUERY_KEYS = [
+  "page",
+  "per_page",
+  "platform",
+  "account_id",
+  "cursor",
+  "source",
+  "q",
+] as const;
+
+const POST_QUERY_KEYS = ["platform", "account_id"] as const;
 
 export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
-  const query = new URL(request.url).searchParams;
-  const forwarded = new URLSearchParams({
-    page: query.get("page") ?? "1",
-    per_page: query.get("per_page") ?? "20",
+  const suffix = buildForwardedQuery(request, GET_QUERY_KEYS, {
+    page: "1",
+    per_page: "20",
   });
-  for (const key of ["platform", "cursor", "source", "q"] as const) {
-    const value = query.get(key);
-    if (value) {
-      forwarded.set(key, value);
-    }
-  }
 
   return proxyToBackend(
     request,
-    `/api/v1/collections/${encodeURIComponent(id)}/items?${forwarded.toString()}`,
+    `/api/v1/collections/${encodeURIComponent(id)}/items${suffix}`,
     {
       method: "GET",
       unavailableMessage: "The collections backend is unavailable.",
@@ -32,8 +40,7 @@ export async function POST(
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
-  const platform = new URL(request.url).searchParams.get("platform");
-  const suffix = platform ? `?platform=${encodeURIComponent(platform)}` : "";
+  const suffix = buildForwardedQuery(request, POST_QUERY_KEYS);
 
   return proxyToBackend(
     request,

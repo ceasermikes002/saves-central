@@ -3,6 +3,7 @@
 use crate::{
     error::ApiError,
     platforms,
+    repositories::platform_accounts::resolve_platform_account,
     routes::{AppState, PlatformQuery, no_store_headers},
 };
 use axum::{
@@ -18,11 +19,12 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Result and status fields for an Instagram import batch.
+/// Result and status fields for an import batch.
 #[derive(Serialize)]
 pub(crate) struct BatchResponse {
     pub(crate) id: Uuid,
     pub(crate) platform: String,
+    pub(crate) account_id: Uuid,
     pub(crate) status: String,
     pub(crate) total_items: Option<i32>,
     pub(crate) total_collections: Option<i32>,
@@ -34,13 +36,14 @@ pub(crate) struct BatchResponse {
     pub(crate) completed_at: Option<DateTime<Utc>>,
 }
 
-/// Summary of the most recent completed manual upload for a platform.
+/// Summary of the most recent completed manual upload for a platform account.
 ///
 /// Used by the frontend to show how long ago the user last imported manually
 /// uploaded exports (such as Instagram JSON exports) without pushing notifications.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ManualImportStatusResponse {
     pub(crate) platform: String,
+    pub(crate) account_id: Uuid,
     pub(crate) has_import: bool,
     pub(crate) last_batch_id: Option<Uuid>,
     pub(crate) last_imported_at: Option<DateTime<Utc>>,
@@ -67,7 +70,7 @@ fn parse_manual_import_platform(raw: Option<&str>) -> Result<&'static str, ApiEr
 }
 
 /// Reads the user's latest completed manual upload (`trigger_source = 'upload'`) and current
-/// saved-item count for `platform` in a single round-trip.
+/// saved-item count for `(platform, account_id)` in a single round-trip.
 ///
 /// Failed or in-progress batches are intentionally ignored so a failed retry never hides when
 /// the user's library was last successfully refreshed.
@@ -75,6 +78,7 @@ async fn fetch_manual_import_status(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
 ) -> Result<ManualImportStatusResponse, sqlx::Error> {
     let row = sqlx::query_as::<
         _,
@@ -95,14 +99,14 @@ async fn fetch_manual_import_status(
             (
                 SELECT COUNT(*)
                 FROM saved_items si
-                WHERE si.user_id = $1 AND si.platform = $2
+                WHERE si.user_id = $1 AND si.platform_account_id = $2
             ) AS total_saved_items
         FROM (SELECT 1) AS anchor
         LEFT JOIN LATERAL (
             SELECT id, completed_at, started_at, imported_items, imported_collections
             FROM import_batches
             WHERE user_id = $1
-              AND platform = $2
+              AND platform_account_id = $2
               AND status = 'completed'
               AND trigger_source = 'upload'
             ORDER BY completed_at DESC NULLS LAST, started_at DESC
@@ -111,12 +115,13 @@ async fn fetch_manual_import_status(
         "#,
     )
     .bind(user_id)
-    .bind(platform)
+    .bind(account_id)
     .fetch_one(pool)
     .await?;
 
     Ok(ManualImportStatusResponse {
         platform: platform.to_owned(),
+        account_id,
         has_import: row.0.is_some(),
         last_batch_id: row.0,
         last_imported_at: row.1,
@@ -126,27 +131,33 @@ async fn fetch_manual_import_status(
     })
 }
 
-/// Creates a processing batch owned by `user_id` for a manual platform export.
+/// Creates a processing batch owned by `user_id` for a manual platform account export.
 pub(crate) async fn create_batch_for_platform(
     pool: &PgPool,
     user_id: i64,
     platform: &str,
+    account_id: Uuid,
 ) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO import_batches (id, user_id, platform, status) VALUES ($1, $2, $3, 'processing')",
+        "INSERT INTO import_batches (id, user_id, platform, platform_account_id, status) VALUES ($1, $2, $3, $4, 'processing')",
     )
     .bind(id)
     .bind(user_id)
     .bind(platform)
+    .bind(account_id)
     .execute(pool)
     .await?;
     Ok(id)
 }
 
 /// Creates a processing batch owned by `user_id` before an Instagram import is parsed.
-pub(crate) async fn create_batch(pool: &PgPool, user_id: i64) -> Result<Uuid, sqlx::Error> {
-    create_batch_for_platform(pool, user_id, "instagram").await
+pub(crate) async fn create_batch(
+    pool: &PgPool,
+    user_id: i64,
+    account_id: Uuid,
+) -> Result<Uuid, sqlx::Error> {
+    create_batch_for_platform(pool, user_id, "instagram", account_id).await
 }
 
 /// Marks an import batch owned by `user_id` as failed and stores its error message.
@@ -174,6 +185,7 @@ async fn fetch_batch(pool: &PgPool, user_id: i64, id: Uuid) -> Result<BatchRespo
         (
             Uuid,
             String,
+            Uuid,
             String,
             Option<i32>,
             Option<i32>,
@@ -186,7 +198,7 @@ async fn fetch_batch(pool: &PgPool, user_id: i64, id: Uuid) -> Result<BatchRespo
         ),
     >(
         r#"
-        SELECT id, platform, status, total_items, total_collections,
+        SELECT id, platform, platform_account_id, status, total_items, total_collections,
                imported_items, imported_collections, discrepancies,
                error_message, started_at, completed_at
         FROM import_batches
@@ -208,15 +220,16 @@ async fn fetch_batch(pool: &PgPool, user_id: i64, id: Uuid) -> Result<BatchRespo
     Ok(BatchResponse {
         id: row.0,
         platform: row.1,
-        status: row.2,
-        total_items: row.3,
-        total_collections: row.4,
-        imported_items: row.5,
-        imported_collections: row.6,
-        discrepancies: row.7.as_array().cloned().unwrap_or_default(),
-        error_message: row.8,
-        started_at: row.9,
-        completed_at: row.10,
+        account_id: row.2,
+        status: row.3,
+        total_items: row.4,
+        total_collections: row.5,
+        imported_items: row.6,
+        imported_collections: row.7,
+        discrepancies: row.8.as_array().cloned().unwrap_or_default(),
+        error_message: row.9,
+        started_at: row.10,
+        completed_at: row.11,
     })
 }
 
@@ -224,17 +237,27 @@ async fn fetch_batch(pool: &PgPool, user_id: i64, id: Uuid) -> Result<BatchRespo
 pub(crate) async fn import_instagram(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
     mut multipart: Multipart,
 ) -> Result<Json<BatchResponse>, ApiError> {
     let user_id = user.id;
-    let batch_id = create_batch(&state.pool, user_id).await.map_err(|error| {
-        tracing::error!(user_id, error = %error, "Failed to create import batch");
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not create import batch",
-        )
-    })?;
-    tracing::info!(user_id, %batch_id, "Started Instagram import batch");
+    let account =
+        resolve_platform_account(&state.pool, user_id, "instagram", query.account_id).await?;
+    state
+        .billing
+        .require_account_write_entitlement(&state.pool, user_id, &account.slot)
+        .await?;
+
+    let batch_id = create_batch(&state.pool, user_id, account.id)
+        .await
+        .map_err(|error| {
+            tracing::error!(user_id, account_id = %account.id, error = %error, "Failed to create import batch");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not create import batch",
+            )
+        })?;
+    tracing::info!(user_id, account_id = %account.id, %batch_id, "Started Instagram import batch");
 
     let mut saved_posts = None;
     let mut saved_collections = None;
@@ -351,7 +374,8 @@ pub(crate) async fn import_instagram(
     };
 
     if let Err(error) =
-        platforms::instagram::importer::persist(&state.pool, user_id, batch_id, import).await
+        platforms::instagram::importer::persist(&state.pool, user_id, account.id, batch_id, import)
+            .await
     {
         tracing::error!(user_id, %batch_id, error = %error, "Failed to persist Instagram import");
         let message = format!("Could not persist Instagram import: {error}");
@@ -379,19 +403,27 @@ pub(crate) async fn import_instagram(
 pub(crate) async fn import_youtube(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
     mut multipart: Multipart,
 ) -> Result<Json<BatchResponse>, ApiError> {
     let user_id = user.id;
-    let batch_id = create_batch_for_platform(&state.pool, user_id, "youtube")
+    let account =
+        resolve_platform_account(&state.pool, user_id, "youtube", query.account_id).await?;
+    state
+        .billing
+        .require_account_write_entitlement(&state.pool, user_id, &account.slot)
+        .await?;
+
+    let batch_id = create_batch_for_platform(&state.pool, user_id, "youtube", account.id)
         .await
         .map_err(|error| {
-            tracing::error!(user_id, error = %error, "Failed to create YouTube import batch");
+            tracing::error!(user_id, account_id = %account.id, error = %error, "Failed to create YouTube import batch");
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Could not create import batch",
             )
         })?;
-    tracing::info!(user_id, %batch_id, "Started YouTube import batch");
+    tracing::info!(user_id, account_id = %account.id, %batch_id, "Started YouTube import batch");
 
     const MAX_YOUTUBE_FILES: usize = 200;
     let mut uploaded_files: Vec<platforms::youtube::model::UploadedCsvFile> = Vec::new();
@@ -515,6 +547,7 @@ pub(crate) async fn import_youtube(
     let already_titled = platforms::youtube::oembed::load_already_titled_video_ids(
         &state.pool,
         user_id,
+        account.id,
         &identity_keys,
     )
     .await
@@ -524,6 +557,7 @@ pub(crate) async fn import_youtube(
             .await;
     tracing::info!(
         user_id,
+        account_id = %account.id,
         %batch_id,
         enriched,
         already_titled = already_titled.len(),
@@ -531,7 +565,8 @@ pub(crate) async fn import_youtube(
     );
 
     if let Err(error) =
-        platforms::youtube::importer::persist(&state.pool, user_id, batch_id, import).await
+        platforms::youtube::importer::persist(&state.pool, user_id, account.id, batch_id, import)
+            .await
     {
         tracing::error!(user_id, %batch_id, error = %error, "Failed to persist YouTube import");
         let message = format!("Could not persist YouTube import: {error}");
@@ -559,21 +594,29 @@ pub(crate) async fn import_youtube(
 pub(crate) async fn import_pinterest(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
     mut multipart: Multipart,
 ) -> Result<Json<BatchResponse>, ApiError> {
     const MAX_PINTEREST_FILES: usize = 64;
 
     let user_id = user.id;
-    let batch_id = create_batch_for_platform(&state.pool, user_id, "pinterest")
+    let account =
+        resolve_platform_account(&state.pool, user_id, "pinterest", query.account_id).await?;
+    state
+        .billing
+        .require_account_write_entitlement(&state.pool, user_id, &account.slot)
+        .await?;
+
+    let batch_id = create_batch_for_platform(&state.pool, user_id, "pinterest", account.id)
         .await
         .map_err(|error| {
-            tracing::error!(user_id, error = %error, "Failed to create Pinterest import batch");
+            tracing::error!(user_id, account_id = %account.id, error = %error, "Failed to create Pinterest import batch");
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Could not create import batch",
             )
         })?;
-    tracing::info!(user_id, %batch_id, "Started Pinterest import batch");
+    tracing::info!(user_id, account_id = %account.id, %batch_id, "Started Pinterest import batch");
 
     let mut uploaded_files: Vec<platforms::pinterest::model::PinterestUploadedFile> = Vec::new();
     loop {
@@ -688,7 +731,8 @@ pub(crate) async fn import_pinterest(
     };
 
     if let Err(error) =
-        platforms::pinterest::importer::persist(&state.pool, user_id, batch_id, import).await
+        platforms::pinterest::importer::persist(&state.pool, user_id, account.id, batch_id, import)
+            .await
     {
         tracing::error!(user_id, %batch_id, error = %error, "Failed to persist Pinterest import");
         let message = format!("Could not persist Pinterest import: {error}");
@@ -719,21 +763,29 @@ pub(crate) async fn import_pinterest(
 pub(crate) async fn import_tiktok(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
     mut multipart: Multipart,
 ) -> Result<Json<BatchResponse>, ApiError> {
     const MAX_TIKTOK_FILES: usize = 8;
 
     let user_id = user.id;
-    let batch_id = create_batch_for_platform(&state.pool, user_id, "tiktok")
+    let account =
+        resolve_platform_account(&state.pool, user_id, "tiktok", query.account_id).await?;
+    state
+        .billing
+        .require_account_write_entitlement(&state.pool, user_id, &account.slot)
+        .await?;
+
+    let batch_id = create_batch_for_platform(&state.pool, user_id, "tiktok", account.id)
         .await
         .map_err(|error| {
-            tracing::error!(user_id, error = %error, "Failed to create TikTok import batch");
+            tracing::error!(user_id, account_id = %account.id, error = %error, "Failed to create TikTok import batch");
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Could not create import batch",
             )
         })?;
-    tracing::info!(user_id, %batch_id, "Started TikTok import batch");
+    tracing::info!(user_id, account_id = %account.id, %batch_id, "Started TikTok import batch");
 
     let mut uploaded_files: Vec<platforms::tiktok::model::TikTokUploadedFile> = Vec::new();
     loop {
@@ -875,7 +927,8 @@ pub(crate) async fn import_tiktok(
     );
 
     if let Err(error) =
-        platforms::tiktok::importer::persist(&state.pool, user_id, batch_id, import).await
+        platforms::tiktok::importer::persist(&state.pool, user_id, account.id, batch_id, import)
+            .await
     {
         tracing::error!(user_id, %batch_id, error = %error, "Failed to persist TikTok import");
         let message = format!("Could not persist TikTok import: {error}");
@@ -913,19 +966,23 @@ pub(crate) async fn get_batch(
     Ok(Json(fetch_batch(&state.pool, user.id, id).await?))
 }
 
-/// Returns the latest completed manual import metadata for a platform (defaults to `"instagram"`).
+/// Returns the latest completed manual import metadata for a platform account (defaults to
+/// `"instagram"` and its `main` account).
 pub(crate) async fn get_import_status(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Query(query): Query<PlatformQuery>,
 ) -> Result<(HeaderMap, Json<ManualImportStatusResponse>), ApiError> {
     let platform = parse_manual_import_platform(query.platform.as_deref())?;
-    let status = fetch_manual_import_status(&state.pool, user.id, platform)
+    let account =
+        resolve_platform_account(&state.pool, user.id, platform, query.account_id).await?;
+    let status = fetch_manual_import_status(&state.pool, user.id, platform, account.id)
         .await
         .map_err(|error| {
             tracing::error!(
                 user_id = user.id,
                 platform,
+                account_id = %account.id,
                 error = %error,
                 "Failed to read manual import status"
             );

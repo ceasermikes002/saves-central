@@ -7,9 +7,12 @@ import {
   cacheRequest,
   clearApiResponseCache,
   isRecord,
+  parseApiErrorDetails,
   requestJson,
+  type ApiErrorDetails,
 } from "../saved-library-api";
 import type {
+  AccountSlot,
   LibraryCollection,
   LibraryItemBase,
   LibraryPage,
@@ -54,6 +57,9 @@ export interface XConnectionStatus {
   configured: boolean;
   connected: boolean;
   status: string | null;
+  accountId: string | null;
+  accountSlot: AccountSlot | null;
+  accountLabel: string | null;
   xUserId: string | null;
   xUsername: string | null;
   xDisplayName: string | null;
@@ -203,10 +209,17 @@ function parseConnectionStatus(value: unknown): XConnectionStatus {
   if (!isRecord(value)) {
     throw new Error("Invalid X connection status response.");
   }
+  const accountSlot =
+    value.account_slot === "main" || value.account_slot === "alt"
+      ? value.account_slot
+      : null;
   return {
     configured: Boolean(value.configured),
     connected: Boolean(value.connected),
     status: nullableString(value.status),
+    accountId: nullableString(value.account_id),
+    accountSlot,
+    accountLabel: nullableString(value.account_label),
     xUserId: nullableString(value.x_user_id),
     xUsername: nullableString(value.x_username),
     xDisplayName: nullableString(value.x_display_name),
@@ -233,35 +246,59 @@ function parseConnectionStatus(value: unknown): XConnectionStatus {
 
 export async function getXConnectionStatus(
   signal?: AbortSignal,
+  accountId?: string | null,
 ): Promise<XConnectionStatus> {
-  const data = await requestJson("/api/v1/integrations/x/status", signal);
+  const suffix = accountId
+    ? `?account_id=${encodeURIComponent(accountId)}`
+    : "";
+  const data = await requestJson(
+    `/api/v1/integrations/x/status${suffix}`,
+    signal,
+  );
   return parseConnectionStatus(data);
 }
 
-async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+async function readErrorPayload(
+  response: Response,
+  fallback: string,
+): Promise<{ message: string; details: ApiErrorDetails }> {
   try {
     const parsed: unknown = await response.json();
-    if (isRecord(parsed) && typeof parsed.error === "string" && parsed.error.trim()) {
-      return parsed.error;
+    if (isRecord(parsed)) {
+      const message =
+        typeof parsed.error === "string" && parsed.error.trim()
+          ? parsed.error
+          : fallback;
+      return { message, details: parseApiErrorDetails(parsed) };
     }
   } catch {
     // Ignore parse failure and fall back.
   }
-  return fallback;
+  return { message: fallback, details: {} };
 }
 
-export async function startXConnect(): Promise<string> {
+export async function startXConnect(
+  accountId?: string | null,
+): Promise<string> {
+  const body: { client: "web"; account_id?: string } = { client: "web" };
+  if (accountId) {
+    body.account_id = accountId;
+  }
   const response = await fetch("/api/v1/integrations/x/connect", {
     method: "POST",
-    headers: { Accept: "application/json" },
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
     cache: "no-store",
   });
   if (!response.ok) {
-    const message = await readErrorMessage(
+    const { message, details } = await readErrorPayload(
       response,
       `Could not start X authorization (${response.status}).`,
     );
-    throw new ApiRequestError(message, response.status);
+    throw new ApiRequestError(message, response.status, details);
   }
   const data: unknown = await response.json();
   if (!isRecord(data) || typeof data.authorize_url !== "string") {
@@ -270,18 +307,23 @@ export async function startXConnect(): Promise<string> {
   return data.authorize_url;
 }
 
-export async function syncXBookmarks(): Promise<XSyncResult> {
-  const response = await fetch("/api/v1/integrations/x/sync", {
+export async function syncXBookmarks(
+  accountId?: string | null,
+): Promise<XSyncResult> {
+  const suffix = accountId
+    ? `?account_id=${encodeURIComponent(accountId)}`
+    : "";
+  const response = await fetch(`/api/v1/integrations/x/sync${suffix}`, {
     method: "POST",
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
   if (!response.ok) {
-    const message = await readErrorMessage(
+    const { message, details } = await readErrorPayload(
       response,
       `Could not sync X bookmarks (${response.status}).`,
     );
-    throw new ApiRequestError(message, response.status);
+    throw new ApiRequestError(message, response.status, details);
   }
   const data: unknown = await response.json();
   if (!isRecord(data)) {
@@ -301,33 +343,45 @@ export async function syncXBookmarks(): Promise<XSyncResult> {
   };
 }
 
-export async function disconnectXAccount(): Promise<void> {
-  const response = await fetch("/api/v1/integrations/x/disconnect", {
+export async function disconnectXAccount(
+  accountId?: string | null,
+): Promise<void> {
+  const suffix = accountId
+    ? `?account_id=${encodeURIComponent(accountId)}`
+    : "";
+  const response = await fetch(`/api/v1/integrations/x/disconnect${suffix}`, {
     method: "DELETE",
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
   if (!response.ok) {
-    const message = await readErrorMessage(
+    const { message, details } = await readErrorPayload(
       response,
       `Could not disconnect X account (${response.status}).`,
     );
-    throw new ApiRequestError(message, response.status);
+    throw new ApiRequestError(message, response.status, details);
   }
+  clearApiResponseCache();
 }
 
 export const xLibraryApi: PlatformLibraryApi<XSavedPost> = {
   platform: "x",
 
-  async listCollections(signal) {
+  async listCollections(signal, accountId) {
+    const query = new URLSearchParams({ platform: "x" });
+    if (accountId) {
+      query.set("account_id", accountId);
+    }
     const load = async () => {
-      const data = await requestJson("/api/v1/collections?platform=x", signal);
+      const data = await requestJson(`/api/v1/collections?${query}`, signal);
       if (!Array.isArray(data)) {
         throw new Error("The X collections response was invalid.");
       }
       return data.map(parseCollection);
     };
-    return signal ? load() : cacheRequest("x:collections", load);
+    return signal
+      ? load()
+      : cacheRequest(`x:collections:${accountId ?? "main"}`, load);
   },
 
   async listItems(
@@ -342,6 +396,9 @@ export const xLibraryApi: PlatformLibraryApi<XSavedPost> = {
       page: String(page),
       per_page: String(perPage),
     });
+    if (options?.accountId) {
+      query.set("account_id", options.accountId);
+    }
     if (options?.source) {
       query.set("source", options.source);
     }
@@ -364,7 +421,7 @@ export const xLibraryApi: PlatformLibraryApi<XSavedPost> = {
         throw error;
       }
     };
-    const cacheKey = `x:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
+    const cacheKey = `x:account:${options?.accountId ?? "main"}:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
     return signal ? load() : cacheRequest(cacheKey, load);
   },
 };

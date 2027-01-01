@@ -62,7 +62,10 @@ export function MoveCollectionModal({
     (col) =>
       col.platform === post.platform &&
       col.id !== OTHER_COLLECTION_ID &&
-      col.source !== "virtual",
+      col.source !== "virtual" &&
+      (!post.platformAccountId ||
+        !col.platformAccountId ||
+        col.platformAccountId === post.platformAccountId),
   );
 
   const handleSelect = async (collectionId: string) => {

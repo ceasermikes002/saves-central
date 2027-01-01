@@ -1,7 +1,12 @@
-import { proxyToBackend } from "../../../lib/server/backend-proxy";
+import {
+  buildForwardedQuery,
+  proxyToBackend,
+} from "../../../lib/server/backend-proxy";
 
 const ALLOWED_QUERY_KEYS = [
   "platform",
+  "account_slot",
+  "account_id",
   "collection_id",
   "q",
   "page",
@@ -10,18 +15,18 @@ const ALLOWED_QUERY_KEYS = [
 ] as const;
 
 export async function GET(request: Request) {
-  const incoming = new URL(request.url).searchParams;
-  const forwarded = new URLSearchParams();
-  for (const key of ALLOWED_QUERY_KEYS) {
-    const value = incoming.get(key);
-    if (value !== null && value !== "") {
-      forwarded.set(key, value);
-    }
-  }
-  const suffix = forwarded.toString() ? `?${forwarded.toString()}` : "";
+  const suffix = buildForwardedQuery(request, ALLOWED_QUERY_KEYS);
 
   return proxyToBackend(request, `/api/v1/items${suffix}`, {
     method: "GET",
     unavailableMessage: "The library search backend is unavailable.",
+  });
+}
+
+export async function POST(request: Request) {
+  return proxyToBackend(request, "/api/v1/items", {
+    method: "POST",
+    body: await request.text(),
+    unavailableMessage: "The library backend is unavailable.",
   });
 }

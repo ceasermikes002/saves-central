@@ -231,8 +231,44 @@ export function useBillingStatus(userId: string | number | null | undefined) {
     status: activeStatus,
     isPro: activeStatus?.is_pro === true,
     isEarlyAdopter: activeStatus?.subscription?.provider === "early_adopter",
+    multiAccountEnabled:
+      activeStatus?.entitlements.multi_account_enabled === true,
     loaded: Boolean(userKey && store.userKey === userKey && store.loaded),
     loading: Boolean(userKey && store.userKey === userKey && store.loading),
+    refresh,
+  };
+}
+
+/**
+ * Reads the shared client billing store without requiring a `userId` prop.
+ * Components inside authenticated workspaces (where `LeftNavigation` populates the store)
+ * reuse that cached state with zero extra requests, while falling back to a single fetch
+ * if mounted before the sidebar has triggered its load.
+ */
+export function useSharedBillingStatus() {
+  const store = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+
+  useEffect(() => {
+    if (store.loaded || store.loading || inFlightRequest) {
+      return;
+    }
+    void fetchBillingStatusForUser(store.userKey ?? "current", { force: false });
+  }, [store.loaded, store.loading, store.userKey]);
+
+  const refresh = useCallback(async () => {
+    return fetchBillingStatusForUser(store.userKey ?? "current", {
+      force: true,
+    });
+  }, [store.userKey]);
+
+  return {
+    status: store.status,
+    isPro: store.status?.is_pro === true,
+    isEarlyAdopter: store.status?.subscription?.provider === "early_adopter",
+    multiAccountEnabled:
+      store.status?.entitlements.multi_account_enabled === true,
+    loaded: store.loaded,
+    loading: store.loading,
     refresh,
   };
 }

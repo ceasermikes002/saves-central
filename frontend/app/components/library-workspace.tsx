@@ -38,12 +38,14 @@ interface LibraryWorkspaceProps {
   initialUser: AuthUser;
   initialViewParam?: string | null;
   initialPlatformParam?: string | null;
+  initialAccountIdParam?: string | null;
 }
 
 export function LibraryWorkspace({
   initialUser,
   initialViewParam = null,
   initialPlatformParam = null,
+  initialAccountIdParam = null,
 }: LibraryWorkspaceProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -69,9 +71,15 @@ export function LibraryWorkspace({
   const selectedView = currentSelection.view;
   const effectivePlatform = currentSelection.platform;
 
+  const currentAccountIdParam =
+    searchParams.get("account_id") ??
+    searchParams.get("accountId") ??
+    initialAccountIdParam;
+
   const handleSelectView = (
     view: WorkspaceView,
     targetPlatform?: PlatformId,
+    targetAccountId?: string | null,
   ) => {
     if (view === "settings") {
       router.push("/settings/profile");
@@ -97,6 +105,20 @@ export function LibraryWorkspace({
       params.set("platform", nextPlatform);
     } else {
       params.delete("platform");
+    }
+    params.delete("accountId");
+    if (targetAccountId) {
+      params.set("account_id", targetAccountId);
+    } else if (
+      // Keep `account_id` only when navigating between Library and Import for the same platform.
+      !(
+        targetAccountId === undefined &&
+        view !== "all" &&
+        nextPlatform === effectivePlatform &&
+        currentAccountIdParam
+      )
+    ) {
+      params.delete("account_id");
     }
     // Clear one-shot X OAuth redirect flags once the user leaves the landing view.
     params.delete("x_error");
@@ -145,16 +167,20 @@ export function LibraryWorkspace({
           <ImportWorkspace
             selectedPlatform={effectivePlatform}
             onSelectPlatform={(platformId) =>
-              handleSelectView("import", platformId)
+              handleSelectView("import", platformId, null)
             }
-            onOpenLibrary={handleSelectView}
+            onOpenLibrary={(platformId, accountId) =>
+              handleSelectView(platformId, undefined, accountId ?? null)
+            }
           />
         ) : selectedView === "all" ? (
           <AllSavesLibrary
-            onOpenImport={(platformId) =>
-              handleSelectView("import", platformId)
+            onOpenImport={(platformId, accountId) =>
+              handleSelectView("import", platformId, accountId ?? null)
             }
-            onOpenPlatform={(platformId) => handleSelectView(platformId)}
+            onOpenPlatform={(platformId, accountId) =>
+              handleSelectView(platformId, undefined, accountId ?? null)
+            }
           />
         ) : ActiveLibrary ? (
           <ActiveLibrary />

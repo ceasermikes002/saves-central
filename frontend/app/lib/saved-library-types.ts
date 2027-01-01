@@ -5,6 +5,8 @@ export type LibraryPlatform =
   | "pinterest"
   | "tiktok";
 
+export type AccountSlot = "main" | "alt";
+
 export type CollectionSource = "import" | "manual" | "virtual";
 
 export type MembershipSource = "import" | "manual";
@@ -33,11 +35,15 @@ export interface LibraryPage<TItem> {
 export interface ListItemsOptions {
   source?: MembershipSource | null;
   query?: string;
+  accountId?: string | null;
 }
 
 export interface PlatformLibraryApi<TItem extends LibraryItemBase> {
   platform: LibraryPlatform;
-  listCollections(signal?: AbortSignal): Promise<LibraryCollection[]>;
+  listCollections(
+    signal?: AbortSignal,
+    accountId?: string | null,
+  ): Promise<LibraryCollection[]>;
   listItems(
     collectionId: string,
     page: number,

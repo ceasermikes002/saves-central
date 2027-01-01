@@ -9,14 +9,15 @@ use crate::{
         client::YouTubeDataApiClient,
         sync::{
             self as youtube_sync, YouTubePlaylistSyncOutcome, YouTubeSyncAllOutcome,
-            YouTubeSyncStatusResponse, YouTubeSyncTrigger,
+            YouTubeSyncError, YouTubeSyncStatusResponse, YouTubeSyncTrigger,
         },
     },
-    routes::{AppState, no_store_headers},
+    repositories::platform_accounts::resolve_platform_account,
+    routes::{AppState, PlatformQuery, no_store_headers},
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
 };
 use rs_auth::axum::extract::CurrentUser;
@@ -32,6 +33,7 @@ const YOUTUBE_UNCONFIGURED_MESSAGE: &str =
 #[derive(Deserialize)]
 pub(crate) struct AddYouTubePlaylistRequest {
     playlist_url: String,
+    account_id: Option<Uuid>,
 }
 
 fn require_youtube_client(state: &AppState) -> Result<&YouTubeDataApiClient, ApiError> {
@@ -41,11 +43,15 @@ fn require_youtube_client(state: &AppState) -> Result<&YouTubeDataApiClient, Api
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, YOUTUBE_UNCONFIGURED_MESSAGE))
 }
 
-/// Returns YouTube playlist auto-sync configuration state, cadence windows, and tracked playlists.
+/// Returns YouTube playlist auto-sync configuration state, cadence windows, and tracked playlists
+/// for the requested YouTube platform account (defaults to `main`).
 pub(crate) async fn get_youtube_status(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
 ) -> Result<(HeaderMap, Json<YouTubeSyncStatusResponse>), ApiError> {
+    let account =
+        resolve_platform_account(&state.pool, user.id, "youtube", query.account_id).await?;
     let (configured, auto_days, manual_hours) = match state.youtube_client.as_ref() {
         Some(client) => (
             true,
@@ -62,6 +68,7 @@ pub(crate) async fn get_youtube_status(
     let status = youtube_sync::get_sync_status(
         &state.pool,
         user.id,
+        &account,
         configured,
         auto_days,
         manual_hours,
@@ -70,6 +77,7 @@ pub(crate) async fn get_youtube_status(
     .map_err(|error| {
         tracing::error!(
             user_id = user.id,
+            account_id = %account.id,
             error = %error,
             "Failed to read YouTube playlist sync status"
         );
@@ -82,17 +90,28 @@ pub(crate) async fn get_youtube_status(
     Ok((no_store_headers(), Json(status)))
 }
 
-/// Adds (or re-links) a public/unlisted YouTube playlist by URL or ID and runs an initial sync.
+/// Adds (or re-links) a public/unlisted YouTube playlist by URL or ID under the requested YouTube
+/// platform account (defaults to `main`) and runs an initial sync.
 pub(crate) async fn add_youtube_playlist(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
     Json(payload): Json<AddYouTubePlaylistRequest>,
 ) -> Result<(StatusCode, HeaderMap, Json<YouTubePlaylistSyncOutcome>), ApiError> {
     let client = require_youtube_client(&state)?;
+    let requested_account_id = payload.account_id.or(query.account_id);
+    let account =
+        resolve_platform_account(&state.pool, user.id, "youtube", requested_account_id).await?;
+    state
+        .billing
+        .require_account_write_entitlement(&state.pool, user.id, &account.slot)
+        .await?;
+
     let outcome = youtube_sync::add_and_sync_playlist(
         &state.pool,
         client,
         user.id,
+        account.id,
         &payload.playlist_url,
     )
     .await?;
@@ -105,16 +124,26 @@ pub(crate) async fn add_youtube_playlist(
     Ok((status, no_store_headers(), Json(outcome)))
 }
 
-/// Triggers a manual sync across all tracked YouTube playlists for the current user.
+/// Triggers a manual sync across all tracked YouTube playlists for the requested YouTube platform
+/// account (defaults to `main`).
 pub(crate) async fn sync_all_youtube_playlists(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
+    Query(query): Query<PlatformQuery>,
 ) -> Result<(HeaderMap, Json<YouTubeSyncAllOutcome>), ApiError> {
     let client = require_youtube_client(&state)?;
+    let account =
+        resolve_platform_account(&state.pool, user.id, "youtube", query.account_id).await?;
+    state
+        .billing
+        .require_account_write_entitlement(&state.pool, user.id, &account.slot)
+        .await?;
+
     let outcome = youtube_sync::sync_all_user_playlists(
         &state.pool,
         client,
         user.id,
+        account.id,
         YouTubeSyncTrigger::Manual,
     )
     .await?;
@@ -122,13 +151,26 @@ pub(crate) async fn sync_all_youtube_playlists(
     Ok((no_store_headers(), Json(outcome)))
 }
 
-/// Triggers a manual sync for a single tracked YouTube playlist owned by the current user.
+/// Triggers a manual sync for a single tracked YouTube playlist owned by the current user,
+/// enforcing Pro write entitlements when the playlist belongs to an `alt` account.
 pub(crate) async fn sync_youtube_playlist(
     State(state): State<Arc<AppState>>,
     CurrentUser { user, .. }: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> Result<(HeaderMap, Json<YouTubePlaylistSyncOutcome>), ApiError> {
     let client = require_youtube_client(&state)?;
+    let Some((_account_id, slot)) =
+        youtube_sync::get_playlist_account_slot(&state.pool, user.id, id)
+            .await
+            .map_err(YouTubeSyncError::Database)?
+    else {
+        return Err(YouTubeSyncError::NotFound.into());
+    };
+    state
+        .billing
+        .require_account_write_entitlement(&state.pool, user.id, &slot)
+        .await?;
+
     let outcome = youtube_sync::sync_user_playlist(
         &state.pool,
         client,

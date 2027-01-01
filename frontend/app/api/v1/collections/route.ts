@@ -1,14 +1,14 @@
-import { proxyToBackend } from "../../../lib/server/backend-proxy";
+import {
+  buildForwardedQuery,
+  proxyToBackend,
+} from "../../../lib/server/backend-proxy";
 
-function platformSuffix(request: Request): string {
-  const platform = new URL(request.url).searchParams.get("platform");
-  return platform ? `?platform=${encodeURIComponent(platform)}` : "";
-}
+const QUERY_KEYS = ["platform", "account_id"] as const;
 
 export async function GET(request: Request) {
   return proxyToBackend(
     request,
-    `/api/v1/collections${platformSuffix(request)}`,
+    `/api/v1/collections${buildForwardedQuery(request, QUERY_KEYS)}`,
     {
       method: "GET",
       unavailableMessage: "The collections backend is unavailable.",
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return proxyToBackend(
     request,
-    `/api/v1/collections${platformSuffix(request)}`,
+    `/api/v1/collections${buildForwardedQuery(request, QUERY_KEYS)}`,
     {
       method: "POST",
       body: await request.text(),

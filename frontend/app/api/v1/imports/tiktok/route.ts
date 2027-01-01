@@ -1,6 +1,10 @@
-import { proxyToBackend } from "../../../../lib/server/backend-proxy";
+import {
+  buildForwardedQuery,
+  proxyToBackend,
+} from "../../../../lib/server/backend-proxy";
 
 const MAX_IMPORT_BODY_BYTES = 50 * 1024 * 1024;
+const QUERY_KEYS = ["account_id"] as const;
 
 /**
  * Streams a multipart TikTok JSON export upload (`user_data_tiktok.json`) directly to the
@@ -46,7 +50,8 @@ export async function POST(request: Request) {
     extraHeaders["content-length"] = contentLengthHeader;
   }
 
-  return proxyToBackend(request, "/api/v1/imports/tiktok", {
+  const suffix = buildForwardedQuery(request, QUERY_KEYS);
+  return proxyToBackend(request, `/api/v1/imports/tiktok${suffix}`, {
     method: "POST",
     body: request.body,
     duplex: "half",

@@ -45,6 +45,7 @@ const PREVIEW_OVERVIEW: AccountOverview = {
     xConnected: true,
     xUsername: "chima_dev",
   },
+  platformAccounts: [],
 };
 
 interface AuthContextValue {

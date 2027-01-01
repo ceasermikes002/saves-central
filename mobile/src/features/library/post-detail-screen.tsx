@@ -41,7 +41,8 @@ function getInstagramEmbedUrl(url: string): string {
 export function PostDetailScreen({ postId }: { postId: string }) {
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
-  const { getPostById, collections, movePostToCollection } = useLibrary();
+  const { getPostById, getCollectionsForAccount, movePostToCollection } =
+    useLibrary();
   const post = getPostById(postId);
 
   const [slideIndex, setSlideIndex] = useState(0);
@@ -95,9 +96,12 @@ export function PostDetailScreen({ postId }: { postId: string }) {
       ? extractTikTokVideoId(post.externalId, permalink)
       : null;
   const firstMedia = post.media[0] ?? null;
-  const currentCollections = collections.filter(
-    (col) =>
-      col.platform === post.platform && post.collectionIds.includes(col.id),
+  const accountCollections = getCollectionsForAccount(
+    post.platform,
+    post.platformAccountId,
+  );
+  const currentCollections = accountCollections.filter((col) =>
+    post.collectionIds.includes(col.id),
   );
 
   const openOriginal = () => {
@@ -343,10 +347,14 @@ export function PostDetailScreen({ postId }: { postId: string }) {
       <MoveCollectionModal
         visible={moveSheetOpen}
         post={post}
-        collections={collections}
+        collections={accountCollections}
         onClose={() => setMoveSheetOpen(false)}
         onSelectCollection={async (collectionId) => {
-          await movePostToCollection(post.id, collectionId);
+          await movePostToCollection(
+            post.id,
+            collectionId,
+            post.platformAccountId ?? undefined,
+          );
           setMoveSheetOpen(false);
         }}
       />

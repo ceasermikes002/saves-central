@@ -1,7 +1,7 @@
 //! Transactional persistence for parsed Pinterest Subject Access Request (SAR) HTML exports.
 
 use super::model::{PinterestBoard, PinterestImport, PinterestSavedItem};
-use crate::repositories::collections::platform_collections_lock_key;
+use crate::repositories::platform_accounts::account_collections_lock_key;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
@@ -16,6 +16,7 @@ const MEMBERSHIP_UPSERT_CHUNK_SIZE: usize = 1_000;
 pub async fn persist(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     import: PinterestImport,
 ) -> Result<(), sqlx::Error> {
@@ -26,7 +27,7 @@ pub async fn persist(
     let discrepancies = Value::Array(import.discrepancies);
 
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key("pinterest", user_id);
+    let lock_key = account_collections_lock_key("pinterest", user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
@@ -77,13 +78,14 @@ pub async fn persist(
         let upserted: Vec<(String, Uuid)> = sqlx::query_as(
             r#"
             INSERT INTO saved_items (
-                id, user_id, platform, identity_key, external_id, url, canonical_url,
+                id, user_id, platform, platform_account_id, identity_key, external_id, url, canonical_url,
                 title, caption, hashtags, owner_name, owner_url, saved_at, raw_data
             )
             SELECT
                 u.id,
                 $1,
                 'pinterest',
+                $2,
                 u.identity_key,
                 u.external_id,
                 u.url,
@@ -96,23 +98,23 @@ pub async fn persist(
                 u.saved_at,
                 u.raw_data
             FROM UNNEST(
-                $2::uuid[],
-                $3::text[],
+                $3::uuid[],
                 $4::text[],
                 $5::text[],
                 $6::text[],
                 $7::text[],
                 $8::text[],
-                $9::jsonb[],
-                $10::text[],
+                $9::text[],
+                $10::jsonb[],
                 $11::text[],
-                $12::timestamptz[],
-                $13::jsonb[]
+                $12::text[],
+                $13::timestamptz[],
+                $14::jsonb[]
             ) AS u(
                 id, identity_key, external_id, url, canonical_url,
                 title, caption, hashtags_json, owner_name, owner_url, saved_at, raw_data
             )
-            ON CONFLICT (user_id, platform, identity_key) DO UPDATE SET
+            ON CONFLICT (user_id, platform_account_id, identity_key) DO UPDATE SET
                 external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
                 url = EXCLUDED.url,
                 canonical_url = EXCLUDED.canonical_url,
@@ -131,6 +133,7 @@ pub async fn persist(
             "#,
         )
         .bind(user_id)
+        .bind(account_id)
         .bind(&ids)
         .bind(&identity_keys)
         .bind(&external_ids)
@@ -170,11 +173,12 @@ pub async fn persist(
         r#"
         SELECT id, name, source
         FROM collections
-        WHERE user_id = $1 AND platform = 'pinterest'
+        WHERE user_id = $1 AND platform_account_id = $2
         ORDER BY (source = 'import') DESC, created_at ASC
         "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .fetch_all(&mut *transaction)
     .await?;
 
@@ -272,19 +276,20 @@ pub async fn persist(
                 raw_data = u.raw_data,
                 updated_at = NOW()
             FROM UNNEST(
-                $2::uuid[],
-                $3::text[],
+                $3::uuid[],
                 $4::text[],
                 $5::text[],
                 $6::text[],
-                $7::jsonb[]
+                $7::text[],
+                $8::jsonb[]
             ) AS u(
                 id, name, source_name, collection_type, privacy, raw_data
             )
-            WHERE c.id = u.id AND c.user_id = $1
+            WHERE c.id = u.id AND c.user_id = $1 AND c.platform_account_id = $2
             "#,
         )
         .bind(user_id)
+        .bind(account_id)
         .bind(&update_ids)
         .bind(&update_names)
         .bind(&update_source_names)
@@ -300,12 +305,13 @@ pub async fn persist(
         let inserted: Vec<(String, Uuid)> = sqlx::query_as(
             r#"
             INSERT INTO collections (
-                id, user_id, platform, name, source, source_name, type, privacy, raw_data
+                id, user_id, platform, platform_account_id, name, source, source_name, type, privacy, raw_data
             )
             SELECT
                 u.id,
                 $1,
                 'pinterest',
+                $2,
                 u.name,
                 'import',
                 u.source_name,
@@ -313,16 +319,16 @@ pub async fn persist(
                 u.privacy,
                 u.raw_data
             FROM UNNEST(
-                $2::uuid[],
-                $3::text[],
+                $3::uuid[],
                 $4::text[],
                 $5::text[],
                 $6::text[],
-                $7::jsonb[]
+                $7::text[],
+                $8::jsonb[]
             ) AS u(
                 id, name, source_name, collection_type, privacy, raw_data
             )
-            ON CONFLICT (user_id, platform, name) DO UPDATE SET
+            ON CONFLICT (user_id, platform_account_id, name) DO UPDATE SET
                 source = 'import',
                 source_name = EXCLUDED.source_name,
                 type = COALESCE(EXCLUDED.type, collections.type),
@@ -333,6 +339,7 @@ pub async fn persist(
             "#,
         )
         .bind(user_id)
+        .bind(account_id)
         .bind(&insert_ids)
         .bind(&insert_names)
         .bind(&insert_source_names)
@@ -410,6 +417,7 @@ pub async fn persist(
     tracing::info!(
         %batch_id,
         user_id,
+        %account_id,
         imported_items = total_items,
         imported_collections = total_collections,
         discrepancies = discrepancy_count,

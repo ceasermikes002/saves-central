@@ -5,7 +5,12 @@ use super::{
     crypto::{TokenCipher, generate_oauth_state, generate_pkce_pair},
     models::{NormalizedXBookmark, XBookmarkFolder, XConnectionStatusResponse, normalize_tweet},
 };
-use crate::repositories::collections::platform_collections_lock_key;
+use crate::{
+    billing::BillingService,
+    repositories::platform_accounts::{
+        ResolvedPlatformAccount, SLOT_ALT, account_collections_lock_key,
+    },
+};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -108,10 +113,13 @@ pub fn validate_mobile_redirect_uri(candidate: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Output of a completed X OAuth 2.0 callback containing the resolved user and initiating client.
+/// Consumed single-use OAuth 2.0 PKCE state row identifying the initiating user, target account
+/// slot, and client type (web or mobile).
 #[derive(Debug, Clone)]
-pub struct CompletedOAuthCallback {
+pub struct ConsumedOAuthState {
     pub user_id: i64,
+    pub account_id: Option<Uuid>,
+    pub pkce_verifier: String,
     pub target: OAuthClientTarget,
 }
 
@@ -152,6 +160,7 @@ pub enum XSyncError {
         next_manual_sync_at: DateTime<Utc>,
     },
     InvalidOAuthState,
+    AccountAlreadyConnectedElsewhere(String),
     Api(XApiError),
     Crypto(String),
     Database(sqlx::Error),
@@ -175,6 +184,7 @@ impl fmt::Display for XSyncError {
             Self::InvalidOAuthState => {
                 write!(f, "The X authorization session expired or is invalid. Please try again.")
             }
+            Self::AccountAlreadyConnectedElsewhere(msg) => f.write_str(msg),
             Self::Api(error) => write!(f, "{error}"),
             Self::Crypto(msg) => write!(f, "Token encryption error: {msg}"),
             Self::Database(error) => write!(f, "Database error: {error}"),
@@ -211,16 +221,19 @@ struct ConnectionRow {
 #[derive(sqlx::FromRow)]
 struct ConsumedOAuthStateRow {
     user_id: i64,
+    platform_account_id: Option<Uuid>,
     pkce_verifier: String,
     client_type: String,
     redirect_uri: Option<String>,
 }
 
-/// Starts an X OAuth 2.0 PKCE handshake for `user_id` and returns the X authorization URL.
+/// Starts an X OAuth 2.0 PKCE handshake for `(user_id, account_id)` and returns the X
+/// authorization URL.
 pub async fn start_oauth_connect(
     pool: &PgPool,
     client: &XApiClient,
     user_id: i64,
+    account_id: Uuid,
     target: &OAuthClientTarget,
 ) -> Result<String, XSyncError> {
     let state = generate_oauth_state();
@@ -235,14 +248,15 @@ pub async fn start_oauth_connect(
     sqlx::query(
         r#"
         INSERT INTO platform_oauth_states (
-            state, user_id, platform, pkce_verifier, client_type, redirect_uri, expires_at
+            state, user_id, platform, platform_account_id, pkce_verifier, client_type, redirect_uri, expires_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         "#,
     )
     .bind(&state)
     .bind(user_id)
     .bind(PLATFORM_X)
+    .bind(account_id)
     .bind(&pkce_verifier)
     .bind(target.client_type_str())
     .bind(target.redirect_uri_str())
@@ -256,17 +270,17 @@ pub async fn start_oauth_connect(
 }
 
 /// Consumes an in-flight OAuth state row (e.g. when X returns `error=access_denied`) so error
-/// redirects still return to the originating web or mobile client.
+/// redirects still return to the originating web or mobile client and target account slot.
 pub async fn consume_oauth_state_target(
     pool: &PgPool,
     state: &str,
-) -> Result<Option<OAuthClientTarget>, XSyncError> {
-    let row: Option<(String, Option<String>)> = sqlx::query_as(
+) -> Result<Option<(OAuthClientTarget, Option<Uuid>)>, XSyncError> {
+    let row: Option<(String, Option<String>, Option<Uuid>)> = sqlx::query_as(
         r#"
         DELETE FROM platform_oauth_states
         WHERE state = $1
           AND platform = $2
-        RETURNING client_type, redirect_uri
+        RETURNING client_type, redirect_uri, platform_account_id
         "#,
     )
     .bind(state)
@@ -274,61 +288,120 @@ pub async fn consume_oauth_state_target(
     .fetch_optional(pool)
     .await?;
 
-    Ok(row.map(|(client_type, redirect_uri)| {
-        OAuthClientTarget::from_db_columns(&client_type, redirect_uri)
+    Ok(row.map(|(client_type, redirect_uri, account_id)| {
+        (
+            OAuthClientTarget::from_db_columns(&client_type, redirect_uri),
+            account_id,
+        )
     }))
 }
 
-/// Completes the X OAuth 2.0 callback using the single-use PKCE `state` token to identify the
-/// user and originating client without requiring browser cookies (supporting mobile
-/// `ASWebAuthenticationSession` / Chrome Custom Tabs alongside web).
-///
-/// Returns `(error, resolved_target)` on failure so the callback handler redirects errors back
-/// to the originating client.
-pub async fn complete_oauth_callback(
+/// Consumes a valid, unexpired single-use PKCE `state` row without requiring browser cookies
+/// (supporting mobile `ASWebAuthenticationSession` / Chrome Custom Tabs alongside web).
+pub async fn consume_oauth_state(
     pool: &PgPool,
-    client: &XApiClient,
-    cipher: &TokenCipher,
-    code: &str,
     state: &str,
-) -> Result<CompletedOAuthCallback, (XSyncError, OAuthClientTarget)> {
+) -> Result<ConsumedOAuthState, XSyncError> {
     let row: Option<ConsumedOAuthStateRow> = sqlx::query_as(
         r#"
         DELETE FROM platform_oauth_states
         WHERE state = $1
           AND platform = $2
           AND expires_at > NOW()
-        RETURNING user_id, pkce_verifier, client_type, redirect_uri
+        RETURNING user_id, platform_account_id, pkce_verifier, client_type, redirect_uri
         "#,
     )
     .bind(state)
     .bind(PLATFORM_X)
     .fetch_optional(pool)
-    .await
-    .map_err(|error| (XSyncError::Database(error), OAuthClientTarget::Web))?;
+    .await?;
 
-    let row = row.ok_or((XSyncError::InvalidOAuthState, OAuthClientTarget::Web))?;
-    let user_id = row.user_id;
+    let row = row.ok_or(XSyncError::InvalidOAuthState)?;
     let target = OAuthClientTarget::from_db_columns(&row.client_type, row.redirect_uri);
+    Ok(ConsumedOAuthState {
+        user_id: row.user_id,
+        account_id: row.platform_account_id,
+        pkce_verifier: row.pkce_verifier,
+        target,
+    })
+}
 
+fn format_duplicate_x_account_message(
+    username: Option<&str>,
+    other_slot_label: Option<&str>,
+) -> String {
+    let account_desc = username
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(|u| format!("This X account (@{u})"))
+        .unwrap_or_else(|| "This X account".to_owned());
+    match other_slot_label.map(str::trim).filter(|l| !l.is_empty()) {
+        Some(label) => format!(
+            "{account_desc} is already connected to your '{label}' slot. Switch accounts on X and try again."
+        ),
+        None => format!(
+            "{account_desc} is already connected to your other slot. Switch accounts on X and try again."
+        ),
+    }
+}
+
+/// Exchanges the OAuth 2.0 authorization code for tokens and persists the X connection strictly
+/// under `(user_id, account_id)`, rejecting attempts to attach the same external X account to both
+/// `main` and `alt` slots.
+pub async fn complete_oauth_callback_for_account(
+    pool: &PgPool,
+    client: &XApiClient,
+    cipher: &TokenCipher,
+    user_id: i64,
+    account_id: Uuid,
+    code: &str,
+    pkce_verifier: &str,
+    client_type: &str,
+) -> Result<(), XSyncError> {
     let tokens = client
-        .exchange_code(code, &row.pkce_verifier)
+        .exchange_code(code, pkce_verifier)
         .await
-        .map_err(|error| (XSyncError::Api(error), target.clone()))?;
+        .map_err(XSyncError::Api)?;
     let me = client
         .fetch_me(&tokens.access_token)
         .await
-        .map_err(|error| (XSyncError::Api(error), target.clone()))?;
+        .map_err(XSyncError::Api)?;
+
+    // Reject connecting the exact same external X account to a sibling slot with a clear message.
+    let conflicting_label: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT pa.label
+        FROM platform_connections pc
+        JOIN platform_accounts pa ON pa.id = pc.platform_account_id
+        WHERE pc.user_id = $1
+          AND pc.platform = $2
+          AND pc.external_user_id = $3
+          AND pc.platform_account_id <> $4
+        LIMIT 1
+        "#,
+    )
+    .bind(user_id)
+    .bind(PLATFORM_X)
+    .bind(&me.id)
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(other_label) = conflicting_label {
+        return Err(XSyncError::AccountAlreadyConnectedElsewhere(
+            format_duplicate_x_account_message(me.username.as_deref(), Some(&other_label)),
+        ));
+    }
 
     let encrypted_access = cipher
         .encrypt(&tokens.access_token)
-        .map_err(|error| (XSyncError::Crypto(error.to_string()), target.clone()))?;
+        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
     let encrypted_refresh = tokens
         .refresh_token
         .as_deref()
         .map(|raw| cipher.encrypt(raw))
         .transpose()
-        .map_err(|error| (XSyncError::Crypto(error.to_string()), target.clone()))?;
+        .map_err(|error| XSyncError::Crypto(error.to_string()))?;
 
     let token_expires_at = tokens
         .expires_in
@@ -336,19 +409,19 @@ pub async fn complete_oauth_callback(
     let next_scheduled_sync_at =
         Utc::now() + Duration::days(client.config().auto_sync_interval_days);
 
-    sqlx::query(
+    let upsert_result = sqlx::query(
         r#"
         INSERT INTO platform_connections (
-            id, user_id, platform, external_user_id, external_username, external_display_name,
+            id, user_id, platform, platform_account_id, external_user_id, external_username, external_display_name,
             access_token_encrypted, refresh_token_encrypted, token_expires_at, scope,
             status, next_scheduled_sync_at, sync_in_progress, last_sync_error, updated_at
         )
         VALUES (
-            $1, $2, $3, $4, $5, $6,
-            $7, $8, $9, $10,
-            'connected', $11, FALSE, NULL, NOW()
+            $1, $2, $3, $4, $5, $6, $7,
+            $8, $9, $10, $11,
+            'connected', $12, FALSE, NULL, NOW()
         )
-        ON CONFLICT (user_id, platform) DO UPDATE
+        ON CONFLICT (platform_account_id) DO UPDATE
         SET external_user_id = EXCLUDED.external_user_id,
             external_username = EXCLUDED.external_username,
             external_display_name = EXCLUDED.external_display_name,
@@ -366,6 +439,7 @@ pub async fn complete_oauth_callback(
     .bind(Uuid::new_v4())
     .bind(user_id)
     .bind(PLATFORM_X)
+    .bind(account_id)
     .bind(&me.id)
     .bind(me.username.as_deref())
     .bind(me.name.as_deref())
@@ -375,33 +449,46 @@ pub async fn complete_oauth_callback(
     .bind(tokens.scope.as_deref())
     .bind(next_scheduled_sync_at)
     .execute(pool)
-    .await
-    .map_err(|error| (XSyncError::Database(error), target.clone()))?;
+    .await;
+
+    if let Err(error) = upsert_result {
+        if let sqlx::Error::Database(ref db_err) = error
+            && db_err.code().as_deref() == Some("23505")
+        {
+            return Err(XSyncError::AccountAlreadyConnectedElsewhere(
+                format_duplicate_x_account_message(me.username.as_deref(), None),
+            ));
+        }
+        return Err(XSyncError::Database(error));
+    }
 
     tracing::info!(
         user_id,
+        %account_id,
         x_user_id = %me.id,
         x_username = ?me.username,
-        client_type = target.client_type_str(),
+        client_type,
         "Connected X account via OAuth 2.0 PKCE"
     );
 
-    Ok(CompletedOAuthCallback { user_id, target })
+    Ok(())
 }
 
-/// Returns the user's current X connection status, saved-item count, and sync cooldown windows.
+/// Returns the user's current X connection status, saved-item count, and sync cooldown windows
+/// strictly for `account`.
 pub async fn get_connection_status(
     pool: &PgPool,
     user_id: i64,
+    account: &ResolvedPlatformAccount,
     configured: bool,
     auto_sync_interval_days: i64,
     manual_sync_cooldown_hours: i64,
 ) -> Result<XConnectionStatusResponse, sqlx::Error> {
     let total_saved_items: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform = $2",
+        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform_account_id = $2",
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account.id)
     .fetch_one(pool)
     .await?;
 
@@ -412,16 +499,19 @@ pub async fn get_connection_status(
                status, last_synced_at, last_manual_sync_at, next_scheduled_sync_at,
                sync_in_progress, last_sync_error, last_batch_id, updated_at
         FROM platform_connections
-        WHERE user_id = $1 AND platform = $2
+        WHERE user_id = $1 AND platform_account_id = $2
         "#,
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account.id)
     .fetch_optional(pool)
     .await?;
 
     let Some(conn) = row else {
         return Ok(XConnectionStatusResponse {
+            account_id: account.id,
+            account_slot: account.slot.clone(),
+            account_label: account.label.clone(),
             configured,
             connected: false,
             status: None,
@@ -453,6 +543,9 @@ pub async fn get_connection_status(
         configured && conn.status != "reauth_required" && !sync_in_progress && cooldown_passed;
 
     Ok(XConnectionStatusResponse {
+        account_id: account.id,
+        account_slot: account.slot.clone(),
+        account_label: account.label.clone(),
         configured,
         connected: true,
         status: Some(conn.status),
@@ -473,31 +566,36 @@ pub async fn get_connection_status(
     })
 }
 
-/// Disconnects the user's X OAuth integration while preserving already-synced bookmarks locally.
-pub async fn disconnect_x(pool: &PgPool, user_id: i64) -> Result<bool, sqlx::Error> {
+/// Disconnects the specified X platform account while preserving already-synced bookmarks locally.
+pub async fn disconnect_x(
+    pool: &PgPool,
+    user_id: i64,
+    account_id: Uuid,
+) -> Result<bool, sqlx::Error> {
     let _ = sqlx::query(
-        "DELETE FROM platform_oauth_states WHERE user_id = $1 AND platform = $2",
+        "DELETE FROM platform_oauth_states WHERE user_id = $1 AND platform = $2 AND platform_account_id = $3",
     )
     .bind(user_id)
     .bind(PLATFORM_X)
+    .bind(account_id)
     .execute(pool)
     .await;
 
     let result = sqlx::query(
-        "DELETE FROM platform_connections WHERE user_id = $1 AND platform = $2",
+        "DELETE FROM platform_connections WHERE user_id = $1 AND platform_account_id = $2",
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account_id)
     .execute(pool)
     .await?;
 
     Ok(result.rows_affected() > 0)
 }
 
-/// Runs a full (initial) or incremental (manual/scheduled) X bookmark sync for `user_id`.
+/// Runs a full (initial) or incremental (manual/scheduled) X bookmark sync for `(user_id, account_id)`.
 ///
 /// Enforces:
-/// - Single active sync per user (preventing concurrent single-use refresh token rotation races).
+/// - Single active sync per account (preventing concurrent single-use refresh token rotation races).
 /// - 24-hour cooldown on successful manual syncs (failures do not burn the cooldown).
 /// - 14-day scheduled cadence reset whenever an initial or manual sync succeeds.
 /// - Best-effort X Premium folder import that degrades cleanly for non-Premium accounts.
@@ -506,18 +604,30 @@ pub async fn sync_user_bookmarks(
     client: &XApiClient,
     cipher: &TokenCipher,
     user_id: i64,
+    account_id: Uuid,
     trigger: SyncTrigger,
 ) -> Result<XSyncOutcome, XSyncError> {
-    let claimed = claim_sync_slot(pool, client, user_id, trigger).await?;
-    let batch_id = create_x_batch(pool, user_id, trigger).await?;
+    let claimed = claim_sync_slot(pool, client, user_id, account_id, trigger).await?;
+    let batch_id = create_x_batch(pool, user_id, account_id, trigger).await?;
 
-    let outcome = execute_claimed_sync(pool, client, cipher, user_id, batch_id, trigger, claimed).await;
+    let outcome = execute_claimed_sync(
+        pool,
+        client,
+        cipher,
+        user_id,
+        account_id,
+        batch_id,
+        trigger,
+        claimed,
+    )
+    .await;
 
     match outcome {
         Ok(result) => {
-            finalize_successful_sync(pool, client, user_id, batch_id, trigger).await?;
+            finalize_successful_sync(pool, client, user_id, account_id, batch_id, trigger).await?;
             tracing::info!(
                 user_id,
+                %account_id,
                 %batch_id,
                 trigger = trigger.as_str(),
                 fetched_items = result.fetched_items,
@@ -535,23 +645,26 @@ pub async fn sync_user_bookmarks(
             let message = error.to_string();
             tracing::warn!(
                 user_id,
+                %account_id,
                 %batch_id,
                 trigger = trigger.as_str(),
                 reauth,
                 error = %message,
                 "X bookmark sync failed"
             );
-            let _ = finalize_failed_sync(pool, user_id, batch_id, &message, reauth).await;
+            let _ =
+                finalize_failed_sync(pool, user_id, account_id, batch_id, &message, reauth).await;
             Err(error)
         }
     }
 }
 
-/// Atomically claims `sync_in_progress` for `(user_id, 'x')` and validates cooldown rules.
+/// Atomically claims `sync_in_progress` for `(user_id, account_id)` and validates cooldown rules.
 async fn claim_sync_slot(
     pool: &PgPool,
     client: &XApiClient,
     user_id: i64,
+    account_id: Uuid,
     trigger: SyncTrigger,
 ) -> Result<ConnectionRow, XSyncError> {
     let mut tx = pool.begin().await?;
@@ -562,12 +675,12 @@ async fn claim_sync_slot(
                status, last_synced_at, last_manual_sync_at, next_scheduled_sync_at,
                sync_in_progress, last_sync_error, last_batch_id, updated_at
         FROM platform_connections
-        WHERE user_id = $1 AND platform = $2
+        WHERE user_id = $1 AND platform_account_id = $2
         FOR UPDATE
         "#,
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(XSyncError::NotConnected)?;
@@ -601,11 +714,11 @@ async fn claim_sync_slot(
         UPDATE platform_connections
         SET sync_in_progress = TRUE,
             updated_at = NOW()
-        WHERE user_id = $1 AND platform = $2
+        WHERE user_id = $1 AND platform_account_id = $2
         "#,
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account_id)
     .execute(&mut *tx)
     .await?;
 
@@ -616,41 +729,47 @@ async fn claim_sync_slot(
 async fn create_x_batch(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     trigger: SyncTrigger,
 ) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"
-        INSERT INTO import_batches (id, user_id, platform, status, trigger_source)
-        VALUES ($1, $2, $3, 'processing', $4)
+        INSERT INTO import_batches (id, user_id, platform, platform_account_id, status, trigger_source)
+        VALUES ($1, $2, $3, $4, 'processing', $5)
         "#,
     )
     .bind(id)
     .bind(user_id)
     .bind(PLATFORM_X)
+    .bind(account_id)
     .bind(trigger.as_str())
     .execute(pool)
     .await?;
     Ok(id)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_claimed_sync(
     pool: &PgPool,
     client: &XApiClient,
     cipher: &TokenCipher,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     trigger: SyncTrigger,
     mut conn: ConnectionRow,
 ) -> Result<XSyncOutcome, XSyncError> {
-    let mut access_token = ensure_fresh_access_token(pool, client, cipher, user_id, &mut conn).await?;
+    let mut access_token =
+        ensure_fresh_access_token(pool, client, cipher, user_id, account_id, &mut conn).await?;
 
-    // Load known tweet IDs so incremental syncs can stop early instead of re-reading all 800 items.
+    // Load known tweet IDs strictly for THIS account so incremental syncs never early-stop on a
+    // sibling slot's bookmarks.
     let existing_ids: HashSet<String> = sqlx::query_scalar(
-        "SELECT identity_key FROM saved_items WHERE user_id = $1 AND platform = $2",
+        "SELECT identity_key FROM saved_items WHERE user_id = $1 AND platform_account_id = $2",
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account_id)
     .fetch_all(pool)
     .await?
     .into_iter()
@@ -683,8 +802,15 @@ async fn execute_claimed_sync(
             Ok(resp) => resp,
             Err(XApiError::Unauthorized(_)) => {
                 // Access token may have been invalidated server-side; rotate once and retry.
-                access_token =
-                    force_refresh_access_token(pool, client, cipher, user_id, &mut conn).await?;
+                access_token = force_refresh_access_token(
+                    pool,
+                    client,
+                    cipher,
+                    user_id,
+                    account_id,
+                    &mut conn,
+                )
+                .await?;
                 client
                     .fetch_bookmarks_page(
                         &access_token,
@@ -761,6 +887,7 @@ async fn execute_claimed_sync(
     let imported_collections = persist_x_sync(
         pool,
         user_id,
+        account_id,
         batch_id,
         &normalized_items,
         &folder_assignments,
@@ -780,6 +907,7 @@ async fn ensure_fresh_access_token(
     client: &XApiClient,
     cipher: &TokenCipher,
     user_id: i64,
+    account_id: Uuid,
     conn: &mut ConnectionRow,
 ) -> Result<String, XSyncError> {
     let needs_refresh = conn
@@ -799,7 +927,7 @@ async fn ensure_fresh_access_token(
             .map_err(|error| XSyncError::Crypto(error.to_string()));
     }
 
-    force_refresh_access_token(pool, client, cipher, user_id, conn).await
+    force_refresh_access_token(pool, client, cipher, user_id, account_id, conn).await
 }
 
 async fn force_refresh_access_token(
@@ -807,6 +935,7 @@ async fn force_refresh_access_token(
     client: &XApiClient,
     cipher: &TokenCipher,
     user_id: i64,
+    account_id: Uuid,
     conn: &mut ConnectionRow,
 ) -> Result<String, XSyncError> {
     let encrypted_refresh = conn
@@ -840,7 +969,8 @@ async fn force_refresh_access_token(
         .expires_in
         .map(|secs| Utc::now() + Duration::seconds(secs.max(0)));
 
-    // Immediately persist rotated refresh token so a crash mid-sync never loses single-use state.
+    // Immediately persist rotated refresh token scoped to this account_id so a crash mid-sync
+    // never loses single-use state or clobbers a sibling account's token.
     sqlx::query(
         r#"
         UPDATE platform_connections
@@ -850,11 +980,11 @@ async fn force_refresh_access_token(
             scope = COALESCE($6, scope),
             status = 'connected',
             updated_at = NOW()
-        WHERE user_id = $1 AND platform = $2
+        WHERE user_id = $1 AND platform_account_id = $2
         "#,
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account_id)
     .bind(&new_encrypted_access)
     .bind(new_encrypted_refresh.as_deref())
     .bind(new_expires_at)
@@ -919,28 +1049,29 @@ async fn fetch_optional_folders(
 async fn persist_x_sync(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     items: &[NormalizedXBookmark],
     folder_assignments: &[(XBookmarkFolder, Vec<String>)],
 ) -> Result<usize, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(PLATFORM_X, user_id);
+    let lock_key = account_collections_lock_key(PLATFORM_X, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *tx)
         .await?;
 
     for chunk in items.chunks(ITEM_UPSERT_CHUNK_SIZE) {
-        upsert_x_items_chunk(&mut tx, user_id, chunk).await?;
+        upsert_x_items_chunk(&mut tx, user_id, account_id, chunk).await?;
     }
 
     let mut imported_collections = 0usize;
     if !folder_assignments.is_empty() {
         let all_x_items: HashMap<String, Uuid> = sqlx::query_as(
-            "SELECT identity_key, id FROM saved_items WHERE user_id = $1 AND platform = $2",
+            "SELECT identity_key, id FROM saved_items WHERE user_id = $1 AND platform_account_id = $2",
         )
         .bind(user_id)
-        .bind(PLATFORM_X)
+        .bind(account_id)
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
@@ -954,10 +1085,10 @@ async fn persist_x_sync(
             let collection_id: Uuid = sqlx::query_scalar(
                 r#"
                 INSERT INTO collections (
-                    id, user_id, platform, name, source, source_name, raw_data, updated_at
+                    id, user_id, platform, platform_account_id, name, source, source_name, raw_data, updated_at
                 )
-                VALUES ($1, $2, $3, $4, 'import', $4, $5, NOW())
-                ON CONFLICT (user_id, platform, name) DO UPDATE
+                VALUES ($1, $2, $3, $4, $5, 'import', $5, $6, NOW())
+                ON CONFLICT (user_id, platform_account_id, name) DO UPDATE
                 SET source = 'import',
                     source_name = EXCLUDED.source_name,
                     raw_data = EXCLUDED.raw_data,
@@ -968,6 +1099,7 @@ async fn persist_x_sync(
             .bind(Uuid::new_v4())
             .bind(user_id)
             .bind(PLATFORM_X)
+            .bind(account_id)
             .bind(folder_name)
             .bind(json!({ "folder_id": folder.id, "name": folder_name }))
             .fetch_one(&mut *tx)
@@ -1027,6 +1159,7 @@ async fn persist_x_sync(
 async fn upsert_x_items_chunk(
     tx: &mut Transaction<'_, Postgres>,
     user_id: i64,
+    account_id: Uuid,
     chunk: &[NormalizedXBookmark],
 ) -> Result<(), sqlx::Error> {
     let len = chunk.len();
@@ -1063,7 +1196,7 @@ async fn upsert_x_items_chunk(
     sqlx::query(
         r#"
         INSERT INTO saved_items (
-            id, user_id, platform, identity_key, external_id, url, canonical_url,
+            id, user_id, platform, platform_account_id, identity_key, external_id, url, canonical_url,
             caption, title, hashtags, owner_name, owner_username, owner_url,
             saved_at, raw_data
         )
@@ -1071,6 +1204,7 @@ async fn upsert_x_items_chunk(
             v.id,
             $1,
             'x',
+            $2,
             v.identity_key,
             v.external_id,
             v.url,
@@ -1084,24 +1218,24 @@ async fn upsert_x_items_chunk(
             v.saved_at,
             v.raw_data
         FROM UNNEST(
-            $2::uuid[],
-            $3::text[],
+            $3::uuid[],
             $4::text[],
             $5::text[],
             $6::text[],
             $7::text[],
-            $8::jsonb[],
-            $9::text[],
+            $8::text[],
+            $9::jsonb[],
             $10::text[],
             $11::text[],
-            $12::timestamptz[],
-            $13::jsonb[]
+            $12::text[],
+            $13::timestamptz[],
+            $14::jsonb[]
         ) AS v(
             id, identity_key, external_id, url, canonical_url,
             caption, hashtags_json, owner_name, owner_username,
             owner_url, saved_at, raw_data
         )
-        ON CONFLICT (user_id, platform, identity_key) DO UPDATE
+        ON CONFLICT (user_id, platform_account_id, identity_key) DO UPDATE
         SET external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
             url = EXCLUDED.url,
             canonical_url = EXCLUDED.canonical_url,
@@ -1119,6 +1253,7 @@ async fn upsert_x_items_chunk(
         "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .bind(&ids)
     .bind(&identity_keys)
     .bind(&external_ids)
@@ -1141,6 +1276,7 @@ async fn finalize_successful_sync(
     pool: &PgPool,
     client: &XApiClient,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     trigger: SyncTrigger,
 ) -> Result<(), sqlx::Error> {
@@ -1159,11 +1295,11 @@ async fn finalize_successful_sync(
             last_sync_error = NULL,
             last_batch_id = $6,
             updated_at = NOW()
-        WHERE user_id = $1 AND platform = $2
+        WHERE user_id = $1 AND platform_account_id = $2
         "#,
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account_id)
     .bind(now)
     .bind(update_manual_clock)
     .bind(next_scheduled)
@@ -1177,6 +1313,7 @@ async fn finalize_successful_sync(
 async fn finalize_failed_sync(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     message: &str,
     reauth_required: bool,
@@ -1217,11 +1354,11 @@ async fn finalize_failed_sync(
             last_sync_error = $5,
             last_batch_id = $6,
             updated_at = NOW()
-        WHERE user_id = $1 AND platform = $2
+        WHERE user_id = $1 AND platform_account_id = $2
         "#,
     )
     .bind(user_id)
-    .bind(PLATFORM_X)
+    .bind(account_id)
     .bind(next_status)
     .bind(retry_at)
     .bind(message)
@@ -1234,7 +1371,12 @@ async fn finalize_failed_sync(
 
 /// Spawns a background Tokio task that periodically checks for X connections whose 14-day
 /// `next_scheduled_sync_at` has elapsed and runs incremental syncs sequentially.
-pub fn spawn_x_sync_worker(pool: PgPool, client: XApiClient, cipher: TokenCipher) {
+pub fn spawn_x_sync_worker(
+    pool: PgPool,
+    client: XApiClient,
+    cipher: TokenCipher,
+    billing: BillingService,
+) {
     let poll_seconds = client.config().worker_poll_seconds;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_seconds));
@@ -1249,7 +1391,7 @@ pub fn spawn_x_sync_worker(pool: PgPool, client: XApiClient, cipher: TokenCipher
 
         loop {
             interval.tick().await;
-            if let Err(error) = run_due_scheduled_syncs(&pool, &client, &cipher).await {
+            if let Err(error) = run_due_scheduled_syncs(&pool, &client, &cipher, &billing).await {
                 tracing::error!(error = %error, "Periodic X sync scan failed");
             }
         }
@@ -1260,17 +1402,19 @@ async fn run_due_scheduled_syncs(
     pool: &PgPool,
     client: &XApiClient,
     cipher: &TokenCipher,
+    billing: &BillingService,
 ) -> Result<(), sqlx::Error> {
-    let due_users: Vec<i64> = sqlx::query_scalar(
+    let due_connections: Vec<(i64, Uuid, String)> = sqlx::query_as(
         r#"
-        SELECT user_id
-        FROM platform_connections
-        WHERE platform = $1
-          AND status IN ('connected', 'error')
-          AND sync_in_progress = FALSE
-          AND next_scheduled_sync_at IS NOT NULL
-          AND next_scheduled_sync_at <= NOW()
-        ORDER BY next_scheduled_sync_at ASC
+        SELECT pc.user_id, pc.platform_account_id, pa.slot
+        FROM platform_connections pc
+        JOIN platform_accounts pa ON pa.id = pc.platform_account_id
+        WHERE pc.platform = $1
+          AND pc.status IN ('connected', 'error')
+          AND pc.sync_in_progress = FALSE
+          AND pc.next_scheduled_sync_at IS NOT NULL
+          AND pc.next_scheduled_sync_at <= NOW()
+        ORDER BY pc.next_scheduled_sync_at ASC
         LIMIT 5
         "#,
     )
@@ -1278,15 +1422,70 @@ async fn run_due_scheduled_syncs(
     .fetch_all(pool)
     .await?;
 
-    for user_id in due_users {
-        match sync_user_bookmarks(pool, client, cipher, user_id, SyncTrigger::Scheduled).await {
+    for (user_id, account_id, slot) in due_connections {
+        if slot == SLOT_ALT && !billing.is_user_pro(pool, user_id).await.unwrap_or(false) {
+            // Defer expired-Pro Alt scheduled syncs by 24h without recording an error so they
+            // neither burn X API quota nor starve the LIMIT 5 worker queue.
+            let deferred_until = Utc::now() + Duration::hours(24);
+            let _ = sqlx::query(
+                r#"
+                UPDATE platform_connections
+                SET next_scheduled_sync_at = $3,
+                    updated_at = NOW()
+                WHERE user_id = $1 AND platform_account_id = $2
+                "#,
+            )
+            .bind(user_id)
+            .bind(account_id)
+            .bind(deferred_until)
+            .execute(pool)
+            .await;
+            tracing::debug!(
+                user_id,
+                %account_id,
+                "Deferred scheduled X Alt sync because Pro entitlement is inactive"
+            );
+            continue;
+        }
+
+        match sync_user_bookmarks(
+            pool,
+            client,
+            cipher,
+            user_id,
+            account_id,
+            SyncTrigger::Scheduled,
+        )
+        .await
+        {
             Ok(_) => {}
             Err(XSyncError::AlreadyInProgress) => {}
             Err(error) => {
-                tracing::warn!(user_id, error = %error, "Scheduled X bookmark sync failed");
+                tracing::warn!(user_id, %account_id, error = %error, "Scheduled X bookmark sync failed");
             }
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_duplicate_x_account_conflict_messages() {
+        assert_eq!(
+            format_duplicate_x_account_message(Some("alice"), Some("Main")),
+            "This X account (@alice) is already connected to your 'Main' slot. Switch accounts on X and try again."
+        );
+        assert_eq!(
+            format_duplicate_x_account_message(Some("  "), Some("Alt")),
+            "This X account is already connected to your 'Alt' slot. Switch accounts on X and try again."
+        );
+        assert_eq!(
+            format_duplicate_x_account_message(Some("bob"), None),
+            "This X account (@bob) is already connected to your other slot. Switch accounts on X and try again."
+        );
+    }
 }

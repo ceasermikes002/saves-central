@@ -236,10 +236,12 @@ function parseErrorMessage(responseText: string, status: number): string {
  */
 export function importPinterestExport({
   files,
+  accountId,
   onProgress,
   signal,
 }: {
   files: File[];
+  accountId?: string | null;
   onProgress?: (progress: PinterestImportProgress) => void;
   signal?: AbortSignal;
 }): Promise<PinterestImportBatch> {
@@ -254,8 +256,11 @@ export function importPinterestExport({
       formData.append("files", file, file.name);
     }
 
+    const suffix = accountId
+      ? `?account_id=${encodeURIComponent(accountId)}`
+      : "";
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/v1/imports/pinterest");
+    xhr.open("POST", `/api/v1/imports/pinterest${suffix}`);
     xhr.setRequestHeader("Accept", "application/json");
 
     const onAbort = () => {
@@ -341,12 +346,13 @@ export function importPinterestExport({
 export const pinterestLibraryApi: PlatformLibraryApi<PinterestSavedPin> = {
   platform: "pinterest",
 
-  async listCollections(signal) {
+  async listCollections(signal, accountId) {
+    const query = new URLSearchParams({ platform: "pinterest" });
+    if (accountId) {
+      query.set("account_id", accountId);
+    }
     const load = async () => {
-      const data = await requestJson(
-        "/api/v1/collections?platform=pinterest",
-        signal,
-      );
+      const data = await requestJson(`/api/v1/collections?${query}`, signal);
       if (!Array.isArray(data)) {
         throw new Error("The Pinterest boards response was invalid.");
       }
@@ -354,7 +360,9 @@ export const pinterestLibraryApi: PlatformLibraryApi<PinterestSavedPin> = {
         parseLibraryCollectionSummary(entry, "Pinterest"),
       ) as LibraryCollection[];
     };
-    return signal ? load() : cacheRequest("pinterest:collections", load);
+    return signal
+      ? load()
+      : cacheRequest(`pinterest:collections:${accountId ?? "main"}`, load);
   },
 
   async listItems(
@@ -369,6 +377,9 @@ export const pinterestLibraryApi: PlatformLibraryApi<PinterestSavedPin> = {
       page: String(page),
       per_page: String(perPage),
     });
+    if (options?.accountId) {
+      query.set("account_id", options.accountId);
+    }
     if (options?.source) {
       query.set("source", options.source);
     }
@@ -391,7 +402,7 @@ export const pinterestLibraryApi: PlatformLibraryApi<PinterestSavedPin> = {
         throw error;
       }
     };
-    const cacheKey = `pinterest:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
+    const cacheKey = `pinterest:account:${options?.accountId ?? "main"}:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
     return signal ? load() : cacheRequest(cacheKey, load);
   },
 };

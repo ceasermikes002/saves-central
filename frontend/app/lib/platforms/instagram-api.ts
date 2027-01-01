@@ -194,11 +194,13 @@ function parseErrorMessage(responseText: string, status: number): string {
 export function importInstagramExport({
   savedPosts,
   savedCollections,
+  accountId,
   onProgress,
   signal,
 }: {
   savedPosts: File;
   savedCollections: File;
+  accountId?: string | null;
   onProgress?: (progress: InstagramImportProgress) => void;
   signal?: AbortSignal;
 }): Promise<InstagramImportBatch> {
@@ -212,8 +214,11 @@ export function importInstagramExport({
     formData.append("saved_posts", savedPosts, savedPosts.name);
     formData.append("saved_collections", savedCollections, savedCollections.name);
 
+    const suffix = accountId
+      ? `?account_id=${encodeURIComponent(accountId)}`
+      : "";
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/v1/imports/instagram");
+    xhr.open("POST", `/api/v1/imports/instagram${suffix}`);
     xhr.setRequestHeader("Accept", "application/json");
 
     const onAbort = () => {
@@ -299,9 +304,13 @@ export function importInstagramExport({
 export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {
   platform: "instagram",
 
-  async listCollections(signal) {
+  async listCollections(signal, accountId) {
+    const query = new URLSearchParams({ platform: "instagram" });
+    if (accountId) {
+      query.set("account_id", accountId);
+    }
     const load = async () => {
-      const data = await requestJson("/api/v1/collections?platform=instagram", signal);
+      const data = await requestJson(`/api/v1/collections?${query}`, signal);
       if (!Array.isArray(data)) {
         throw new Error("The Instagram collections response was invalid.");
       }
@@ -309,7 +318,7 @@ export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {
     };
     return signal
       ? load()
-      : cacheRequest("instagram:collections", load);
+      : cacheRequest(`instagram:collections:${accountId ?? "main"}`, load);
   },
 
   async listItems(
@@ -324,6 +333,9 @@ export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {
       page: String(page),
       per_page: String(perPage),
     });
+    if (options?.accountId) {
+      query.set("account_id", options.accountId);
+    }
     if (options?.source) {
       query.set("source", options.source);
     }
@@ -346,7 +358,7 @@ export const instagramLibraryApi: PlatformLibraryApi<InstagramSavedPost> = {
         throw error;
       }
     };
-    const cacheKey = `instagram:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
+    const cacheKey = `instagram:account:${options?.accountId ?? "main"}:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
     return signal ? load() : cacheRequest(cacheKey, load);
   },
 };

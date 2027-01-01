@@ -58,14 +58,24 @@ function getDefaultCopy(
           "Mobile Share Sheet saving & MCP access",
         ],
       };
+    case "multi_account":
+      return {
+        title: "Add an Alt account with Pro",
+        description: `Keep up to 2 completely separate social media accounts (Main + Alt) per platform with Saves Central Pro (${priceLabel}/month).`,
+        highlights: [
+          "Multiple social accounts (Main + Alt per platform)",
+          "200 Gemini AI searches per month",
+          "Unlimited manual collections & Mobile Share Sheet saving",
+        ],
+      };
     default:
       return {
         title: "Unlock Saves Central Pro",
-        description: `Get unlimited manual collections, 200 monthly AI searches, Mobile Share Sheet saving, and MCP access for ${priceLabel}/month.`,
+        description: `Get multiple social accounts (Main + Alt per platform), unlimited manual collections, 200 monthly AI searches, and Mobile Share Sheet saving for ${priceLabel}/month.`,
         highlights: [
+          "Multiple social accounts (Main + Alt per platform)",
           "200 Gemini AI searches per month",
-          "Unlimited manual collections",
-          "Mobile Share Sheet saving & MCP access",
+          "Unlimited manual collections & Mobile Share Sheet saving",
         ],
       };
   }

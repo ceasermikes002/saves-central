@@ -1,9 +1,12 @@
 import type {
+  AccountSlot,
   CollectionSource,
+  DeletePlatformAccountResult,
   LibraryCollection,
   LibraryItem,
   LibraryPlatform,
   MembershipSource,
+  PlatformAccount,
   PlatformFilter,
   PostMediaAttachment,
   XConnectionStatus,
@@ -11,10 +14,13 @@ import type {
 } from "@saves-central/core";
 
 export type {
+  AccountSlot,
   CollectionSource,
+  DeletePlatformAccountResult,
   LibraryCollection,
   LibraryPlatform,
   MembershipSource,
+  PlatformAccount,
   XConnectionStatus,
   XPublicMetrics,
 };
@@ -79,6 +85,7 @@ export const PLATFORMS: readonly PlatformMeta[] = [
 
 export interface PlatformImportSummary {
   platform: LibraryPlatform;
+  accountId?: string | null;
   totalItems: number;
   collectionCount: number;
   lastImportedAt: string | null;
@@ -94,15 +101,18 @@ export function toSavedPost(item: LibraryItem): SavedPost {
 /**
  * Builds a stable, cross-platform unique key for a collection.
  *
- * Collection IDs are only unique within a platform (for example, the virtual
- * `"other"` collection exists on every platform), so cross-platform lists and
- * lookup maps must key by `(platform, id)`.
+ * Collection IDs are only unique within a `(platform, account)` scope (for
+ * example, the virtual `"other"` collection exists on every platform account),
+ * so cross-platform lists and lookup maps must key by `(platform, accountId?, id)`.
  */
 export function getCollectionKey(
   platform: LibraryPlatform,
   collectionId: string,
+  accountId?: string | null,
 ): string {
-  return `${platform}:${collectionId}`;
+  return accountId
+    ? `${platform}:${accountId}:${collectionId}`
+    : `${platform}:${collectionId}`;
 }
 
 export function isLibraryPlatform(value: unknown): value is LibraryPlatform {

@@ -1,8 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { CollectionNavigation } from "../components/collection-navigation";
 import { ManualImportFreshness } from "../components/manual-import-freshness";
+import {
+  AltReadOnlyBanner,
+  PlatformAccountSwitcher,
+} from "../components/platform-account-switcher";
 import {
   PlatformSearchBar,
   PlatformSearchFooter,
@@ -11,15 +16,40 @@ import {
 } from "../components/platform-search";
 import { PinterestPost } from "../components/platforms/pinterest-post";
 import { SavedPostViewer } from "../components/saved-post-viewer";
+import { useSharedBillingStatus } from "../hooks/use-billing-status";
+import {
+  syncAccountIdInUrl,
+  usePlatformAccounts,
+} from "../hooks/use-platform-accounts";
 import { useSavedLibrary } from "../hooks/use-saved-library";
 import { pinterestLibraryApi } from "../lib/platforms/pinterest-api";
 
 export function PinterestLibrary() {
-  const library = useSavedLibrary(pinterestLibraryApi);
-  const search = usePlatformSearch("pinterest");
+  const searchParams = useSearchParams();
+  const initialAccountId =
+    searchParams.get("account_id") ?? searchParams.get("accountId");
+
+  const billing = useSharedBillingStatus();
+  const accountsState = usePlatformAccounts({
+    platform: "pinterest",
+    initialAccountId,
+  });
+  const activeAccountId = accountsState.queryAccountId;
+  const isAltSelected = accountsState.selectedAccount?.slot === "alt";
+  const isAltReadOnly =
+    isAltSelected && billing.loaded && !billing.multiAccountEnabled;
+
+  const library = useSavedLibrary(pinterestLibraryApi, activeAccountId);
+  const search = usePlatformSearch("pinterest", activeAccountId);
   const selectedCollection = library.selectedCollection;
   const isOther = selectedCollection?.id === "other";
   const numberFormatter = new Intl.NumberFormat();
+
+  const handleSelectAccount = (accountId: string) => {
+    const target = accountsState.accounts.find((a) => a.id === accountId);
+    accountsState.selectAccount(accountId);
+    syncAccountIdInUrl(target?.slot === "alt" ? accountId : null);
+  };
 
   const handleSelectCollection = (collectionId: string) => {
     if (search.isSearchActive) {
@@ -28,22 +58,45 @@ export function PinterestLibrary() {
     library.selectCollection(collectionId);
   };
 
+  const settingsHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/settings/pinterest?accountId=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/settings/pinterest";
+  const importHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/library?view=import&platform=pinterest&account_id=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : "/library?view=import&platform=pinterest";
+
   return (
     <div className="library">
       <header className="library-header">
         <div className="library-heading">
           <div className="library-section-meta">
             <p className="section-label">Pinterest</p>
-            <ManualImportFreshness platform="pinterest" variant="inline" />
+            <PlatformAccountSwitcher
+              platform="pinterest"
+              accounts={accountsState.accounts}
+              selectedAccount={accountsState.selectedAccount}
+              loading={accountsState.loading}
+              mutating={accountsState.mutating}
+              multiAccountEnabled={billing.multiAccountEnabled}
+              billingLoaded={billing.loaded}
+              mode="compact"
+              onSelectAccount={handleSelectAccount}
+              onAddAlt={accountsState.addAlt}
+              onAccountCreated={(created) => syncAccountIdInUrl(created.id)}
+            />
+            <ManualImportFreshness
+              platform="pinterest"
+              accountId={activeAccountId}
+              variant="inline"
+            />
           </div>
           <h1>{selectedCollection?.name ?? "Saved pins"}</h1>
           {isOther && (
             <p className="library-heading-note">
               Saved pins not assigned to a board.{" "}
-              <Link
-                href="/settings/pinterest"
-                className="library-heading-note-link"
-              >
+              <Link href={settingsHref} className="library-heading-note-link">
                 Organize in Settings
               </Link>
             </p>
@@ -56,6 +109,15 @@ export function PinterestLibrary() {
           onSelect={handleSelectCollection}
         />
       </header>
+
+      {isAltReadOnly && accountsState.selectedAccount ? (
+        <div className="library-banner-strip">
+          <AltReadOnlyBanner
+            accountLabel={accountsState.selectedAccount.label}
+            context="library"
+          />
+        </div>
+      ) : null}
 
       <PlatformSearchBar search={search} />
 
@@ -76,7 +138,9 @@ export function PinterestLibrary() {
               emptyMessage={
                 library.loadingCollections
                   ? "Loading boards…"
-                  : "No Pinterest pins yet."
+                  : isAltSelected && accountsState.selectedAccount
+                    ? `No Pinterest pins in “${accountsState.selectedAccount.label}” yet.`
+                    : "No Pinterest pins yet."
               }
               emptyDescription={
                 library.loadingCollections
@@ -84,9 +148,9 @@ export function PinterestLibrary() {
                   : "Request your Pinterest data export, unzip the pinterest folder, and upload the HTML files from pins/ (such as 0001.html) to browse your boards here."
               }
               emptyAction={
-                library.loadingCollections ? undefined : (
+                library.loadingCollections || isAltReadOnly ? undefined : (
                   <Link
-                    href="/library?view=import&platform=pinterest"
+                    href={importHref}
                     className="landing-btn-primary landing-btn-sm"
                   >
                     Import Pinterest pins

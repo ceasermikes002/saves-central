@@ -24,7 +24,7 @@ import { useSettingsUser } from "./settings-shell";
 
 const FREE_FEATURES = [
   "Unlimited archive imports (Instagram, YouTube, Pinterest, TikTok)",
-  "X & Pinterest OAuth sync",
+  "X OAuth bookmark sync (Pinterest OAuth coming soon)",
   "Full-library keyword search",
   "10 Gemini AI searches / month",
   "Up to 5 manual collections",
@@ -33,9 +33,10 @@ const FREE_FEATURES = [
 const PRO_FEATURES = [
   "Everything in Free",
   "200 Gemini AI searches / month",
+  "Multiple social accounts (Main + Alt per platform)",
   "Mobile app share-sheet saving",
-  "MCP server access",
   "Unlimited manual collections",
+  "MCP server access (coming soon)",
 ] as const;
 
 // Deduplicates post-checkout reconciliation across React 19 Strict Mode double-mounts
@@ -744,9 +745,9 @@ export function BillingSettingsView() {
                     : subscription?.cancel_at_period_end && periodEndLabel
                       ? `Your subscription is set to cancel on ${periodEndLabel}. You'll keep Pro access until then.`
                       : isEarlyAdopter
-                        ? "You have full Saves Central Pro access with 200 monthly AI searches, unlimited manual collections, mobile share-sheet saving, and MCP server access."
-                        : "You have full Saves Central Pro access across web, mobile share-sheet saving, and MCP."
-                  : `Upgrade to Pro (${monthlyPrice}/month) for 200 monthly Gemini AI searches, unlimited manual collections, mobile share-sheet saving, and MCP server access.`}
+                        ? "You have full Saves Central Pro access with 200 monthly AI searches, multiple social accounts (Main + Alt per platform), unlimited manual collections, mobile share-sheet saving, and MCP server access when it launches."
+                        : "You have full Saves Central Pro access across web, multiple social accounts (Main + Alt), and mobile share-sheet saving, with MCP server access coming soon."
+                  : `Upgrade to Pro (${monthlyPrice}/month) for 200 monthly Gemini AI searches, multiple social accounts (Main + Alt per platform), unlimited manual collections, mobile share-sheet saving, and upcoming MCP server access.`}
               </p>
 
               <div className="billing-actions-row">
@@ -887,7 +888,7 @@ export function BillingSettingsView() {
 
               <div className="billing-entitlement-pills">
                 <div className="billing-entitlement-row">
-                  <span>X &amp; Pinterest OAuth sync</span>
+                  <span>X OAuth bookmark sync</span>
                   <Badge
                     variant="outline"
                     className={
@@ -899,6 +900,27 @@ export function BillingSettingsView() {
                     {billing.entitlements.x_oauth_enabled
                       ? "Included"
                       : "Unavailable"}
+                  </Badge>
+                </div>
+                <div className="billing-entitlement-row">
+                  <span>Pinterest OAuth sync</span>
+                  <Badge variant="outline" className="import-ext-badge">
+                    Coming soon
+                  </Badge>
+                </div>
+                <div className="billing-entitlement-row">
+                  <span>Multiple social accounts (Main + Alt)</span>
+                  <Badge
+                    variant="outline"
+                    className={
+                      billing.entitlements.multi_account_enabled
+                        ? "import-ready-badge"
+                        : "import-ext-badge"
+                    }
+                  >
+                    {billing.entitlements.multi_account_enabled
+                      ? "Included"
+                      : "Pro"}
                   </Badge>
                 </div>
                 <div className="billing-entitlement-row">
@@ -918,15 +940,10 @@ export function BillingSettingsView() {
                 </div>
                 <div className="billing-entitlement-row">
                   <span>MCP server access</span>
-                  <Badge
-                    variant="outline"
-                    className={
-                      billing.entitlements.mcp_enabled
-                        ? "import-ready-badge"
-                        : "import-ext-badge"
-                    }
-                  >
-                    {billing.entitlements.mcp_enabled ? "Included" : "Pro"}
+                  <Badge variant="outline" className="import-ext-badge">
+                    {billing.entitlements.mcp_enabled
+                      ? "Coming soon"
+                      : "Pro · Coming soon"}
                   </Badge>
                 </div>
               </div>

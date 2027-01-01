@@ -136,8 +136,9 @@ function FeatureRow({
 const PRO_BENEFITS = [
   "200 Gemini AI searches every month (vs 10 on Free)",
   "Unlimited manual collections across all 5 platforms",
+  "Multiple social accounts (Main + Alt per platform)",
   "Mobile Share Sheet instant saving from any app",
-  "MCP Server access for AI assistants & workflows",
+  "MCP Server access for AI assistants (coming soon)",
 ] as const;
 
 const PRIVACY_POLICY_URL = `${SITE_BASE_URL}/privacy-policy`;
@@ -413,7 +414,7 @@ export function BillingScreen(): React.JSX.Element {
           </View>
         ) : (
           <Text style={styles.planMetaText}>
-            Includes X & Pinterest OAuth sync, up to 5 manual collections, and{" "}
+            Includes X OAuth bookmark sync, up to 5 manual collections, and{" "}
             {entitlements?.aiSearchLimit ?? 10} Gemini AI searches each month.
           </Text>
         )}
@@ -625,6 +626,13 @@ export function BillingScreen(): React.JSX.Element {
           <View style={styles.featureGroup}>
             <FeatureRow
               isFirst
+              icon="people-outline"
+              title="Multiple Social Accounts"
+              subtitle="Keep completely separate Main & Alt libraries per platform"
+              badge={entitlements.multiAccountEnabled ? "Included" : "Pro"}
+              included={entitlements.multiAccountEnabled}
+            />
+            <FeatureRow
               icon="share-outline"
               title="Mobile Share Sheet"
               subtitle="Save links directly from Instagram, X, YouTube, Pinterest & TikTok"
@@ -635,15 +643,22 @@ export function BillingScreen(): React.JSX.Element {
               icon="terminal-outline"
               title="MCP Server Access"
               subtitle="Connect your saved library to Claude & AI agents"
-              badge={entitlements.mcpEnabled ? "Included" : "Pro"}
-              included={entitlements.mcpEnabled}
+              badge={entitlements.mcpEnabled ? "Coming soon" : "Pro · Soon"}
+              included={false}
             />
             <FeatureRow
               icon="sync-outline"
-              title="X & Pinterest OAuth"
-              subtitle="Connect accounts & import archives across platforms"
+              title="X OAuth Bookmark Sync"
+              subtitle="Automatic 14-day X bookmark sync & archive imports"
               badge="Included Free"
               included={entitlements.xOauthEnabled}
+            />
+            <FeatureRow
+              icon="logo-pinterest"
+              title="Pinterest OAuth Sync"
+              subtitle="HTML privacy archive import is live; OAuth sync pending approval"
+              badge="Coming soon"
+              included={false}
             />
           </View>
         </>

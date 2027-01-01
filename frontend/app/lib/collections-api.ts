@@ -139,18 +139,31 @@ async function mutateJson(
   return data;
 }
 
-function platformQuery(platform: LibraryPlatform): string {
-  return `?platform=${encodeURIComponent(platform)}`;
+function platformQuery(
+  platform: LibraryPlatform,
+  accountId?: string | null,
+): string {
+  const params = new URLSearchParams({ platform });
+  if (accountId) {
+    params.set("account_id", accountId);
+  }
+  return `?${params.toString()}`;
 }
 
-/** Creates a manual collection for `platform` and invalidates the client cache. */
+/** Creates a manual collection for `platform` (scoped to `accountId` if provided) and invalidates the client cache. */
 export async function createManualCollection(
   platform: LibraryPlatform,
   name: string,
+  accountId?: string | null,
 ): Promise<LibraryCollection> {
+  const body: { name: string; platform: LibraryPlatform; account_id?: string } =
+    { name, platform };
+  if (accountId) {
+    body.account_id = accountId;
+  }
   const data = await mutateJson(
-    `/api/v1/collections${platformQuery(platform)}`,
-    { method: "POST", body: { name, platform } },
+    `/api/v1/collections${platformQuery(platform, accountId)}`,
+    { method: "POST", body },
     "Could not create collection",
   );
   return parseLibraryCollectionSummary(data, platform);
@@ -161,10 +174,16 @@ export async function renameManualCollection(
   platform: LibraryPlatform,
   collectionId: string,
   name: string,
+  accountId?: string | null,
 ): Promise<LibraryCollection> {
+  const body: { name: string; platform: LibraryPlatform; account_id?: string } =
+    { name, platform };
+  if (accountId) {
+    body.account_id = accountId;
+  }
   const data = await mutateJson(
-    `/api/v1/collections/${encodeURIComponent(collectionId)}${platformQuery(platform)}`,
-    { method: "PATCH", body: { name, platform } },
+    `/api/v1/collections/${encodeURIComponent(collectionId)}${platformQuery(platform, accountId)}`,
+    { method: "PATCH", body },
     "Could not rename collection",
   );
   return parseLibraryCollectionSummary(data, platform);
@@ -174,9 +193,10 @@ export async function renameManualCollection(
 export async function deleteManualCollection(
   platform: LibraryPlatform,
   collectionId: string,
+  accountId?: string | null,
 ): Promise<DeleteCollectionResult> {
   const data = await mutateJson(
-    `/api/v1/collections/${encodeURIComponent(collectionId)}${platformQuery(platform)}`,
+    `/api/v1/collections/${encodeURIComponent(collectionId)}${platformQuery(platform, accountId)}`,
     { method: "DELETE" },
     "Could not delete collection",
   );
@@ -198,10 +218,17 @@ export async function moveUnassignedItems(
   platform: LibraryPlatform,
   targetCollectionId: string,
   itemIds: string[],
+  accountId?: string | null,
 ): Promise<MoveItemsResult> {
+  const body: { item_ids: string[]; account_id?: string } = {
+    item_ids: itemIds,
+  };
+  if (accountId) {
+    body.account_id = accountId;
+  }
   const data = await mutateJson(
-    `/api/v1/collections/${encodeURIComponent(targetCollectionId)}/items${platformQuery(platform)}`,
-    { method: "POST", body: { item_ids: itemIds } },
+    `/api/v1/collections/${encodeURIComponent(targetCollectionId)}/items${platformQuery(platform, accountId)}`,
+    { method: "POST", body },
     "Could not move saved post",
   );
   if (
@@ -226,9 +253,10 @@ export async function undoManualItemMove(
   platform: LibraryPlatform,
   collectionId: string,
   itemId: string,
+  accountId?: string | null,
 ): Promise<UndoItemMoveResult> {
   const data = await mutateJson(
-    `/api/v1/collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(itemId)}${platformQuery(platform)}`,
+    `/api/v1/collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(itemId)}${platformQuery(platform, accountId)}`,
     { method: "DELETE" },
     "Could not return post to Other",
   );
@@ -253,15 +281,24 @@ export async function reassignManualItem(
   itemId: string,
   fromCollectionId: string,
   toCollectionId: string,
+  accountId?: string | null,
 ): Promise<ReassignItemResult> {
+  const body: {
+    from_collection_id: string;
+    to_collection_id: string;
+    account_id?: string;
+  } = {
+    from_collection_id: fromCollectionId,
+    to_collection_id: toCollectionId,
+  };
+  if (accountId) {
+    body.account_id = accountId;
+  }
   const data = await mutateJson(
-    `/api/v1/items/${encodeURIComponent(itemId)}/move${platformQuery(platform)}`,
+    `/api/v1/items/${encodeURIComponent(itemId)}/move${platformQuery(platform, accountId)}`,
     {
       method: "POST",
-      body: {
-        from_collection_id: fromCollectionId,
-        to_collection_id: toCollectionId,
-      },
+      body,
     },
     "Could not move saved post to another collection",
   );

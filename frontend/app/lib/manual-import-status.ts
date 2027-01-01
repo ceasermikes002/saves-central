@@ -82,9 +82,17 @@ function parseManualImportStatus(value: unknown): ManualImportStatus {
  */
 export async function getManualImportStatus(
   platform: ManualImportPlatform,
-  options?: { bypassCache?: boolean; signal?: AbortSignal },
+  options?: {
+    accountId?: string | null;
+    bypassCache?: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<ManualImportStatus> {
-  const path = `/api/v1/imports/status?platform=${encodeURIComponent(platform)}`;
+  const params = new URLSearchParams({ platform });
+  if (options?.accountId) {
+    params.set("account_id", options.accountId);
+  }
+  const path = `/api/v1/imports/status?${params.toString()}`;
   const load = async (signal?: AbortSignal) =>
     parseManualImportStatus(await requestJson(path, signal));
 
@@ -93,7 +101,10 @@ export async function getManualImportStatus(
   }
   // Omit the caller's abort signal from the shared cached promise so one unmounting
   // component does not cancel a request shared with another view.
-  return cacheRequest(`manual-import-status:${platform}`, () => load());
+  return cacheRequest(
+    `manual-import-status:${platform}:${options?.accountId ?? "main"}`,
+    () => load(),
+  );
 }
 
 /**

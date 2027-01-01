@@ -5,8 +5,12 @@ use crate::{
     platforms::instagram::collections::{
         ItemCursor, decode_cursor, encode_cursor, escape_like_pattern,
     },
-    repositories::collections::{
-        OTHER_COLLECTION_ID, PageInfo, RepoError, platform_collections_lock_key,
+    repositories::{
+        collections::{OTHER_COLLECTION_ID, PageInfo, RepoError},
+        platform_accounts::{
+            ResolvedPlatformAccount, SLOT_ALT, account_collections_lock_key, ensure_main_account,
+            parse_account_slot, resolve_account_by_id,
+        },
     },
 };
 use chrono::{DateTime, Utc};
@@ -54,6 +58,9 @@ pub struct ItemCollectionRef {
 pub struct LibraryItemResponse {
     pub id: Uuid,
     pub platform: String,
+    pub platform_account_id: Uuid,
+    pub account_slot: String,
+    pub account_label: String,
     pub external_id: Option<String>,
     pub url: String,
     pub canonical_url: String,
@@ -72,6 +79,9 @@ pub struct LibraryItemResponse {
 struct LibraryItemRow {
     id: Uuid,
     platform: String,
+    platform_account_id: Uuid,
+    account_slot: String,
+    account_label: String,
     external_id: Option<String>,
     url: String,
     canonical_url: String,
@@ -109,11 +119,67 @@ pub struct LibraryItemsResponse {
 /// Filter and pagination parameters for `GET /api/v1/items`.
 pub struct ListSavedItemsParams {
     pub platform: Option<String>,
+    pub account_id: Option<Uuid>,
+    pub account_slot: Option<String>,
     pub collection_id: Option<String>,
     pub query: Option<String>,
     pub page: Option<i64>,
     pub per_page: Option<i64>,
     pub cursor: Option<String>,
+}
+
+/// Resolved account isolation scope for cross-platform browsing and AI search.
+///
+/// Enforces that `Main` and `Alt` saves are never mixed in All Saves or AI Search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountScope {
+    /// Restrict results to one specific platform account UUID.
+    AccountId(Uuid),
+    /// Restrict results across platforms to a single slot (`"main"` or `"alt"`).
+    Slot(&'static str),
+}
+
+impl AccountScope {
+    fn as_query_filters(self) -> (Option<Uuid>, Option<&'static str>) {
+        match self {
+            Self::AccountId(id) => (Some(id), None),
+            Self::Slot(slot) => (None, Some(slot)),
+        }
+    }
+
+    /// Returns `true` when `item` belongs to this resolved account scope.
+    pub fn matches(self, item: &LibraryItemResponse) -> bool {
+        match self {
+            Self::AccountId(id) => item.platform_account_id == id,
+            Self::Slot(slot) => item.account_slot == slot,
+        }
+    }
+}
+
+/// Resolves and validates the requested account scope (`account_id` or `account_slot`) for
+/// `user_id`, rejecting cross-platform mismatches and unauthorized account IDs.
+pub async fn resolve_account_scope(
+    pool: &PgPool,
+    user_id: i64,
+    platform_filter: Option<&str>,
+    account_id: Option<Uuid>,
+    account_slot: Option<&str>,
+) -> Result<AccountScope, RepoError> {
+    if let Some(id) = account_id {
+        let resolved = resolve_account_by_id(pool, user_id, id).await?;
+        if let Some(expected_platform) = platform_filter
+            && resolved.platform != expected_platform
+        {
+            return Err(RepoError::BadRequest(format!(
+                "Platform account belongs to '{}', not '{expected_platform}'.",
+                resolved.platform
+            )));
+        }
+        Ok(AccountScope::AccountId(resolved.id))
+    } else {
+        let slot = parse_account_slot(account_slot)?;
+        Ok(AccountScope::Slot(slot))
+    }
 }
 
 enum CollectionFilter {
@@ -134,17 +200,27 @@ fn parse_collection_filter(raw: Option<&str>) -> Result<CollectionFilter, RepoEr
     }
 }
 
-/// Lists and searches saved items across all platforms for `user_id`.
+/// Lists and searches saved items for `user_id`, strictly isolated by `account_id` or
+/// `account_slot` (`"main"` by default so `Main` and `Alt` saves are never mixed).
 ///
 /// Search matches case-insensitively across caption, title, owner name/username, hashtags,
-/// and collection names. Platform counts reflect the active search/collection query across
-/// every platform so filter pills always display accurate totals.
+/// and collection names. Platform counts reflect the active account/search/collection scope
+/// across platforms so filter pills always display accurate isolated totals.
 pub async fn list_saved_items(
     pool: &PgPool,
     user_id: i64,
     params: ListSavedItemsParams,
 ) -> Result<LibraryItemsResponse, RepoError> {
     let platform_filter = parse_optional_platform(params.platform.as_deref())?;
+    let account_scope = resolve_account_scope(
+        pool,
+        user_id,
+        platform_filter,
+        params.account_id,
+        params.account_slot.as_deref(),
+    )
+    .await?;
+    let (scope_account_id, scope_slot) = account_scope.as_query_filters();
     let collection_filter = parse_collection_filter(params.collection_id.as_deref())?;
 
     let page = params.page.unwrap_or(1);
@@ -193,42 +269,49 @@ pub async fn list_saved_items(
                COUNT(*) FILTER (WHERE si.platform = 'pinterest') AS pinterest,
                COUNT(*) FILTER (WHERE si.platform = 'tiktok') AS tiktok
         FROM saved_items si
+        INNER JOIN platform_accounts pa
+            ON pa.id = si.platform_account_id
+           AND pa.user_id = si.user_id
         WHERE si.user_id = $1
+          AND ($2::uuid IS NULL OR si.platform_account_id = $2)
+          AND ($3::text IS NULL OR pa.slot = $3)
           AND (
-              NOT $2
+              NOT $4
               OR NOT EXISTS (
                   SELECT 1 FROM saved_item_collections sic
                   WHERE sic.saved_item_id = si.id
               )
           )
           AND (
-              $3::uuid IS NULL
+              $5::uuid IS NULL
               OR EXISTS (
                   SELECT 1 FROM saved_item_collections sic
-                  WHERE sic.saved_item_id = si.id AND sic.collection_id = $3
+                  WHERE sic.saved_item_id = si.id AND sic.collection_id = $5
               )
           )
           AND (
-              $4::text IS NULL
-              OR fold_search_text(si.caption) ILIKE fold_search_text($4) ESCAPE '\'
-              OR fold_search_text(si.title) ILIKE fold_search_text($4) ESCAPE '\'
-              OR fold_search_text(si.owner_name) ILIKE fold_search_text($4) ESCAPE '\'
-              OR fold_search_text(si.owner_username) ILIKE fold_search_text($4) ESCAPE '\'
+              $6::text IS NULL
+              OR fold_search_text(si.caption) ILIKE fold_search_text($6) ESCAPE '\'
+              OR fold_search_text(si.title) ILIKE fold_search_text($6) ESCAPE '\'
+              OR fold_search_text(si.owner_name) ILIKE fold_search_text($6) ESCAPE '\'
+              OR fold_search_text(si.owner_username) ILIKE fold_search_text($6) ESCAPE '\'
               OR EXISTS (
                   SELECT 1 FROM unnest(si.hashtags) AS tag
-                  WHERE fold_search_text(tag) ILIKE fold_search_text($4) ESCAPE '\'
+                  WHERE fold_search_text(tag) ILIKE fold_search_text($6) ESCAPE '\'
               )
               OR EXISTS (
                   SELECT 1
                   FROM saved_item_collections sic
                   INNER JOIN collections c ON c.id = sic.collection_id
                   WHERE sic.saved_item_id = si.id
-                    AND fold_search_text(c.name) ILIKE fold_search_text($4) ESCAPE '\'
+                    AND fold_search_text(c.name) ILIKE fold_search_text($6) ESCAPE '\'
               )
           )
         "#,
     )
     .bind(user_id)
+    .bind(scope_account_id)
+    .bind(scope_slot)
     .bind(filter_unassigned)
     .bind(filter_collection_uuid)
     .bind(&search_pattern)
@@ -256,6 +339,9 @@ pub async fn list_saved_items(
         r#"
         SELECT si.id,
                si.platform,
+               si.platform_account_id,
+               pa.slot AS account_slot,
+               pa.label AS account_label,
                si.external_id,
                si.url,
                si.canonical_url,
@@ -284,55 +370,62 @@ pub async fn list_saved_items(
                ) AS collections,
                si.raw_data
         FROM saved_items si
+        INNER JOIN platform_accounts pa
+            ON pa.id = si.platform_account_id
+           AND pa.user_id = si.user_id
         WHERE si.user_id = $1
           AND ($2::text IS NULL OR si.platform = $2)
+          AND ($3::uuid IS NULL OR si.platform_account_id = $3)
+          AND ($4::text IS NULL OR pa.slot = $4)
           AND (
-              NOT $3
+              NOT $5
               OR NOT EXISTS (
                   SELECT 1 FROM saved_item_collections sic
                   WHERE sic.saved_item_id = si.id
               )
           )
           AND (
-              $4::uuid IS NULL
+              $6::uuid IS NULL
               OR EXISTS (
                   SELECT 1 FROM saved_item_collections sic
-                  WHERE sic.saved_item_id = si.id AND sic.collection_id = $4
+                  WHERE sic.saved_item_id = si.id AND sic.collection_id = $6
               )
           )
           AND (
-              $5::text IS NULL
-              OR fold_search_text(si.caption) ILIKE fold_search_text($5) ESCAPE '\'
-              OR fold_search_text(si.title) ILIKE fold_search_text($5) ESCAPE '\'
-              OR fold_search_text(si.owner_name) ILIKE fold_search_text($5) ESCAPE '\'
-              OR fold_search_text(si.owner_username) ILIKE fold_search_text($5) ESCAPE '\'
+              $7::text IS NULL
+              OR fold_search_text(si.caption) ILIKE fold_search_text($7) ESCAPE '\'
+              OR fold_search_text(si.title) ILIKE fold_search_text($7) ESCAPE '\'
+              OR fold_search_text(si.owner_name) ILIKE fold_search_text($7) ESCAPE '\'
+              OR fold_search_text(si.owner_username) ILIKE fold_search_text($7) ESCAPE '\'
               OR EXISTS (
                   SELECT 1 FROM unnest(si.hashtags) AS tag
-                  WHERE fold_search_text(tag) ILIKE fold_search_text($5) ESCAPE '\'
+                  WHERE fold_search_text(tag) ILIKE fold_search_text($7) ESCAPE '\'
               )
               OR EXISTS (
                   SELECT 1
                   FROM saved_item_collections sic
                   INNER JOIN collections c ON c.id = sic.collection_id
                   WHERE sic.saved_item_id = si.id
-                    AND fold_search_text(c.name) ILIKE fold_search_text($5) ESCAPE '\'
+                    AND fold_search_text(c.name) ILIKE fold_search_text($7) ESCAPE '\'
               )
           )
           AND (
-              NOT $6
-              OR ($7 AND (
-                  si.saved_at < $8
-                  OR (si.saved_at = $8 AND si.id > $9)
+              NOT $8
+              OR ($9 AND (
+                  si.saved_at < $10
+                  OR (si.saved_at = $10 AND si.id > $11)
                   OR si.saved_at IS NULL
               ))
-              OR (NOT $7 AND si.saved_at IS NULL AND si.id > $9)
+              OR (NOT $9 AND si.saved_at IS NULL AND si.id > $11)
           )
         ORDER BY si.saved_at DESC NULLS LAST, si.id ASC
-        LIMIT $10 OFFSET $11
+        LIMIT $12 OFFSET $13
         "#,
     )
     .bind(user_id)
     .bind(platform_filter)
+    .bind(scope_account_id)
+    .bind(scope_slot)
     .bind(filter_unassigned)
     .bind(filter_collection_uuid)
     .bind(&search_pattern)
@@ -367,6 +460,9 @@ pub async fn list_saved_items(
         .map(|row| LibraryItemResponse {
             id: row.id,
             platform: row.platform,
+            platform_account_id: row.platform_account_id,
+            account_slot: row.account_slot,
+            account_label: row.account_label,
             external_id: row.external_id,
             url: row.url,
             canonical_url: row.canonical_url,
@@ -414,7 +510,8 @@ struct AiCandidateRow {
 }
 
 /// Fetches a compact catalog of saved items for context-aware AI search, scoped strictly to
-/// `user_id` and the optional `platform_filter`.
+/// `user_id`, the optional `platform_filter`, and the active sub-account (`account_id` or
+/// `account_slot`) so `Main` and `Alt` saves are never mixed.
 ///
 /// Ordering is designed for Gemini 4 implicit prompt caching (95% discount on matching prefixes):
 /// - When the entire scoped library fits within `limit`, items are returned in a deterministic,
@@ -427,19 +524,38 @@ pub async fn list_ai_search_candidates(
     pool: &PgPool,
     user_id: i64,
     platform_filter: Option<&str>,
+    account_id: Option<Uuid>,
+    account_slot: &str,
     query_keywords: &[String],
     limit: i64,
 ) -> Result<(Vec<AiSearchCandidate>, i64), RepoError> {
+    let account_scope = resolve_account_scope(
+        pool,
+        user_id,
+        platform_filter,
+        account_id,
+        Some(account_slot),
+    )
+    .await?;
+    let (scope_account_id, scope_slot) = account_scope.as_query_filters();
+
     let total_in_scope: i64 = sqlx::query_scalar(
         r#"
         SELECT COUNT(*)
         FROM saved_items si
+        INNER JOIN platform_accounts pa
+            ON pa.id = si.platform_account_id
+           AND pa.user_id = si.user_id
         WHERE si.user_id = $1
           AND ($2::text IS NULL OR si.platform = $2)
+          AND ($3::uuid IS NULL OR si.platform_account_id = $3)
+          AND ($4::text IS NULL OR pa.slot = $4)
         "#,
     )
     .bind(user_id)
     .bind(platform_filter)
+    .bind(scope_account_id)
+    .bind(scope_slot)
     .fetch_one(pool)
     .await?;
 
@@ -484,14 +600,21 @@ pub async fn list_ai_search_candidates(
                        '{}'::text[]
                    ) AS media_alt_texts
             FROM saved_items si
+            INNER JOIN platform_accounts pa
+                ON pa.id = si.platform_account_id
+               AND pa.user_id = si.user_id
             WHERE si.user_id = $1
               AND ($2::text IS NULL OR si.platform = $2)
+              AND ($3::uuid IS NULL OR si.platform_account_id = $3)
+              AND ($4::text IS NULL OR pa.slot = $4)
             ORDER BY si.saved_at ASC NULLS FIRST, si.id ASC
-            LIMIT $3
+            LIMIT $5
             "#,
         )
         .bind(user_id)
         .bind(platform_filter)
+        .bind(scope_account_id)
+        .bind(scope_slot)
         .bind(limit)
         .fetch_all(pool)
         .await?
@@ -518,10 +641,15 @@ pub async fn list_ai_search_candidates(
                        si.saved_at,
                        si.raw_data
                 FROM saved_items si
+                INNER JOIN platform_accounts pa
+                    ON pa.id = si.platform_account_id
+                   AND pa.user_id = si.user_id
                 WHERE si.user_id = $1
                   AND ($2::text IS NULL OR si.platform = $2)
+                  AND ($3::uuid IS NULL OR si.platform_account_id = $3)
+                  AND ($4::text IS NULL OR pa.slot = $4)
                 ORDER BY si.saved_at DESC NULLS LAST, si.id ASC
-                LIMIT $4
+                LIMIT $6
             ),
             keyword_tail AS (
                 SELECT si.id,
@@ -534,16 +662,21 @@ pub async fn list_ai_search_candidates(
                        si.saved_at,
                        si.raw_data
                 FROM saved_items si
+                INNER JOIN platform_accounts pa
+                    ON pa.id = si.platform_account_id
+                   AND pa.user_id = si.user_id
                 WHERE si.user_id = $1
                   AND ($2::text IS NULL OR si.platform = $2)
+                  AND ($3::uuid IS NULL OR si.platform_account_id = $3)
+                  AND ($4::text IS NULL OR pa.slot = $4)
                   AND NOT EXISTS (
                       SELECT 1 FROM stable_prefix sp WHERE sp.id = si.id
                   )
                 ORDER BY
                     CASE
-                        WHEN cardinality($3::text[]) > 0 AND EXISTS (
+                        WHEN cardinality($5::text[]) > 0 AND EXISTS (
                             SELECT 1
-                            FROM unnest($3::text[]) AS pat
+                            FROM unnest($5::text[]) AS pat
                             WHERE fold_search_text(si.caption) ILIKE fold_search_text(pat) ESCAPE '\'
                                OR fold_search_text(si.title) ILIKE fold_search_text(pat) ESCAPE '\'
                                OR fold_search_text(si.owner_name) ILIKE fold_search_text(pat) ESCAPE '\'
@@ -565,7 +698,7 @@ pub async fn list_ai_search_candidates(
                     END ASC,
                     si.saved_at DESC NULLS LAST,
                     si.id ASC
-                LIMIT $5
+                LIMIT $7
             ),
             combined AS (
                 SELECT 0 AS bucket, sp.* FROM stable_prefix sp
@@ -609,6 +742,8 @@ pub async fn list_ai_search_candidates(
         )
         .bind(user_id)
         .bind(platform_filter)
+        .bind(scope_account_id)
+        .bind(scope_slot)
         .bind(&like_patterns)
         .bind(prefix_limit)
         .bind(tail_limit)
@@ -649,6 +784,9 @@ pub async fn fetch_saved_items_by_ids(
         r#"
         SELECT si.id,
                si.platform,
+               si.platform_account_id,
+               pa.slot AS account_slot,
+               pa.label AS account_label,
                si.external_id,
                si.url,
                si.canonical_url,
@@ -677,6 +815,9 @@ pub async fn fetch_saved_items_by_ids(
                ) AS collections,
                si.raw_data
         FROM saved_items si
+        INNER JOIN platform_accounts pa
+            ON pa.id = si.platform_account_id
+           AND pa.user_id = si.user_id
         WHERE si.user_id = $1
           AND si.id = ANY($2::uuid[])
         "#,
@@ -691,6 +832,9 @@ pub async fn fetch_saved_items_by_ids(
         .map(|row| LibraryItemResponse {
             id: row.id,
             platform: row.platform,
+            platform_account_id: row.platform_account_id,
+            account_slot: row.account_slot,
+            account_label: row.account_label,
             external_id: row.external_id,
             url: row.url,
             canonical_url: row.canonical_url,
@@ -721,6 +865,8 @@ pub struct DetectedPlatformUrl {
 /// Parameters for manually saving a URL via `POST /api/v1/items`.
 pub struct CreateManualSavedItemParams {
     pub url: String,
+    pub account_id: Option<Uuid>,
+    pub account_slot: Option<String>,
     pub collection_id: Option<String>,
     pub caption: Option<String>,
     pub title: Option<String>,
@@ -1237,8 +1383,52 @@ fn clean_optional_text(
     Ok(Some(trimmed.to_owned()))
 }
 
-/// Inserts or idempotently updates a manually shared item for `user_id`, optionally assigning
-/// it to an existing collection on the same platform.
+/// Resolves the target platform account for a manual quick-save after detecting the URL's
+/// platform.
+async fn resolve_manual_save_target_account(
+    pool: &PgPool,
+    user_id: i64,
+    detected_platform: &str,
+    account_id: Option<Uuid>,
+    account_slot: Option<&str>,
+) -> Result<ResolvedPlatformAccount, RepoError> {
+    if let Some(id) = account_id {
+        let resolved = resolve_account_by_id(pool, user_id, id).await?;
+        if resolved.platform != detected_platform {
+            return Err(RepoError::BadRequest(format!(
+                "Platform account belongs to '{}', not '{detected_platform}'.",
+                resolved.platform
+            )));
+        }
+        return Ok(resolved);
+    }
+
+    let slot = parse_account_slot(account_slot)?;
+    if slot == SLOT_ALT {
+        sqlx::query_as::<_, ResolvedPlatformAccount>(
+            r#"
+            SELECT id, platform, slot, label
+            FROM platform_accounts
+            WHERE user_id = $1 AND platform = $2 AND slot = $3
+            "#,
+        )
+        .bind(user_id)
+        .bind(detected_platform)
+        .bind(SLOT_ALT)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| {
+            RepoError::NotFound(format!(
+                "No Alt account exists for '{detected_platform}' yet. Create an Alt account first."
+            ))
+        })
+    } else {
+        ensure_main_account(pool, user_id, detected_platform).await
+    }
+}
+
+/// Inserts or idempotently updates a manually shared item for `user_id` inside the resolved
+/// platform account, optionally assigning it to an existing collection in that same account.
 pub async fn create_manual_saved_item(
     pool: &PgPool,
     user_id: i64,
@@ -1255,31 +1445,45 @@ pub async fn create_manual_saved_item(
         })?),
     };
 
+    let account = resolve_manual_save_target_account(
+        pool,
+        user_id,
+        detected.platform,
+        params.account_id,
+        params.account_slot.as_deref(),
+    )
+    .await?;
+
     let mut transaction = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(detected.platform, user_id);
+    let lock_key = account_collections_lock_key(detected.platform, user_id, account.id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *transaction)
         .await?;
 
     if let Some(collection_id) = target_collection_id {
-        let collection_platform: Option<String> = sqlx::query_scalar(
-            "SELECT platform FROM collections WHERE id = $1 AND user_id = $2",
+        let collection_owner: Option<(String, Uuid)> = sqlx::query_as(
+            "SELECT platform, platform_account_id FROM collections WHERE id = $1 AND user_id = $2",
         )
         .bind(collection_id)
         .bind(user_id)
         .fetch_optional(&mut *transaction)
         .await?;
 
-        match collection_platform.as_deref() {
+        match collection_owner {
             None => {
                 return Err(RepoError::NotFound("Collection not found.".to_owned()));
             }
-            Some(found_platform) if found_platform != detected.platform => {
+            Some((found_platform, _)) if found_platform != detected.platform => {
                 return Err(RepoError::BadRequest(format!(
                     "Collection belongs to '{found_platform}', not '{}'.",
                     detected.platform
                 )));
+            }
+            Some((_, found_account_id)) if found_account_id != account.id => {
+                return Err(RepoError::BadRequest(
+                    "Collection belongs to a different account.".to_owned(),
+                ));
             }
             Some(_) => {}
         }
@@ -1312,16 +1516,16 @@ pub async fn create_manual_saved_item(
     let (item_id, created): (Uuid, bool) = sqlx::query_as(
         r#"
         INSERT INTO saved_items (
-            id, user_id, platform, identity_key, external_id,
+            id, user_id, platform, platform_account_id, identity_key, external_id,
             url, canonical_url, caption, title, hashtags,
             owner_name, owner_username, owner_url, saved_at, raw_data
         )
         VALUES (
-            $1, $2, $3, $4, $5,
-            $6, $7, $8, $9, '{}'::text[],
-            NULL, $10, $11, NOW(), $12
+            $1, $2, $3, $4, $5, $6,
+            $7, $8, $9, $10, '{}'::text[],
+            NULL, $11, $12, NOW(), $13
         )
-        ON CONFLICT (user_id, platform, identity_key) DO UPDATE SET
+        ON CONFLICT (user_id, platform_account_id, identity_key) DO UPDATE SET
             caption = COALESCE(EXCLUDED.caption, saved_items.caption),
             title = COALESCE(EXCLUDED.title, saved_items.title),
             updated_at = NOW()
@@ -1331,6 +1535,7 @@ pub async fn create_manual_saved_item(
     .bind(candidate_id)
     .bind(user_id)
     .bind(detected.platform)
+    .bind(account.id)
     .bind(&detected.identity_key)
     .bind(&detected.external_id)
     .bind(&detected.canonical_url)
@@ -1367,6 +1572,7 @@ pub async fn create_manual_saved_item(
     tracing::info!(
         user_id,
         platform = detected.platform,
+        account_id = %account.id,
         %item_id,
         created,
         collection_id = ?target_collection_id,

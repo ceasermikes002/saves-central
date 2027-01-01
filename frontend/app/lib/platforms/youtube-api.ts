@@ -484,10 +484,12 @@ function parseErrorMessage(responseText: string, status: number): string {
  */
 export function importYouTubeExport({
   files,
+  accountId,
   onProgress,
   signal,
 }: {
   files: File[];
+  accountId?: string | null;
   onProgress?: (progress: YouTubeImportProgress) => void;
   signal?: AbortSignal;
 }): Promise<YouTubeImportBatch> {
@@ -502,8 +504,11 @@ export function importYouTubeExport({
       formData.append("files", file, file.name);
     }
 
+    const suffix = accountId
+      ? `?account_id=${encodeURIComponent(accountId)}`
+      : "";
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/v1/imports/youtube");
+    xhr.open("POST", `/api/v1/imports/youtube${suffix}`);
     xhr.setRequestHeader("Accept", "application/json");
 
     const onAbort = () => {
@@ -589,9 +594,13 @@ export function importYouTubeExport({
 /** Fetches the current YouTube playlist sync status and tracked playlists. */
 export async function getYouTubeSyncStatus(
   signal?: AbortSignal,
+  accountId?: string | null,
 ): Promise<YouTubeSyncStatus> {
+  const suffix = accountId
+    ? `?account_id=${encodeURIComponent(accountId)}`
+    : "";
   const response = await sendYouTubeIntegrationRequest(
-    "/api/v1/integrations/youtube/status",
+    `/api/v1/integrations/youtube/status${suffix}`,
     { method: "GET", signal },
     "Could not load YouTube sync status",
   );
@@ -602,10 +611,17 @@ export async function getYouTubeSyncStatus(
 /** Connects a public or unlisted YouTube playlist URL, runs an initial sync, and clears the client cache. */
 export async function addYouTubeSyncedPlaylist(
   playlistUrl: string,
+  accountId?: string | null,
 ): Promise<YouTubePlaylistSyncResult> {
+  const body: { playlist_url: string; account_id?: string } = {
+    playlist_url: playlistUrl,
+  };
+  if (accountId) {
+    body.account_id = accountId;
+  }
   const response = await sendYouTubeIntegrationRequest(
     "/api/v1/integrations/youtube/playlists",
-    { method: "POST", body: { playlist_url: playlistUrl } },
+    { method: "POST", body },
     "Could not add YouTube playlist",
   );
   const data: unknown = await response.json();
@@ -628,9 +644,14 @@ export async function syncYouTubePlaylist(
 }
 
 /** Triggers a manual sync across all tracked YouTube playlists and clears the client cache. */
-export async function syncAllYouTubePlaylists(): Promise<YouTubeSyncAllResult> {
+export async function syncAllYouTubePlaylists(
+  accountId?: string | null,
+): Promise<YouTubeSyncAllResult> {
+  const suffix = accountId
+    ? `?account_id=${encodeURIComponent(accountId)}`
+    : "";
   const response = await sendYouTubeIntegrationRequest(
-    "/api/v1/integrations/youtube/sync",
+    `/api/v1/integrations/youtube/sync${suffix}`,
     { method: "POST" },
     "Could not sync YouTube playlists",
   );
@@ -652,12 +673,13 @@ export async function removeYouTubeSyncedPlaylist(id: string): Promise<void> {
 export const youtubeLibraryApi: PlatformLibraryApi<YouTubeSavedVideo> = {
   platform: "youtube",
 
-  async listCollections(signal) {
+  async listCollections(signal, accountId) {
+    const query = new URLSearchParams({ platform: "youtube" });
+    if (accountId) {
+      query.set("account_id", accountId);
+    }
     const load = async () => {
-      const data = await requestJson(
-        "/api/v1/collections?platform=youtube",
-        signal,
-      );
+      const data = await requestJson(`/api/v1/collections?${query}`, signal);
       if (!Array.isArray(data)) {
         throw new Error("The YouTube playlists response was invalid.");
       }
@@ -665,7 +687,9 @@ export const youtubeLibraryApi: PlatformLibraryApi<YouTubeSavedVideo> = {
         parseLibraryCollectionSummary(entry, "YouTube"),
       ) as LibraryCollection[];
     };
-    return signal ? load() : cacheRequest("youtube:collections", load);
+    return signal
+      ? load()
+      : cacheRequest(`youtube:collections:${accountId ?? "main"}`, load);
   },
 
   async listItems(
@@ -680,6 +704,9 @@ export const youtubeLibraryApi: PlatformLibraryApi<YouTubeSavedVideo> = {
       page: String(page),
       per_page: String(perPage),
     });
+    if (options?.accountId) {
+      query.set("account_id", options.accountId);
+    }
     if (options?.source) {
       query.set("source", options.source);
     }
@@ -702,7 +729,7 @@ export const youtubeLibraryApi: PlatformLibraryApi<YouTubeSavedVideo> = {
         throw error;
       }
     };
-    const cacheKey = `youtube:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
+    const cacheKey = `youtube:account:${options?.accountId ?? "main"}:collection:${collectionId}:page:${page}:per-page:${perPage}:source:${options?.source ?? "all"}:q:${trimmedSearch ?? ""}`;
     return signal ? load() : cacheRequest(cacheKey, load);
   },
 };

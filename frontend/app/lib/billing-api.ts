@@ -39,6 +39,7 @@ export interface BillingEntitlements {
   mobile_share_enabled: boolean;
   mcp_enabled: boolean;
   x_oauth_enabled: boolean;
+  multi_account_enabled: boolean;
 }
 
 export interface BillingProviderAvailability {
@@ -203,6 +204,7 @@ function parseEntitlements(value: unknown): BillingEntitlements {
     mobile_share_enabled: value.mobile_share_enabled === true,
     mcp_enabled: value.mcp_enabled === true,
     x_oauth_enabled: value.x_oauth_enabled === true,
+    multi_account_enabled: value.multi_account_enabled === true,
   };
 }
 

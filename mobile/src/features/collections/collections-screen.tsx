@@ -21,6 +21,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { getBillingErrorInfo } from "@saves-central/core";
 import {
+  AccountSlotToggle,
   DisplayModePicker,
   PlatformFilterBar,
   type DisplayModeOption,
@@ -98,6 +99,11 @@ export function CollectionsScreen() {
   const {
     posts,
     collections,
+    activeAccountSlot,
+    hasAnyAltAccount,
+    setActiveAccountSlot,
+    getAccountsForPlatform,
+    getAccountBySlot,
     createManualCollection,
     renameManualCollection,
     deleteManualCollection,
@@ -147,9 +153,33 @@ export function CollectionsScreen() {
     return map;
   }, [posts]);
 
+  const slotLabels = useMemo(() => {
+    if (platformFilter === "all") {
+      return { main: "Main", alt: "Alt" };
+    }
+    const accounts = getAccountsForPlatform(platformFilter);
+    return {
+      main: accounts.find((acc) => acc.slot === "main")?.label || "Main",
+      alt: accounts.find((acc) => acc.slot === "alt")?.label || "Alt",
+    };
+  }, [platformFilter, getAccountsForPlatform]);
+
+  const creatablePlatforms = useMemo(() => {
+    if (activeAccountSlot === "main") return PLATFORMS;
+    const withAlt = PLATFORMS.filter((entry) =>
+      Boolean(getAccountBySlot(entry.id, "alt")),
+    );
+    return withAlt.length > 0 ? withAlt : PLATFORMS;
+  }, [activeAccountSlot, getAccountBySlot]);
+
   const openCreateSheet = () => {
     Haptics.selectionAsync().catch(() => {});
-    setCreatePlatform(platformFilter === "all" ? "instagram" : platformFilter);
+    const preferredPlatform: LibraryPlatform =
+      platformFilter !== "all" &&
+      creatablePlatforms.some((entry) => entry.id === platformFilter)
+        ? platformFilter
+        : (creatablePlatforms[0]?.id ?? "instagram");
+    setCreatePlatform(preferredPlatform);
     setNewName("");
     setCreateLimitReached(false);
     setCreateOpen(true);
@@ -160,7 +190,8 @@ export function CollectionsScreen() {
     setSubmitting(true);
     setCreateLimitReached(false);
     try {
-      await createManualCollection(createPlatform, newName);
+      const targetAccount = getAccountBySlot(createPlatform, activeAccountSlot);
+      await createManualCollection(createPlatform, newName, targetAccount?.id);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
         () => {},
       );
@@ -191,6 +222,7 @@ export function CollectionsScreen() {
         renamingCol.platform,
         renamingCol.id,
         renameValue,
+        renamingCol.platformAccountId ?? undefined,
       );
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
         () => {},
@@ -217,7 +249,11 @@ export function CollectionsScreen() {
           text: "Delete",
           style: "destructive",
           onPress: () => {
-            deleteManualCollection(col.platform, col.id)
+            deleteManualCollection(
+              col.platform,
+              col.id,
+              col.platformAccountId ?? undefined,
+            )
               .then(() => {
                 refreshBilling().catch(() => {});
               })
@@ -236,7 +272,11 @@ export function CollectionsScreen() {
   const openCollection = (col: LibraryCollection) => {
     router.push({
       pathname: "/collection/[id]",
-      params: { id: col.id, platform: col.platform },
+      params: {
+        id: col.id,
+        platform: col.platform,
+        ...(col.platformAccountId ? { accountId: col.platformAccountId } : {}),
+      },
     });
   };
 
@@ -270,6 +310,18 @@ export function CollectionsScreen() {
             </Pressable>
           }
         />
+
+        {hasAnyAltAccount ? (
+          <View style={styles.accountToggleRow}>
+            <AccountSlotToggle
+              value={activeAccountSlot}
+              onChange={setActiveAccountSlot}
+              mainLabel={slotLabels.main}
+              altLabel={slotLabels.alt}
+              compact
+            />
+          </View>
+        ) : null}
 
         <PlatformFilterBar
           value={platformFilter}
@@ -656,13 +708,18 @@ export function CollectionsScreen() {
             </Text>
 
             <View style={styles.platformPickerWrap}>
-              <Text style={styles.pickerLabel}>Platform</Text>
+              <Text style={styles.pickerLabel}>
+                Platform
+                {hasAnyAltAccount
+                  ? ` (${activeAccountSlot === "alt" ? "Alt" : "Main"} account)`
+                  : ""}
+              </Text>
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.platformPickerRow}
               >
-                {PLATFORMS.map((entry) => {
+                {creatablePlatforms.map((entry) => {
                   const selected = createPlatform === entry.id;
                   return (
                     <Pressable
@@ -988,6 +1045,10 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  accountToggleRow: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.xs + 2,
   },
   utilityBar: {
     flexDirection: "row",

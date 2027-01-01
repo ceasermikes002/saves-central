@@ -28,6 +28,7 @@ import {
   normalizeShareUrl,
   quickSaveUrl,
 } from "@/api/share";
+import { AccountSlotToggle } from "@/components/library";
 import { PlatformBadge } from "@/components/platforms";
 import { Button, Chip, Input } from "@/components/ui";
 import { ProUpgradeCard } from "@/features/billing";
@@ -42,7 +43,7 @@ import {
   typography,
   useResponsiveLayout,
 } from "@/theme";
-import type { LibraryPlatform } from "@/types";
+import type { AccountSlot, LibraryPlatform } from "@/types";
 
 export interface ShareIntakeScreenProps {
   initialUrl?: string;
@@ -60,6 +61,9 @@ export interface ShareIntakeScreenProps {
 interface SavedConfirmation {
   itemId: string | null;
   platform: LibraryPlatform;
+  accountId?: string;
+  accountSlot: AccountSlot;
+  accountLabel: string | null;
   canonicalUrl: string;
   title: string | null;
   collectionId: string | null;
@@ -135,10 +139,17 @@ export function ShareIntakeScreen({
     refreshBilling,
   } = useBilling();
   const layout = useResponsiveLayout();
-  const { collections, refreshLibrary, createManualCollection } = useLibrary();
+  const {
+    getAccountsForPlatform,
+    getCollectionsForAccount,
+    refreshLibrary,
+    createManualCollection,
+  } = useLibrary();
 
   const [urlInput, setUrlInput] = useState(incomingRawUrl);
   const [captionInput, setCaptionInput] = useState(incomingCaption);
+  const [selectedAccountSlot, setSelectedAccountSlot] =
+    useState<AccountSlot>("main");
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(
     null,
   );
@@ -215,15 +226,46 @@ export function ShareIntakeScreen({
 
   const activePlatform = confirmation?.platform ?? detectedPlatform;
 
+  const detectedPlatformAccounts = useMemo(
+    () => (detectedPlatform ? getAccountsForPlatform(detectedPlatform) : []),
+    [detectedPlatform, getAccountsForPlatform],
+  );
+  const detectedMainAccount = detectedPlatformAccounts.find(
+    (acc) => acc.slot === "main",
+  );
+  const detectedAltAccount = detectedPlatformAccounts.find(
+    (acc) => acc.slot === "alt",
+  );
+  const canPickAltAccount =
+    Boolean(detectedAltAccount) &&
+    (USE_PREVIEW_DATA ||
+      isPreviewMode ||
+      Boolean(billingStatus?.entitlements.multiAccountEnabled));
+
+  // Fall back to Main whenever the detected platform changes to one without an Alt account.
+  useEffect(() => {
+    if (!canPickAltAccount && selectedAccountSlot === "alt") {
+      setSelectedAccountSlot("main");
+    }
+  }, [canPickAltAccount, selectedAccountSlot]);
+
+  const effectiveSelectedSlot: AccountSlot =
+    canPickAltAccount && selectedAccountSlot === "alt" ? "alt" : "main";
+  const selectedTargetAccount =
+    effectiveSelectedSlot === "alt" ? detectedAltAccount : detectedMainAccount;
+  const activeAccountId = confirmation
+    ? confirmation.accountId
+    : selectedTargetAccount?.id;
+
   const platformCollections = useMemo(() => {
     if (!activePlatform) return [];
-    return collections.filter(
-      (col) => col.platform === activePlatform && col.id !== OTHER_COLLECTION_ID,
+    return getCollectionsForAccount(activePlatform, activeAccountId).filter(
+      (col) => col.id !== OTHER_COLLECTION_ID,
     );
-  }, [collections, activePlatform]);
+  }, [getCollectionsForAccount, activePlatform, activeAccountId]);
 
-  // Reset collection selection if the detected platform changes in the manual form
-  // so we never submit a collection ID belonging to a different platform.
+  // Reset collection selection if the detected platform or target account changes
+  // so we never submit a collection ID belonging to another platform or account.
   useEffect(() => {
     if (confirmation || !selectedCollectionId) return;
     const stillValid = platformCollections.some(
@@ -238,6 +280,9 @@ export function ShareIntakeScreen({
     async (options: {
       rawUrl: string;
       collectionId: string | null;
+      accountSlot: AccountSlot;
+      accountId?: string;
+      accountLabel?: string | null;
       caption?: string;
       title?: string;
       isAuto: boolean;
@@ -260,11 +305,10 @@ export function ShareIntakeScreen({
         setAutoSaving(true);
       }
 
+      const targetCols = getCollectionsForAccount(platform, options.accountId);
       const chosenCollectionName =
-        collections.find(
-          (col) =>
-            col.platform === platform && col.id === options.collectionId,
-        )?.name ?? "Other";
+        targetCols.find((col) => col.id === options.collectionId)?.name ??
+        "Other";
 
       try {
         if (USE_PREVIEW_DATA || isPreviewMode) {
@@ -277,6 +321,9 @@ export function ShareIntakeScreen({
           setConfirmation({
             itemId: null,
             platform,
+            accountId: options.accountId,
+            accountSlot: options.accountSlot,
+            accountLabel: options.accountLabel ?? null,
             canonicalUrl: normalized,
             title: options.title?.trim() || null,
             collectionId: options.collectionId,
@@ -296,6 +343,8 @@ export function ShareIntakeScreen({
           collectionId: options.collectionId,
           caption: options.caption,
           title: options.title,
+          accountId: options.accountId,
+          accountSlot: options.accountSlot,
         });
         // Refresh the library in the background so confirmation appears immediately.
         refreshLibrary().catch(() => {});
@@ -315,6 +364,9 @@ export function ShareIntakeScreen({
         setConfirmation({
           itemId: saved.item.id,
           platform: saved.item.platform,
+          accountId: saved.item.platformAccountId ?? options.accountId,
+          accountSlot: saved.item.accountSlot ?? options.accountSlot,
+          accountLabel: saved.item.accountLabel ?? options.accountLabel ?? null,
           canonicalUrl: saved.item.canonicalUrl,
           title: saved.item.title || options.title?.trim() || null,
           collectionId: resolvedCollectionId,
@@ -356,7 +408,7 @@ export function ShareIntakeScreen({
         setAutoSaving(false);
       }
     },
-    [collections, isPreviewMode, refreshBilling, refreshLibrary],
+    [getCollectionsForAccount, isPreviewMode, refreshBilling, refreshLibrary],
   );
 
   // Instant-save incoming OS shares straight to Other as soon as auth & billing are ready.
@@ -381,6 +433,7 @@ export function ShareIntakeScreen({
     void executeSave({
       rawUrl: normalized,
       collectionId: null,
+      accountSlot: "main",
       caption: incomingCaption || undefined,
       title: incomingTitle || undefined,
       isAuto: true,
@@ -417,7 +470,11 @@ export function ShareIntakeScreen({
     setError(null);
     setCollectionLimitReached(false);
     try {
-      const created = await createManualCollection(detectedPlatform, trimmed);
+      const created = await createManualCollection(
+        detectedPlatform,
+        trimmed,
+        selectedTargetAccount?.id,
+      );
       setSelectedCollectionId(created.id);
       setNewCollectionName("");
       setCreatingCollection(false);
@@ -445,6 +502,9 @@ export function ShareIntakeScreen({
     await executeSave({
       rawUrl: urlInput,
       collectionId: selectedCollectionId,
+      accountSlot: effectiveSelectedSlot,
+      accountId: selectedTargetAccount?.id,
+      accountLabel: selectedTargetAccount?.label ?? null,
       caption: captionInput,
       title: incomingTitle || undefined,
       isAuto: false,
@@ -477,6 +537,7 @@ export function ShareIntakeScreen({
               confirmation.platform,
               confirmation.collectionId,
               confirmation.itemId,
+              confirmation.accountId,
             );
           }
         } else {
@@ -486,6 +547,7 @@ export function ShareIntakeScreen({
             confirmation.itemId,
             targetCollectionId,
             fromId,
+            confirmation.accountId,
           );
         }
         refreshLibrary().catch(() => {});
@@ -528,6 +590,7 @@ export function ShareIntakeScreen({
       const created = await createManualCollection(
         confirmation.platform,
         trimmed,
+        confirmation.accountId,
       );
       setFollowUpNewColName("");
       setFollowUpCreatingCol(false);
@@ -568,6 +631,8 @@ export function ShareIntakeScreen({
         await quickSaveUrl({
           url: confirmation.canonicalUrl,
           caption: trimmed,
+          accountId: confirmation.accountId,
+          accountSlot: confirmation.accountSlot,
         });
         refreshLibrary().catch(() => {});
       }
@@ -595,6 +660,7 @@ export function ShareIntakeScreen({
   const handleResetForAnother = () => {
     setUrlInput("");
     setCaptionInput("");
+    setSelectedAccountSlot("main");
     setSelectedCollectionId(null);
     setConfirmation(null);
     setError(null);
@@ -732,6 +798,16 @@ export function ShareIntakeScreen({
                     />
                   </View>
                   <PlatformBadge platform={confirmation.platform} />
+                  {confirmation.accountLabel &&
+                  getAccountsForPlatform(confirmation.platform).some(
+                    (acc) => acc.slot === "alt",
+                  ) ? (
+                    <View style={styles.accountBadgePill}>
+                      <Text style={styles.accountBadgePillText}>
+                        {confirmation.accountLabel}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
                 <Text style={styles.confirmationTitle}>
                   {confirmation.created
@@ -1002,6 +1078,19 @@ export function ShareIntakeScreen({
                   )}
                 </View>
 
+                {canPickAltAccount && detectedAltAccount ? (
+                  <View style={styles.accountPickerBlock}>
+                    <Text style={styles.detectionLabel}>Account</Text>
+                    <AccountSlotToggle
+                      value={effectiveSelectedSlot}
+                      onChange={setSelectedAccountSlot}
+                      mainLabel={detectedMainAccount?.label || "Main"}
+                      altLabel={detectedAltAccount.label || "Alt"}
+                      compact
+                    />
+                  </View>
+                ) : null}
+
                 <Input
                   label="Note (optional)"
                   value={captionInput}
@@ -1207,6 +1296,20 @@ const styles = StyleSheet.create({
   detectionLabel: {
     ...typography.label,
     color: colors.muted,
+  },
+  accountPickerBlock: {
+    gap: 6,
+  },
+  accountBadgePill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: radii.pill,
+    backgroundColor: colors.ink,
+  },
+  accountBadgePillText: {
+    fontFamily: fonts.semibold,
+    fontSize: 11,
+    color: colors.accent,
   },
   unsupportedRow: {
     flexDirection: "row",

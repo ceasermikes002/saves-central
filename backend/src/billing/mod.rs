@@ -190,6 +190,7 @@ pub struct BillingEntitlements {
     pub mobile_share_enabled: bool,
     pub mcp_enabled: bool,
     pub x_oauth_enabled: bool,
+    pub multi_account_enabled: bool,
 }
 
 /// Feature flags indicating which billing providers are enabled in this deployment.
@@ -491,6 +492,7 @@ impl BillingService {
                 mobile_share_enabled: is_pro,
                 mcp_enabled: is_pro,
                 x_oauth_enabled: true,
+                multi_account_enabled: is_pro,
             },
             providers: self.provider_availability(),
         })
@@ -512,9 +514,55 @@ impl BillingService {
                 "Saving posts from the mobile share sheet requires Saves Central Pro.".to_owned()
             }
             "mcp" => "MCP server access requires Saves Central Pro.".to_owned(),
+            "multi_account" => {
+                "Adding or syncing an Alt social media account requires Saves Central Pro."
+                    .to_owned()
+            }
             _ => "This feature requires Saves Central Pro.".to_owned(),
         };
         Err(BillingError::ProRequired { feature, message })
+    }
+
+    /// Enforces Pro entitlement for write operations targeting an `alt` platform account.
+    ///
+    /// The `main` slot is always writable on Free and Pro plans. When a Pro subscription expires,
+    /// existing `alt` accounts remain readable, renameable, and deletable, while new imports,
+    /// syncs, quick saves, and manual collection mutations into `alt` require Pro.
+    pub async fn require_account_write_entitlement(
+        &self,
+        pool: &PgPool,
+        user_id: i64,
+        account_slot: &str,
+    ) -> Result<(), BillingError> {
+        if account_slot == crate::repositories::platform_accounts::SLOT_ALT {
+            self.require_pro_entitlement(pool, user_id, "multi_account")
+                .await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Transaction-scoped variant of [`Self::require_account_write_entitlement`] for write paths
+    /// that already hold an active PostgreSQL transaction (such as manual collection creation).
+    pub async fn require_account_write_entitlement_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        user_id: i64,
+        account_slot: &str,
+    ) -> Result<(), BillingError> {
+        if account_slot != crate::repositories::platform_accounts::SLOT_ALT {
+            return Ok(());
+        }
+        let rows = list_user_subscriptions(&mut *conn, user_id).await?;
+        let (is_pro, _) = select_effective_subscription(&rows, Utc::now());
+        if is_pro {
+            return Ok(());
+        }
+        Err(BillingError::ProRequired {
+            feature: "multi_account",
+            message: "Adding or syncing an Alt social media account requires Saves Central Pro."
+                .to_owned(),
+        })
     }
 
     /// Enforces the Free account manual-collection cap (`source = 'manual'`) inside an active
@@ -1232,7 +1280,9 @@ impl BillingService {
         Ok(())
     }
 
-    async fn is_user_pro(&self, pool: &PgPool, user_id: i64) -> Result<bool, BillingError> {
+    /// Returns `true` when the user currently holds an active Pro entitlement (including active
+    /// paid subscriptions and complimentary `early_adopter` founding-member grants).
+    pub async fn is_user_pro(&self, pool: &PgPool, user_id: i64) -> Result<bool, BillingError> {
         let rows = list_user_subscriptions(pool, user_id).await?;
         let (is_pro, _) = select_effective_subscription(&rows, Utc::now());
         Ok(is_pro)

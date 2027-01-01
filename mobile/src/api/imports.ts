@@ -40,6 +40,7 @@ export interface ImportBatchResult {
 }
 
 export interface UploadArchiveOptions {
+  accountId?: string;
   onProgress?: (progress: number) => void;
   signal?: AbortSignal;
 }
@@ -276,7 +277,10 @@ export async function uploadPlatformArchive(
 ): Promise<ImportBatchResult> {
   const formData = buildImportFormData(platform, files);
   const token = await getStoredSessionToken();
-  const endpoint = `${API_BASE_URL}/api/v1/imports/${platform}`;
+  const baseEndpoint = `${API_BASE_URL}/api/v1/imports/${platform}`;
+  const endpoint = options.accountId
+    ? `${baseEndpoint}?account_id=${encodeURIComponent(options.accountId)}`
+    : baseEndpoint;
 
   return new Promise<ImportBatchResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -390,3 +394,5 @@ export async function uploadPlatformArchive(
     xhr.send(formData);
   });
 }
+
+export const uploadArchiveImport = uploadPlatformArchive;

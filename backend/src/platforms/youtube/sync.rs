@@ -13,7 +13,13 @@ use super::{
     },
     model::{youtube_embed_url, youtube_watch_url},
 };
-use crate::{error::ApiError, repositories::collections::platform_collections_lock_key};
+use crate::{
+    billing::BillingService,
+    error::ApiError,
+    repositories::platform_accounts::{
+        ResolvedPlatformAccount, SLOT_ALT, account_collections_lock_key,
+    },
+};
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
@@ -75,6 +81,9 @@ pub struct YouTubeSyncedPlaylistResponse {
 /// Aggregate YouTube Data API v3 sync status returned by `GET /api/v1/integrations/youtube/status`.
 #[derive(Debug, Clone, Serialize)]
 pub struct YouTubeSyncStatusResponse {
+    pub account_id: Uuid,
+    pub account_slot: String,
+    pub account_label: String,
     pub configured: bool,
     pub connected: bool,
     pub status: String,
@@ -213,6 +222,7 @@ impl From<YouTubeSyncError> for ApiError {
 #[derive(sqlx::FromRow)]
 struct SyncedPlaylistRow {
     id: Uuid,
+    platform_account_id: Uuid,
     playlist_id: String,
     playlist_title: String,
     channel_title: Option<String>,
@@ -291,34 +301,57 @@ fn format_cooldown_retry_window(target: DateTime<Utc>, now: DateTime<Utc>) -> St
     format!("{relative} ({utc_label})")
 }
 
+/// Resolves `(platform_account_id, slot)` for a linked YouTube playlist owned by `user_id` so
+/// single-playlist sync endpoints can enforce Pro write entitlements on `alt` accounts.
+pub async fn get_playlist_account_slot(
+    pool: &PgPool,
+    user_id: i64,
+    linked_playlist_id: Uuid,
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
+        r#"
+        SELECT ysp.platform_account_id, pa.slot
+        FROM youtube_synced_playlists ysp
+        JOIN platform_accounts pa ON pa.id = ysp.platform_account_id
+        WHERE ysp.id = $1 AND ysp.user_id = $2
+        "#,
+    )
+    .bind(linked_playlist_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+}
+
 /// Returns the user's linked YouTube playlists, sync status, cooldown windows, and total saved
-/// YouTube video count.
+/// YouTube video count strictly for `account`.
 pub async fn get_sync_status(
     pool: &PgPool,
     user_id: i64,
+    account: &ResolvedPlatformAccount,
     configured: bool,
     auto_sync_interval_days: i64,
     manual_sync_cooldown_hours: i64,
 ) -> Result<YouTubeSyncStatusResponse, sqlx::Error> {
     let total_saved_items: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform = $2",
+        "SELECT COUNT(*) FROM saved_items WHERE user_id = $1 AND platform_account_id = $2",
     )
     .bind(user_id)
-    .bind(PLATFORM_YOUTUBE)
+    .bind(account.id)
     .fetch_one(pool)
     .await?;
 
     let rows: Vec<SyncedPlaylistRow> = sqlx::query_as(
         r#"
-        SELECT id, playlist_id, playlist_title, channel_title, privacy_status, thumbnail_url,
-               collection_id, status, item_count, last_synced_at, last_manual_sync_at,
+        SELECT id, platform_account_id, playlist_id, playlist_title, channel_title, privacy_status,
+               thumbnail_url, collection_id, status, item_count, last_synced_at, last_manual_sync_at,
                next_scheduled_sync_at, sync_in_progress, last_sync_error, updated_at
         FROM youtube_synced_playlists
-        WHERE user_id = $1
+        WHERE user_id = $1 AND platform_account_id = $2
         ORDER BY created_at DESC
         "#,
     )
     .bind(user_id)
+    .bind(account.id)
     .fetch_all(pool)
     .await?;
 
@@ -365,6 +398,9 @@ pub async fn get_sync_status(
     };
 
     Ok(YouTubeSyncStatusResponse {
+        account_id: account.id,
+        account_slot: account.slot.clone(),
+        account_label: account.label.clone(),
         configured,
         connected,
         status,
@@ -382,21 +418,27 @@ pub async fn get_sync_status(
     })
 }
 
-/// Validates and links a public/unlisted YouTube playlist for `user_id`, then runs an immediate
-/// sync. If the playlist is already linked by this user, delegates to a manual re-sync with
-/// `created = false`.
+/// Validates and links a public/unlisted YouTube playlist for `(user_id, account_id)`, then runs
+/// an immediate sync. If the playlist is already linked under this account, delegates to a manual
+/// re-sync with `created = false`.
 pub async fn add_and_sync_playlist(
     pool: &PgPool,
     client: &YouTubeDataApiClient,
     user_id: i64,
+    account_id: Uuid,
     playlist_input: &str,
 ) -> Result<YouTubePlaylistSyncOutcome, YouTubeSyncError> {
     let playlist_id = YouTubeDataApiClient::parse_playlist_id(playlist_input)?;
 
     let existing_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM youtube_synced_playlists WHERE user_id = $1 AND playlist_id = $2",
+        r#"
+        SELECT id
+        FROM youtube_synced_playlists
+        WHERE user_id = $1 AND platform_account_id = $2 AND playlist_id = $3
+        "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .bind(&playlist_id)
     .fetch_optional(pool)
     .await?;
@@ -424,16 +466,18 @@ pub async fn add_and_sync_playlist(
     let inserted_id: Option<Uuid> = sqlx::query_scalar(
         r#"
         INSERT INTO youtube_synced_playlists (
-            id, user_id, playlist_id, playlist_title, channel_title, privacy_status,
-            thumbnail_url, status, item_count, next_scheduled_sync_at, sync_in_progress
+            id, user_id, platform_account_id, playlist_id, playlist_title, channel_title,
+            privacy_status, thumbnail_url, status, item_count, next_scheduled_sync_at,
+            sync_in_progress
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', 0, $8, TRUE)
-        ON CONFLICT (user_id, playlist_id) DO NOTHING
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', 0, $9, TRUE)
+        ON CONFLICT (user_id, platform_account_id, playlist_id) DO NOTHING
         RETURNING id
         "#,
     )
     .bind(new_id)
     .bind(user_id)
+    .bind(account_id)
     .bind(&metadata.playlist_id)
     .bind(&metadata.title)
     .bind(metadata.channel_title.as_deref())
@@ -446,9 +490,14 @@ pub async fn add_and_sync_playlist(
     let Some(linked_id) = inserted_id else {
         // Another concurrent request linked this playlist just ahead of us.
         let concurrent_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM youtube_synced_playlists WHERE user_id = $1 AND playlist_id = $2",
+            r#"
+            SELECT id
+            FROM youtube_synced_playlists
+            WHERE user_id = $1 AND platform_account_id = $2 AND playlist_id = $3
+            "#,
         )
         .bind(user_id)
+        .bind(account_id)
         .bind(&metadata.playlist_id)
         .fetch_one(pool)
         .await?;
@@ -469,6 +518,7 @@ pub async fn add_and_sync_playlist(
         pool,
         client,
         user_id,
+        account_id,
         linked_id,
         &canonical_playlist_id,
         None,
@@ -494,6 +544,7 @@ pub async fn sync_single_playlist(
         pool,
         client,
         user_id,
+        claimed.platform_account_id,
         claimed.id,
         &claimed.playlist_id,
         claimed.collection_id,
@@ -504,9 +555,9 @@ pub async fn sync_single_playlist(
     .await
 }
 
-/// Syncs all eligible linked YouTube playlists for `user_id`.
+/// Syncs all eligible linked YouTube playlists for `(user_id, account_id)`.
 ///
-/// Returns [`YouTubeSyncError::NoPlaylistsLinked`] when the user has no linked playlists, or
+/// Returns [`YouTubeSyncError::NoPlaylistsLinked`] when the account has no linked playlists, or
 /// [`YouTubeSyncError::CooldownActive`] when playlists exist but every one is still on manual
 /// cooldown. If at least one playlist is eligible and succeeds, completes cleanly while skipping
 /// playlists currently on cooldown.
@@ -514,17 +565,19 @@ pub async fn sync_all_playlists(
     pool: &PgPool,
     client: &YouTubeDataApiClient,
     user_id: i64,
+    account_id: Uuid,
     trigger: YouTubeSyncTrigger,
 ) -> Result<YouTubeSyncAllOutcome, YouTubeSyncError> {
     let linked_ids: Vec<Uuid> = sqlx::query_scalar(
         r#"
         SELECT id
         FROM youtube_synced_playlists
-        WHERE user_id = $1
+        WHERE user_id = $1 AND platform_account_id = $2
         ORDER BY created_at ASC
         "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .fetch_all(pool)
     .await?;
 
@@ -630,7 +683,11 @@ pub async fn remove_synced_playlist(
 
 /// Spawns a background Tokio task that periodically polls for due YouTube playlists and runs
 /// scheduled syncs sequentially.
-pub fn spawn_youtube_sync_worker(pool: PgPool, client: YouTubeDataApiClient) {
+pub fn spawn_youtube_sync_worker(
+    pool: PgPool,
+    client: YouTubeDataApiClient,
+    billing: BillingService,
+) {
     let poll_seconds = client.config().worker_poll_seconds;
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_seconds));
@@ -645,7 +702,7 @@ pub fn spawn_youtube_sync_worker(pool: PgPool, client: YouTubeDataApiClient) {
 
         loop {
             interval.tick().await;
-            if let Err(error) = run_due_scheduled_syncs(&pool, &client).await {
+            if let Err(error) = run_due_scheduled_syncs(&pool, &client, &billing).await {
                 tracing::error!(error = %error, "Periodic YouTube sync scan failed");
             }
         }
@@ -655,6 +712,7 @@ pub fn spawn_youtube_sync_worker(pool: PgPool, client: YouTubeDataApiClient) {
 async fn run_due_scheduled_syncs(
     pool: &PgPool,
     client: &YouTubeDataApiClient,
+    billing: &BillingService,
 ) -> Result<(), sqlx::Error> {
     // Release abandoned locks from crashed worker runs so the partial index query picks them up.
     let stale_cutoff = Utc::now() - Duration::minutes(STALE_SYNC_LOCK_MINUTES);
@@ -671,15 +729,16 @@ async fn run_due_scheduled_syncs(
     .execute(pool)
     .await?;
 
-    let due_playlists: Vec<(Uuid, i64)> = sqlx::query_as(
+    let due_playlists: Vec<(Uuid, i64, String)> = sqlx::query_as(
         r#"
-        SELECT id, user_id
-        FROM youtube_synced_playlists
-        WHERE status IN ('active', 'error')
-          AND sync_in_progress = FALSE
-          AND next_scheduled_sync_at IS NOT NULL
-          AND next_scheduled_sync_at <= NOW()
-        ORDER BY next_scheduled_sync_at ASC
+        SELECT ysp.id, ysp.user_id, pa.slot
+        FROM youtube_synced_playlists ysp
+        JOIN platform_accounts pa ON pa.id = ysp.platform_account_id
+        WHERE ysp.status IN ('active', 'error')
+          AND ysp.sync_in_progress = FALSE
+          AND ysp.next_scheduled_sync_at IS NOT NULL
+          AND ysp.next_scheduled_sync_at <= NOW()
+        ORDER BY ysp.next_scheduled_sync_at ASC
         LIMIT $1
         "#,
     )
@@ -687,7 +746,32 @@ async fn run_due_scheduled_syncs(
     .fetch_all(pool)
     .await?;
 
-    for (linked_id, user_id) in due_playlists {
+    for (linked_id, user_id, slot) in due_playlists {
+        if slot == SLOT_ALT && !billing.is_user_pro(pool, user_id).await.unwrap_or(false) {
+            // Defer expired-Pro Alt playlist syncs by 24h without marking them errored so they
+            // neither consume YouTube quota nor starve the LIMIT worker queue.
+            let deferred_until = Utc::now() + Duration::hours(24);
+            let _ = sqlx::query(
+                r#"
+                UPDATE youtube_synced_playlists
+                SET next_scheduled_sync_at = $3,
+                    updated_at = NOW()
+                WHERE id = $1 AND user_id = $2
+                "#,
+            )
+            .bind(linked_id)
+            .bind(user_id)
+            .bind(deferred_until)
+            .execute(pool)
+            .await;
+            tracing::debug!(
+                user_id,
+                %linked_id,
+                "Deferred scheduled YouTube Alt playlist sync because Pro entitlement is inactive"
+            );
+            continue;
+        }
+
         match sync_single_playlist(
             pool,
             client,
@@ -727,6 +811,7 @@ async fn run_claimed_playlist_sync(
     pool: &PgPool,
     client: &YouTubeDataApiClient,
     user_id: i64,
+    account_id: Uuid,
     linked_playlist_id: Uuid,
     playlist_id: &str,
     existing_collection_id: Option<Uuid>,
@@ -734,12 +819,13 @@ async fn run_claimed_playlist_sync(
     trigger: YouTubeSyncTrigger,
     created: bool,
 ) -> Result<YouTubePlaylistSyncOutcome, YouTubeSyncError> {
-    let batch_id = create_youtube_batch(pool, user_id, trigger).await?;
+    let batch_id = create_youtube_batch(pool, user_id, account_id, trigger).await?;
 
     let work_result = execute_playlist_sync(
         pool,
         client,
         user_id,
+        account_id,
         batch_id,
         playlist_id,
         existing_collection_id,
@@ -816,8 +902,8 @@ async fn claim_playlist_sync_slot(
     let mut tx = pool.begin().await?;
     let row = sqlx::query_as::<_, SyncedPlaylistRow>(
         r#"
-        SELECT id, playlist_id, playlist_title, channel_title, privacy_status, thumbnail_url,
-               collection_id, status, item_count, last_synced_at, last_manual_sync_at,
+        SELECT id, platform_account_id, playlist_id, playlist_title, channel_title, privacy_status,
+               thumbnail_url, collection_id, status, item_count, last_synced_at, last_manual_sync_at,
                next_scheduled_sync_at, sync_in_progress, last_sync_error, updated_at
         FROM youtube_synced_playlists
         WHERE id = $1 AND user_id = $2
@@ -867,18 +953,20 @@ async fn claim_playlist_sync_slot(
 async fn create_youtube_batch(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     trigger: YouTubeSyncTrigger,
 ) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"
-        INSERT INTO import_batches (id, user_id, platform, status, trigger_source)
-        VALUES ($1, $2, $3, 'processing', $4)
+        INSERT INTO import_batches (id, user_id, platform, platform_account_id, status, trigger_source)
+        VALUES ($1, $2, $3, $4, 'processing', $5)
         "#,
     )
     .bind(id)
     .bind(user_id)
     .bind(PLATFORM_YOUTUBE)
+    .bind(account_id)
     .bind(trigger.as_str())
     .execute(pool)
     .await?;
@@ -892,10 +980,12 @@ struct PersistedPlaylistSync {
     new_items: usize,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_playlist_sync(
     pool: &PgPool,
     client: &YouTubeDataApiClient,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     playlist_id: &str,
     existing_collection_id: Option<Uuid>,
@@ -912,6 +1002,7 @@ async fn execute_playlist_sync(
     let (collection_id, new_items) = persist_scoped_playlist(
         pool,
         user_id,
+        account_id,
         batch_id,
         existing_collection_id,
         &metadata,
@@ -928,7 +1019,7 @@ async fn execute_playlist_sync(
 }
 
 /// Persists a single synced YouTube playlist inside a transaction scoped strictly to that
-/// playlist's `collections` row.
+/// account and playlist's `collections` row.
 ///
 /// Guarantees:
 /// - Existing `saved_items` are enriched via `COALESCE` / JSONB merge without wiping Takeout data.
@@ -937,13 +1028,14 @@ async fn execute_playlist_sync(
 async fn persist_scoped_playlist(
     pool: &PgPool,
     user_id: i64,
+    account_id: Uuid,
     batch_id: Uuid,
     existing_collection_id: Option<Uuid>,
     metadata: &YouTubePlaylistMetadata,
     items: &[YouTubeApiPlaylistItem],
 ) -> Result<(Uuid, usize), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let lock_key = platform_collections_lock_key(PLATFORM_YOUTUBE, user_id);
+    let lock_key = account_collections_lock_key(PLATFORM_YOUTUBE, user_id, account_id);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&lock_key)
         .execute(&mut *tx)
@@ -958,12 +1050,12 @@ async fn persist_scoped_playlist(
             SELECT identity_key
             FROM saved_items
             WHERE user_id = $1
-              AND platform = $2
+              AND platform_account_id = $2
               AND identity_key = ANY($3::text[])
             "#,
         )
         .bind(user_id)
-        .bind(PLATFORM_YOUTUBE)
+        .bind(account_id)
         .bind(&incoming_keys)
         .fetch_all(&mut *tx)
         .await?
@@ -978,15 +1070,21 @@ async fn persist_scoped_playlist(
     let mut item_ids_by_key: HashMap<String, Uuid> = HashMap::with_capacity(items.len());
     for chunk in items.chunks(ITEM_UPSERT_CHUNK_SIZE) {
         let upserted =
-            upsert_youtube_items_chunk(&mut tx, user_id, &metadata.playlist_id, chunk).await?;
+            upsert_youtube_items_chunk(&mut tx, user_id, account_id, &metadata.playlist_id, chunk)
+                .await?;
         for (identity_key, item_id) in upserted {
             item_ids_by_key.insert(identity_key, item_id);
         }
     }
 
-    let collection_id =
-        resolve_or_create_playlist_collection(&mut tx, user_id, existing_collection_id, metadata)
-            .await?;
+    let collection_id = resolve_or_create_playlist_collection(
+        &mut tx,
+        user_id,
+        account_id,
+        existing_collection_id,
+        metadata,
+    )
+    .await?;
 
     let current_item_ids: Vec<Uuid> = items
         .iter()
@@ -1062,6 +1160,7 @@ async fn persist_scoped_playlist(
 async fn upsert_youtube_items_chunk(
     tx: &mut Transaction<'_, Postgres>,
     user_id: i64,
+    account_id: Uuid,
     playlist_id: &str,
     chunk: &[YouTubeApiPlaylistItem],
 ) -> Result<Vec<(String, Uuid)>, sqlx::Error> {
@@ -1115,13 +1214,14 @@ async fn upsert_youtube_items_chunk(
     sqlx::query_as(
         r#"
         INSERT INTO saved_items (
-            id, user_id, platform, identity_key, external_id, url, canonical_url,
+            id, user_id, platform, platform_account_id, identity_key, external_id, url, canonical_url,
             caption, title, hashtags, owner_name, owner_url, saved_at, raw_data
         )
         SELECT
             u.id,
             $1,
             'youtube',
+            $2,
             u.identity_key,
             u.external_id,
             u.url,
@@ -1134,24 +1234,24 @@ async fn upsert_youtube_items_chunk(
             u.saved_at,
             u.raw_data
         FROM UNNEST(
-            $2::uuid[],
-            $3::text[],
+            $3::uuid[],
             $4::text[],
             $5::text[],
             $6::text[],
             $7::text[],
             $8::text[],
-            $9::jsonb[],
-            $10::text[],
+            $9::text[],
+            $10::jsonb[],
             $11::text[],
-            $12::timestamptz[],
-            $13::jsonb[]
+            $12::text[],
+            $13::timestamptz[],
+            $14::jsonb[]
         ) AS u(
             id, identity_key, external_id, url, canonical_url,
             caption, title, hashtags_json, owner_name, owner_url,
             saved_at, raw_data
         )
-        ON CONFLICT (user_id, platform, identity_key) DO UPDATE SET
+        ON CONFLICT (user_id, platform_account_id, identity_key) DO UPDATE SET
             external_id = COALESCE(EXCLUDED.external_id, saved_items.external_id),
             url = EXCLUDED.url,
             canonical_url = EXCLUDED.canonical_url,
@@ -1170,6 +1270,7 @@ async fn upsert_youtube_items_chunk(
         "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .bind(&ids)
     .bind(&identity_keys)
     .bind(&external_ids)
@@ -1187,10 +1288,11 @@ async fn upsert_youtube_items_chunk(
 }
 
 /// Finds or creates the `collections` row backing a synced YouTube playlist without colliding with
-/// user-created manual collections or other linked playlists.
+/// user-created manual collections or other linked playlists inside the same platform account.
 async fn resolve_or_create_playlist_collection(
     tx: &mut Transaction<'_, Postgres>,
     user_id: i64,
+    account_id: Uuid,
     existing_collection_id: Option<Uuid>,
     metadata: &YouTubePlaylistMetadata,
 ) -> Result<Uuid, sqlx::Error> {
@@ -1214,18 +1316,18 @@ async fn resolve_or_create_playlist_collection(
         "sync_source": "youtube_data_api",
     });
 
-    // Load all YouTube collections for this user under the advisory lock so name resolution is
-    // deterministic and never violates UNIQUE (user_id, platform, name).
+    // Load all YouTube collections for this account under the advisory lock so name resolution is
+    // deterministic and never violates UNIQUE (user_id, platform_account_id, name).
     let existing_collections: Vec<(Uuid, String, String)> = sqlx::query_as(
         r#"
         SELECT id, name, source
         FROM collections
-        WHERE user_id = $1 AND platform = $2
+        WHERE user_id = $1 AND platform_account_id = $2
         ORDER BY created_at ASC
         "#,
     )
     .bind(user_id)
-    .bind(PLATFORM_YOUTUBE)
+    .bind(account_id)
     .fetch_all(&mut **tx)
     .await?;
 
@@ -1234,11 +1336,13 @@ async fn resolve_or_create_playlist_collection(
         SELECT collection_id
         FROM youtube_synced_playlists
         WHERE user_id = $1
-          AND playlist_id <> $2
+          AND platform_account_id = $2
+          AND playlist_id <> $3
           AND collection_id IS NOT NULL
         "#,
     )
     .bind(user_id)
+    .bind(account_id)
     .bind(&metadata.playlist_id)
     .fetch_all(&mut **tx)
     .await?
@@ -1274,18 +1378,19 @@ async fn resolve_or_create_playlist_collection(
         sqlx::query(
             r#"
             UPDATE collections
-            SET name = $3,
-                source_name = $4,
+            SET name = $4,
+                source_name = $5,
                 type = COALESCE(type, 'playlist'),
-                privacy = COALESCE($5, privacy),
+                privacy = COALESCE($6, privacy),
                 updated_at_source = NOW(),
-                raw_data = COALESCE(raw_data, '{}'::jsonb) || $6,
+                raw_data = COALESCE(raw_data, '{}'::jsonb) || $7,
                 updated_at = NOW()
-            WHERE id = $1 AND user_id = $2
+            WHERE id = $1 AND user_id = $2 AND platform_account_id = $3
             "#,
         )
         .bind(collection_id)
         .bind(user_id)
+        .bind(account_id)
         .bind(&resolved_name)
         .bind(&desired_title)
         .bind(metadata.privacy_status.as_deref())
@@ -1300,15 +1405,16 @@ async fn resolve_or_create_playlist_collection(
     sqlx::query(
         r#"
         INSERT INTO collections (
-            id, user_id, platform, name, source, source_name, type, privacy,
+            id, user_id, platform, platform_account_id, name, source, source_name, type, privacy,
             updated_at_source, raw_data
         )
-        VALUES ($1, $2, $3, $4, 'import', $5, 'playlist', $6, NOW(), $7)
+        VALUES ($1, $2, $3, $4, $5, 'import', $6, 'playlist', $7, NOW(), $8)
         "#,
     )
     .bind(collection_id)
     .bind(user_id)
     .bind(PLATFORM_YOUTUBE)
+    .bind(account_id)
     .bind(&resolved_name)
     .bind(&desired_title)
     .bind(metadata.privacy_status.as_deref())
@@ -1377,9 +1483,10 @@ async fn finalize_successful_sync(
             last_batch_id = $12,
             updated_at = NOW()
         WHERE id = $1 AND user_id = $2
-        RETURNING id, playlist_id, playlist_title, channel_title, privacy_status, thumbnail_url,
-                  collection_id, status, item_count, last_synced_at, last_manual_sync_at,
-                  next_scheduled_sync_at, sync_in_progress, last_sync_error, updated_at
+        RETURNING id, platform_account_id, playlist_id, playlist_title, channel_title,
+                  privacy_status, thumbnail_url, collection_id, status, item_count,
+                  last_synced_at, last_manual_sync_at, next_scheduled_sync_at,
+                  sync_in_progress, last_sync_error, updated_at
         "#,
     )
     .bind(linked_playlist_id)

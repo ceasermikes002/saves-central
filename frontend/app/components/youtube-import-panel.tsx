@@ -33,6 +33,7 @@ import {
   type YouTubeSyncedPlaylist,
 } from "../lib/platforms/youtube-api";
 import { PLATFORM_GUIDE_VIDEOS } from "../lib/guide-videos";
+import type { AccountSlot } from "../lib/saved-library-types";
 import type { PlatformId } from "../platforms/platform-registry";
 import { GuideVideoPlayer } from "./guide-video-player";
 import { ManualImportFreshness } from "./manual-import-freshness";
@@ -57,6 +58,10 @@ type SyncBusyAction =
 
 interface YouTubeImportPanelProps {
   onOpenLibrary: (platform: PlatformId) => void;
+  accountId?: string | null;
+  accountSlot?: AccountSlot;
+  accountLabel?: string;
+  isAltReadOnly?: boolean;
 }
 
 function formatDateTime(iso: string | null): string | null {
@@ -193,10 +198,17 @@ function UploadTrayIcon() {
   );
 }
 
-export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
+export function YouTubeImportPanel({
+  onOpenLibrary,
+  accountId,
+  accountSlot = "main",
+  accountLabel = "Main",
+  isAltReadOnly = false,
+}: YouTubeImportPanelProps) {
   const playlistInputId = useId();
   const dropzoneInputId = useId();
   const countFormatter = new Intl.NumberFormat();
+  const isAltSelected = accountSlot === "alt";
 
   // Playlist Auto-Sync state
   const [syncStatus, setSyncStatus] = useState<YouTubeSyncStatus | null>(null);
@@ -221,31 +233,49 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
   const dragDepthRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const loadSyncStatus = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const next = await getYouTubeSyncStatus(signal);
-      if (!signal?.aborted) {
-        setSyncStatus(next);
+  const loadSyncStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await getYouTubeSyncStatus(signal, accountId);
+        if (!signal?.aborted) {
+          setSyncStatus(next);
+        }
+      } catch (caught) {
+        if (!signal?.aborted) {
+          setSyncError(
+            caught instanceof Error
+              ? caught.message
+              : "Could not load YouTube playlist sync status.",
+          );
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoadingSyncStatus(false);
+        }
       }
-    } catch (caught) {
-      if (!signal?.aborted) {
-        setSyncError(
-          caught instanceof Error
-            ? caught.message
-            : "Could not load YouTube playlist sync status.",
-        );
-      }
-    } finally {
-      if (!signal?.aborted) {
-        setLoadingSyncStatus(false);
-      }
-    }
-  }, []);
+    },
+    [accountId],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    getYouTubeSyncStatus(controller.signal)
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoadingSyncStatus(true);
+    setSyncStatus(null);
+    setSyncNotice(null);
+    setSyncError(null);
+    setShowOpenLibraryInNotice(false);
+    setFiles([]);
+    setStage("idle");
+    setProgress(0);
+    setStatusMessage("");
+    setResult(null);
+    setError(null);
+    setNotice(null);
+    getYouTubeSyncStatus(controller.signal, accountId)
       .then((next) => {
         if (!cancelled) {
           setSyncStatus(next);
@@ -269,7 +299,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
       cancelled = true;
       controller.abort();
     };
-  }, []);
+  }, [accountId]);
 
   useEffect(() => {
     if (!syncStatus?.syncInProgress) return;
@@ -287,6 +317,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
 
   const handleAddPlaylist = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (isAltReadOnly) return;
     const validationError = validatePlaylistInput(playlistUrlInput);
     if (validationError) {
       setSyncError(validationError);
@@ -302,7 +333,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
 
     try {
       const normalized = normalizePlaylistInput(playlistUrlInput);
-      const added = await addYouTubeSyncedPlaylist(normalized);
+      const added = await addYouTubeSyncedPlaylist(normalized, accountId);
       setPlaylistUrlInput("");
       setSyncNotice(
         added.newItems > 0
@@ -324,6 +355,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
   };
 
   const handleSyncPlaylist = async (playlist: YouTubeSyncedPlaylist) => {
+    if (isAltReadOnly) return;
     setSyncBusyAction({ type: "sync-one", id: playlist.id });
     setSyncError(null);
     setSyncNotice(null);
@@ -351,13 +383,14 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
   };
 
   const handleSyncAll = async () => {
+    if (isAltReadOnly) return;
     setSyncBusyAction({ type: "sync-all" });
     setSyncError(null);
     setSyncNotice(null);
     setShowOpenLibraryInNotice(false);
 
     try {
-      const synced = await syncAllYouTubePlaylists();
+      const synced = await syncAllYouTubePlaylists(accountId);
       setSyncNotice(
         synced.newItems > 0
           ? `Synced ${countFormatter.format(synced.syncedPlaylists)} ${synced.syncedPlaylists === 1 ? "playlist" : "playlists"} — added ${countFormatter.format(synced.newItems)} new ${synced.newItems === 1 ? "video" : "videos"} (${countFormatter.format(synced.fetchedItems)} checked).`
@@ -408,7 +441,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
   const hasPlaylistsIndex = files.some((file) =>
     isPlaylistsIndexFile(file.name),
   );
-  const canImport = videoFileCount > 0 && stage !== "importing";
+  const canImport = videoFileCount > 0 && stage !== "importing" && !isAltReadOnly;
 
   const addFiles = useCallback(
     (incoming: FileList | File[]) => {
@@ -570,6 +603,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
     try {
       const batch = await importYouTubeExport({
         files,
+        accountId,
         signal: controller.signal,
         onProgress: ({ phase, percent }) => {
           setProgress(percent);
@@ -719,7 +753,11 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
                   spellCheck={false}
                   placeholder="https://www.youtube.com/playlist?list=PL..."
                   value={playlistUrlInput}
-                  disabled={isAnySyncBusy || syncStatus?.configured === false}
+                  disabled={
+                    isAnySyncBusy ||
+                    syncStatus?.configured === false ||
+                    isAltReadOnly
+                  }
                   onChange={(event) => {
                     setPlaylistUrlInput(event.target.value);
                     if (syncError) setSyncError(null);
@@ -731,13 +769,16 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
                   disabled={
                     isAnySyncBusy ||
                     syncStatus?.configured === false ||
+                    isAltReadOnly ||
                     playlistUrlInput.trim().length === 0
                   }
                   className="import-primary-button yt-playlist-submit"
                 >
                   {syncBusyAction?.type === "add"
                     ? "Linking & syncing…"
-                    : "Link & sync playlist"}
+                    : isAltSelected
+                      ? `Link to ${accountLabel}`
+                      : "Link & sync playlist"}
                 </Button>
               </form>
 
@@ -886,7 +927,11 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
                               type="button"
                               size="xs"
                               variant="outline"
-                              disabled={!playlist.canManualSync || isAnySyncBusy}
+                              disabled={
+                                !playlist.canManualSync ||
+                                isAnySyncBusy ||
+                                isAltReadOnly
+                              }
                               onClick={() => handleSyncPlaylist(playlist)}
                               className="import-secondary-button"
                               title={
@@ -921,7 +966,11 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
                   <div className="import-actions">
                     <Button
                       type="button"
-                      disabled={!syncStatus.canManualSync || isAnySyncBusy}
+                      disabled={
+                        !syncStatus.canManualSync ||
+                        isAnySyncBusy ||
+                        isAltReadOnly
+                      }
                       onClick={handleSyncAll}
                       className="import-primary-button"
                       title={
@@ -1078,6 +1127,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
             >
               <ManualImportFreshness
                 platform="youtube"
+                accountId={accountId}
                 variant="card"
                 refreshKey={statusRefreshKey}
               />
@@ -1104,7 +1154,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
                   onDragOver={handleDragOver}
                   onDragLeave={handleDragLeave}
                   onDrop={handleDrop}
-                  className={`import-dropzone${isDragActive ? " is-drag-active" : ""}${videoFileCount > 0 ? " is-complete" : ""}${stage === "importing" ? " is-disabled" : ""}`}
+                  className={`import-dropzone${isDragActive ? " is-drag-active" : ""}${videoFileCount > 0 ? " is-complete" : ""}${stage === "importing" || isAltReadOnly ? " is-disabled" : ""}`}
                 >
                   <input
                     id={dropzoneInputId}
@@ -1112,7 +1162,7 @@ export function YouTubeImportPanel({ onOpenLibrary }: YouTubeImportPanelProps) {
                     type="file"
                     accept={CSV_ACCEPT}
                     multiple
-                    disabled={stage === "importing"}
+                    disabled={stage === "importing" || isAltReadOnly}
                     onChange={handleInputChange}
                     className="sr-only"
                   />

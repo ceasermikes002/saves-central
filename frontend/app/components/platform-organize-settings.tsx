@@ -9,10 +9,20 @@ import {
   type FormEvent,
 } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Loader } from "@/components/ui/loader";
+import { useSharedBillingStatus } from "../hooks/use-billing-status";
+import {
+  syncAccountIdInUrl,
+  usePlatformAccounts,
+} from "../hooks/use-platform-accounts";
 import { CollectionSelect } from "./collection-select";
 import { ManualImportFreshness } from "./manual-import-freshness";
+import {
+  AltReadOnlyBanner,
+  PlatformAccountSwitcher,
+} from "./platform-account-switcher";
 import {
   OTHER_COLLECTION_ID,
   createManualCollection,
@@ -131,6 +141,21 @@ interface PlatformOrganizeSettingsProps {
 export function PlatformOrganizeSettings({
   platform,
 }: PlatformOrganizeSettingsProps) {
+  const searchParams = useSearchParams();
+  const initialAccountId =
+    searchParams.get("account_id") ?? searchParams.get("accountId");
+
+  const billing = useSharedBillingStatus();
+  const accountsState = usePlatformAccounts({
+    platform,
+    initialAccountId,
+  });
+  const activeAccountId = accountsState.queryAccountId;
+  const mutationAccountId = accountsState.selectedAccount?.id ?? activeAccountId;
+  const isAltSelected = accountsState.selectedAccount?.slot === "alt";
+  const isAltReadOnly =
+    isAltSelected && billing.loaded && !billing.multiAccountEnabled;
+
   const api = useMemo(() => getPlatformApi(platform), [platform]);
   const platformLabel =
     platform === "instagram"
@@ -214,11 +239,17 @@ export function PlatformOrganizeSettings({
     async (options?: { silent?: boolean; preferredId?: string | null }) => {
       const reqId = ++collectionReqRef.current;
       if (!options?.silent) {
+        itemsReqRef.current += 1;
         setLoadingCollections(true);
+        setLoadingItems(false);
         setLoadError(null);
+        setCollections([]);
+        setSelectedCollectionId(null);
+        setPageData(null);
+        setSelectedItemIds([]);
       }
       try {
-        const result = await api.listCollections();
+        const result = await api.listCollections(undefined, activeAccountId);
         if (reqId !== collectionReqRef.current) return null;
         setCollections(result);
         setSelectedCollectionId((current) => {
@@ -249,7 +280,7 @@ export function PlatformOrganizeSettings({
         }
       }
     },
-    [api],
+    [activeAccountId, api],
   );
 
   const loadItems = useCallback(
@@ -274,6 +305,7 @@ export function PlatformOrganizeSettings({
           ORGANIZE_PAGE_SIZE,
           undefined,
           {
+            accountId: activeAccountId,
             source: options?.source ?? null,
             query: options?.query ?? "",
           },
@@ -295,7 +327,7 @@ export function PlatformOrganizeSettings({
         }
       }
     },
-    [api, itemPlural, platformLabel],
+    [activeAccountId, api, itemPlural, platformLabel],
   );
 
   useEffect(() => {
@@ -367,6 +399,25 @@ export function PlatformOrganizeSettings({
     visibleItems.length > 0 &&
     visibleItems.every((item) => selectedItemIds.includes(item.id));
 
+  const handleSelectAccount = (accountId: string) => {
+    const target = accountsState.accounts.find((a) => a.id === accountId);
+    accountsState.selectAccount(accountId);
+    syncAccountIdInUrl(target?.slot === "alt" ? accountId : null);
+    setSourceFilter(null);
+    setSearchInput("");
+    setDebouncedQuery("");
+    setPage(1);
+    setSelectedItemIds([]);
+    setCreateOpen(false);
+    setManageMode("idle");
+    setManagedId(null);
+    setInlineCreateTarget(false);
+    setInlineTargetName("");
+    setRowTargets({});
+    setNotice(null);
+    setActionError(null);
+  };
+
   const handleSelectCollection = (id: string) => {
     setSelectedCollectionId(id);
     setSourceFilter(null);
@@ -417,13 +468,17 @@ export function PlatformOrganizeSettings({
   const handleCreateCollection = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = newCollectionName.trim();
-    if (!trimmed || mutating) return;
+    if (!trimmed || mutating || isAltReadOnly) return;
 
     setMutating(true);
     setActionError(null);
     setNotice(null);
     try {
-      const created = await createManualCollection(platform, trimmed);
+      const created = await createManualCollection(
+        platform,
+        trimmed,
+        mutationAccountId,
+      );
       await loadCollections({ silent: true, preferredId: created.id });
       setSelectedCollectionId(created.id);
       setSourceFilter(null);
@@ -431,6 +486,7 @@ export function PlatformOrganizeSettings({
       setNewCollectionName("");
       setCreateOpen(false);
       setNotice({ message: `Created "${created.name}".` });
+      void accountsState.refresh();
     } catch (caught) {
       setActionError(toActionError(caught, "Could not create collection."));
     } finally {
@@ -440,7 +496,7 @@ export function PlatformOrganizeSettings({
 
   const handleRenameSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!selectedCollection || mutating) return;
+    if (!selectedCollection || mutating || isAltReadOnly) return;
     const trimmed = renameDraft.trim();
     if (!trimmed) return;
     if (trimmed === selectedCollection.name) {
@@ -457,6 +513,7 @@ export function PlatformOrganizeSettings({
         platform,
         selectedCollection.id,
         trimmed,
+        mutationAccountId,
       );
       await loadCollections({ silent: true, preferredId: updated.id });
       setManageMode("idle");
@@ -478,7 +535,11 @@ export function PlatformOrganizeSettings({
     setActionError(null);
     setNotice(null);
     try {
-      const result = await deleteManualCollection(platform, deletedId);
+      const result = await deleteManualCollection(
+        platform,
+        deletedId,
+        mutationAccountId,
+      );
       const preferred =
         result.returnedToOtherCount > 0 ? OTHER_COLLECTION_ID : null;
       await loadCollections({ silent: true, preferredId: preferred });
@@ -491,6 +552,7 @@ export function PlatformOrganizeSettings({
           ? ` ${countFormatter.format(result.returnedToOtherCount)} ${result.returnedToOtherCount === 1 ? itemNoun : itemPlural} returned to Other.`
           : "";
       setNotice({ message: `Deleted "${deletedName}".${returnedText}` });
+      void accountsState.refresh();
     } catch (caught) {
       setActionError(toActionError(caught, "Could not delete collection."));
     } finally {
@@ -502,7 +564,13 @@ export function PlatformOrganizeSettings({
     itemIds: string[],
     destinationId: string,
   ) => {
-    if (itemIds.length === 0 || !destinationId || mutatingRef.current || mutating)
+    if (
+      itemIds.length === 0 ||
+      !destinationId ||
+      mutatingRef.current ||
+      mutating ||
+      isAltReadOnly
+    )
       return;
     const destName =
       collections.find((c) => c.id === destinationId)?.name ?? "collection";
@@ -516,6 +584,7 @@ export function PlatformOrganizeSettings({
         platform,
         destinationId,
         itemIds,
+        mutationAccountId,
       );
       setRowTargets((current) => {
         const next = { ...current };
@@ -555,7 +624,7 @@ export function PlatformOrganizeSettings({
   const handleCreateTargetAndMove = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = inlineTargetName.trim();
-    if (!trimmed || mutatingRef.current || mutating) return;
+    if (!trimmed || mutatingRef.current || mutating || isAltReadOnly) return;
     const idsToMove =
       selectedItemIds.length > 0
         ? selectedItemIds
@@ -569,8 +638,17 @@ export function PlatformOrganizeSettings({
     setActionError(null);
     setNotice(null);
     try {
-      const created = await createManualCollection(platform, trimmed);
-      const result = await moveUnassignedItems(platform, created.id, idsToMove);
+      const created = await createManualCollection(
+        platform,
+        trimmed,
+        mutationAccountId,
+      );
+      const result = await moveUnassignedItems(
+        platform,
+        created.id,
+        idsToMove,
+        mutationAccountId,
+      );
       setTargetCollectionId(created.id);
       setInlineTargetName("");
       setInlineCreateTarget(false);
@@ -596,6 +674,7 @@ export function PlatformOrganizeSettings({
             ? { collectionId: created.id, itemId: result.movedItemIds[0] }
             : undefined,
       });
+      void accountsState.refresh();
     } catch (caught) {
       setActionError(
         toActionError(caught, "Could not create collection and move items."),
@@ -611,7 +690,8 @@ export function PlatformOrganizeSettings({
       !selectedCollectionId ||
       !toCollectionId ||
       mutatingRef.current ||
-      mutating
+      mutating ||
+      isAltReadOnly
     ) {
       return;
     }
@@ -628,6 +708,7 @@ export function PlatformOrganizeSettings({
         itemId,
         selectedCollectionId,
         toCollectionId,
+        mutationAccountId,
       );
       setRowTargets((current) => {
         const next = { ...current };
@@ -649,14 +730,19 @@ export function PlatformOrganizeSettings({
   };
 
   const handleUndoMove = async (collectionId: string, itemId: string) => {
-    if (mutatingRef.current || mutating) return;
+    if (mutatingRef.current || mutating || isAltReadOnly) return;
 
     mutatingRef.current = true;
     setMutating(true);
     setActionError(null);
     setNotice(null);
     try {
-      await undoManualItemMove(platform, collectionId, itemId);
+      await undoManualItemMove(
+        platform,
+        collectionId,
+        itemId,
+        mutationAccountId,
+      );
       const viewingSource = selectedCollectionId === collectionId;
       const preferred = viewingSource ? collectionId : OTHER_COLLECTION_ID;
       const updated = await loadCollections({
@@ -698,34 +784,73 @@ export function PlatformOrganizeSettings({
     }
   };
 
+  const importHref =
+    isAltSelected && accountsState.selectedAccount
+      ? `/library?view=import&platform=${platform}&account_id=${encodeURIComponent(accountsState.selectedAccount.id)}`
+      : `/library?view=import&platform=${platform}`;
+
+  const accountHeader = (
+    <>
+      <PlatformAccountSwitcher
+        platform={platform}
+        accounts={accountsState.accounts}
+        selectedAccount={accountsState.selectedAccount}
+        loading={accountsState.loading}
+        mutating={accountsState.mutating}
+        multiAccountEnabled={billing.multiAccountEnabled}
+        billingLoaded={billing.loaded}
+        mode="manage"
+        disabled={mutating}
+        onSelectAccount={handleSelectAccount}
+        onAddAlt={accountsState.addAlt}
+        onRenameAccount={accountsState.renameAccount}
+        onDeleteAlt={accountsState.deleteAlt}
+        onAccountCreated={(created) => syncAccountIdInUrl(created.id)}
+        onAccountDeleted={() => syncAccountIdInUrl(null)}
+      />
+      {isAltReadOnly && accountsState.selectedAccount ? (
+        <AltReadOnlyBanner
+          accountLabel={accountsState.selectedAccount.label}
+          context="settings"
+        />
+      ) : null}
+    </>
+  );
+
   if (loadingCollections) {
     return (
-      <div className="organize-empty-state" role="status" aria-live="polite">
-        <Loader
-          variant="dots"
-          size={24}
-          speed={1}
-          label={`Loading ${platformLabel} collections…`}
-        />
-        <span>Loading {platformLabel} collections…</span>
+      <div className="organize-workbench">
+        {accountHeader}
+        <div className="organize-empty-state" role="status" aria-live="polite">
+          <Loader
+            variant="dots"
+            size={24}
+            speed={1}
+            label={`Loading ${platformLabel} collections…`}
+          />
+          <span>Loading {platformLabel} collections…</span>
+        </div>
       </div>
     );
   }
 
   if (loadError && collections.length === 0) {
     return (
-      <div className="x-empty-connect" role="alert">
-        <h2>Couldn’t load {platformLabel} collections</h2>
-        <p>{loadError}</p>
-        <div className="import-actions">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void loadCollections()}
-          >
-            Try again
-          </Button>
+      <div className="organize-workbench">
+        {accountHeader}
+        <div className="x-empty-connect" role="alert">
+          <h2>Couldn’t load {platformLabel} collections</h2>
+          <p>{loadError}</p>
+          <div className="import-actions">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadCollections()}
+            >
+              Try again
+            </Button>
+          </div>
         </div>
       </div>
     );
@@ -733,34 +858,43 @@ export function PlatformOrganizeSettings({
 
   if (collections.length === 0) {
     return (
-      <div className="x-empty-connect">
-        <h2>No {platformLabel} saves to organize yet</h2>
-        <p>
-          {platform === "instagram"
-            ? "Import your Instagram JSON export first, then come back here to sort posts in Other and manage custom collections."
-            : platform === "youtube"
-              ? "Import your YouTube Google Takeout playlist CSVs first, then come back here to organize videos and manage custom collections."
-              : platform === "pinterest"
-                ? "Import your Pinterest pins HTML export first, then come back here to organize boards and manage custom collections."
-                : platform === "tiktok"
-                  ? "Import your TikTok user_data_tiktok.json export first, then come back here to move favorites from Other into your collections."
-                  : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
-        </p>
-        <div className="import-actions">
-          <Link
-            href={`/library?view=import&platform=${platform}`}
-            className="landing-btn-primary landing-btn-sm"
-          >
+      <div className="organize-workbench">
+        {accountHeader}
+        <div className="x-empty-connect">
+          <h2>
+            {isAltSelected && accountsState.selectedAccount
+              ? `No ${platformLabel} saves in “${accountsState.selectedAccount.label}” yet`
+              : `No ${platformLabel} saves to organize yet`}
+          </h2>
+          <p>
             {platform === "instagram"
-              ? "Import Instagram saves"
+              ? "Import your Instagram JSON export first, then come back here to sort posts in Other and manage custom collections."
               : platform === "youtube"
-                ? "Import YouTube playlists"
+                ? "Import your YouTube Google Takeout playlist CSVs or link a playlist first, then come back here to organize videos and manage custom collections."
                 : platform === "pinterest"
-                  ? "Import Pinterest pins"
+                  ? "Import your Pinterest pins HTML export first, then come back here to organize boards and manage custom collections."
                   : platform === "tiktok"
-                    ? "Import TikTok favorites"
-                    : "Connect X"}
-          </Link>
+                    ? "Import your TikTok user_data_tiktok.json export first, then come back here to move favorites from Other into your collections."
+                    : "Connect your X account and sync your bookmarks first, then come back here to sort bookmarks in Other and manage custom collections."}
+          </p>
+          {!isAltReadOnly && (
+            <div className="import-actions">
+              <Link
+                href={importHref}
+                className="landing-btn-primary landing-btn-sm"
+              >
+                {platform === "instagram"
+                  ? "Import Instagram saves"
+                  : platform === "youtube"
+                    ? "Import YouTube playlists"
+                    : platform === "pinterest"
+                      ? "Import Pinterest pins"
+                      : platform === "tiktok"
+                        ? "Import TikTok favorites"
+                        : "Connect X"}
+              </Link>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -768,11 +902,16 @@ export function PlatformOrganizeSettings({
 
   return (
     <div className="organize-workbench">
+      {accountHeader}
       {(platform === "instagram" ||
         platform === "youtube" ||
         platform === "pinterest" ||
         platform === "tiktok") && (
-        <ManualImportFreshness platform={platform} variant="strip" />
+        <ManualImportFreshness
+          platform={platform}
+          accountId={activeAccountId}
+          variant="strip"
+        />
       )}
       {(actionError || notice) && (
         <div
@@ -790,7 +929,7 @@ export function PlatformOrganizeSettings({
                 Upgrade to Pro
               </Link>
             )}
-            {!actionError && notice?.undo && (
+            {!actionError && notice?.undo && !isAltReadOnly && (
               <button
                 type="button"
                 className="collection-feedback-undo"
@@ -828,7 +967,12 @@ export function PlatformOrganizeSettings({
               type="button"
               size="sm"
               variant={createOpen ? "secondary" : "outline"}
-              disabled={mutating}
+              disabled={mutating || isAltReadOnly}
+              title={
+                isAltReadOnly
+                  ? "Renew Saves Central Pro to create collections in this Alt account."
+                  : undefined
+              }
               onClick={() => {
                 setCreateOpen((open) => !open);
                 setNewCollectionName("");
@@ -839,7 +983,7 @@ export function PlatformOrganizeSettings({
             </Button>
           </div>
 
-          {createOpen && (
+          {createOpen && !isAltReadOnly && (
             <form
               className="organize-create-form"
               onSubmit={handleCreateCollection}
@@ -917,19 +1061,21 @@ export function PlatformOrganizeSettings({
 
                 {isManualCollection && activeManageMode === "idle" && (
                   <div className="collection-manage-actions">
-                    <button
-                      type="button"
-                      className="collection-manage-link"
-                      disabled={mutating}
-                      onClick={() => {
-                        setManagedId(selectedCollection.id);
-                        setRenameDraft(selectedCollection.name);
-                        setManageMode("rename");
-                        setActionError(null);
-                      }}
-                    >
-                      Rename
-                    </button>
+                    {!isAltReadOnly && (
+                      <button
+                        type="button"
+                        className="collection-manage-link"
+                        disabled={mutating}
+                        onClick={() => {
+                          setManagedId(selectedCollection.id);
+                          setRenameDraft(selectedCollection.name);
+                          setManageMode("rename");
+                          setActionError(null);
+                        }}
+                      >
+                        Rename
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="collection-manage-link is-danger"
@@ -1089,7 +1235,7 @@ export function PlatformOrganizeSettings({
                 )}
               </div>
 
-              {isOther && visibleItems.length > 0 && (
+              {isOther && visibleItems.length > 0 && !isAltReadOnly && (
                 <div className="organize-bulk-bar">
                   <label className="organize-select-all">
                     <input
@@ -1258,7 +1404,7 @@ export function PlatformOrganizeSettings({
                     key={item.id}
                     className={`organize-post-row${checked ? " is-selected" : ""}`}
                   >
-                    {isOther && (
+                    {isOther && !isAltReadOnly && (
                       <input
                         type="checkbox"
                         aria-label={`Select ${author}`}
@@ -1298,7 +1444,7 @@ export function PlatformOrganizeSettings({
 
                     <div className="organize-post-actions">
                       {isOther ? (
-                        destinationCollections.length > 0 ? (
+                        !isAltReadOnly && destinationCollections.length > 0 ? (
                           <div className="organize-row-reassign">
                             <CollectionSelect
                               collections={destinationCollections}
@@ -1328,52 +1474,56 @@ export function PlatformOrganizeSettings({
                           </div>
                         ) : null
                       ) : isManualItem ? (
-                        <>
-                          {destinationCollections.length > 0 && (
-                            <div className="organize-row-reassign">
-                              <CollectionSelect
-                                collections={destinationCollections}
-                                value={rowTarget}
-                                onChange={(nextId) =>
-                                  setRowTargets((current) => ({
-                                    ...current,
-                                    [item.id]: nextId,
-                                  }))
+                        !isAltReadOnly ? (
+                          <>
+                            {destinationCollections.length > 0 && (
+                              <div className="organize-row-reassign">
+                                <CollectionSelect
+                                  collections={destinationCollections}
+                                  value={rowTarget}
+                                  onChange={(nextId) =>
+                                    setRowTargets((current) => ({
+                                      ...current,
+                                      [item.id]: nextId,
+                                    }))
+                                  }
+                                  ariaLabel={`Move ${author} to collection`}
+                                  placeholder="Move to…"
+                                  disabled={mutating}
+                                  compact
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={mutating || !rowTarget}
+                                  onClick={() =>
+                                    void handleReassignItem(item.id, rowTarget)
+                                  }
+                                >
+                                  Move
+                                </Button>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              className="collection-manage-link"
+                              disabled={mutating}
+                              onClick={() => {
+                                if (selectedCollectionId) {
+                                  void handleUndoMove(
+                                    selectedCollectionId,
+                                    item.id,
+                                  );
                                 }
-                                ariaLabel={`Move ${author} to collection`}
-                                placeholder="Move to…"
-                                disabled={mutating}
-                                compact
-                              />
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={mutating || !rowTarget}
-                                onClick={() =>
-                                  void handleReassignItem(item.id, rowTarget)
-                                }
-                              >
-                                Move
-                              </Button>
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            className="collection-manage-link"
-                            disabled={mutating}
-                            onClick={() => {
-                              if (selectedCollectionId) {
-                                void handleUndoMove(
-                                  selectedCollectionId,
-                                  item.id,
-                                );
-                              }
-                            }}
-                          >
-                            Return to Other
-                          </button>
-                        </>
+                              }}
+                            >
+                              Return to Other
+                            </button>
+                          </>
+                        ) : (
+                          <span className="organize-imported-pill">Added</span>
+                        )
                       ) : (
                         <span className="organize-imported-pill">Imported</span>
                       )}

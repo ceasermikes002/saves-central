@@ -1,6 +1,10 @@
-import { proxyToBackend } from "../../../../lib/server/backend-proxy";
+import {
+  buildForwardedQuery,
+  proxyToBackend,
+} from "../../../../lib/server/backend-proxy";
 
 const MAX_IMPORT_BODY_BYTES = 50 * 1024 * 1024;
+const QUERY_KEYS = ["account_id"] as const;
 
 /**
  * Streams a multipart Instagram export upload (`saved_posts` + `saved_collections`)
@@ -43,7 +47,8 @@ export async function POST(request: Request) {
     extraHeaders["content-length"] = contentLengthHeader;
   }
 
-  return proxyToBackend(request, "/api/v1/imports/instagram", {
+  const suffix = buildForwardedQuery(request, QUERY_KEYS);
+  return proxyToBackend(request, `/api/v1/imports/instagram${suffix}`, {
     method: "POST",
     body: request.body,
     duplex: "half",

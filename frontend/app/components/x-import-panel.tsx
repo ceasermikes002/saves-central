@@ -13,10 +13,15 @@ import {
   syncXBookmarks,
   type XConnectionStatus,
 } from "../lib/platforms/x-api";
+import type { AccountSlot } from "../lib/saved-library-types";
 import type { PlatformId } from "../platforms/platform-registry";
 
 interface XImportPanelProps {
   onOpenLibrary: (platform: PlatformId) => void;
+  accountId?: string | null;
+  accountSlot?: AccountSlot;
+  accountLabel?: string;
+  isAltReadOnly?: boolean;
 }
 
 function formatDateTime(iso: string | null): string | null {
@@ -45,9 +50,16 @@ function formatRemainingCooldown(iso: string | null): string | null {
     : `${mins}m`;
 }
 
-export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
+export function XImportPanel({
+  onOpenLibrary,
+  accountId,
+  accountSlot = "main",
+  accountLabel = "Main",
+  isAltReadOnly = false,
+}: XImportPanelProps) {
   const searchParams = useSearchParams();
   const oauthErrorParam = searchParams.get("x_error");
+  const isAltSelected = accountSlot === "alt";
 
   const [status, setStatus] = useState<XConnectionStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -57,31 +69,38 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(oauthErrorParam);
 
-  const loadStatus = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const next = await getXConnectionStatus(signal);
-      if (!signal?.aborted) {
-        setStatus(next);
+  const loadStatus = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const next = await getXConnectionStatus(signal, accountId);
+        if (!signal?.aborted) {
+          setStatus(next);
+        }
+      } catch (caught) {
+        if (!signal?.aborted) {
+          setError(
+            caught instanceof Error
+              ? caught.message
+              : "Could not load X connection status.",
+          );
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
-    } catch (caught) {
-      if (!signal?.aborted) {
-        setError(
-          caught instanceof Error
-            ? caught.message
-            : "Could not load X connection status.",
-        );
-      }
-    } finally {
-      if (!signal?.aborted) {
-        setLoading(false);
-      }
-    }
-  }, []);
+    },
+    [accountId],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    getXConnectionStatus(controller.signal)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLoading(true);
+    setStatus(null);
+    setNotice(null);
+    getXConnectionStatus(controller.signal, accountId)
       .then((next) => {
         if (!cancelled) {
           setStatus(next);
@@ -105,7 +124,7 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
       cancelled = true;
       controller.abort();
     };
-  }, []);
+  }, [accountId]);
 
   useEffect(() => {
     if (!status?.syncInProgress) return;
@@ -116,11 +135,12 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
   }, [status?.syncInProgress, loadStatus]);
 
   const handleConnect = async () => {
+    if (isAltReadOnly) return;
     setBusyAction("connect");
     setError(null);
     setNotice(null);
     try {
-      const authorizeUrl = await startXConnect();
+      const authorizeUrl = await startXConnect(accountId);
       window.location.assign(authorizeUrl);
     } catch (caught) {
       setBusyAction(null);
@@ -133,11 +153,12 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
   };
 
   const handleSync = async () => {
+    if (isAltReadOnly) return;
     setBusyAction("sync");
     setError(null);
     setNotice(null);
     try {
-      const result = await syncXBookmarks();
+      const result = await syncXBookmarks(accountId);
       setNotice(
         result.newItems > 0
           ? `Synced ${result.newItems} new ${result.newItems === 1 ? "bookmark" : "bookmarks"} (${result.fetchedItems} checked).`
@@ -161,7 +182,7 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
     setError(null);
     setNotice(null);
     try {
-      await disconnectXAccount();
+      await disconnectXAccount(accountId);
       setNotice(
         "Disconnected X. Previously synced bookmarks remain in your library.",
       );
@@ -281,6 +302,15 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
               </p>
             )}
 
+            {isAltSelected && (!status?.connected || needsReauth) && (
+              <p className="x-alt-switch-note">
+                <strong>Connecting your {accountLabel} X account:</strong> Make
+                sure you are signed into your second X account on{" "}
+                <strong>x.com</strong> before clicking Connect so X authorizes
+                the right handle.
+              </p>
+            )}
+
             {status?.configured === false && (
               <p className="import-error" role="alert">
                 Backend X OAuth is not configured. Set <code>X_CLIENT_ID</code>{" "}
@@ -292,21 +322,27 @@ export function XImportPanel({ onOpenLibrary }: XImportPanelProps) {
               {!status?.connected || needsReauth ? (
                 <Button
                   type="button"
-                  disabled={isBusy || status?.configured === false}
+                  disabled={
+                    isBusy || status?.configured === false || isAltReadOnly
+                  }
                   onClick={handleConnect}
                   className="import-primary-button"
                 >
                   {busyAction === "connect"
                     ? "Redirecting to X…"
                     : needsReauth
-                      ? "Reconnect X account"
-                      : "Connect X account"}
+                      ? isAltSelected
+                        ? `Reconnect X (${accountLabel})`
+                        : "Reconnect X account"
+                      : isAltSelected
+                        ? `Connect X (${accountLabel})`
+                        : "Connect X account"}
                 </Button>
               ) : (
                 <>
                   <Button
                     type="button"
-                    disabled={!status.canManualSync || isBusy}
+                    disabled={!status.canManualSync || isBusy || isAltReadOnly}
                     onClick={handleSync}
                     className="import-primary-button"
                   >

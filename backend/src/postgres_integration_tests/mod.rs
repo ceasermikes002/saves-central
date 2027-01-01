@@ -8,6 +8,7 @@ mod auth_email;
 mod billing;
 mod collections;
 mod mobile_auth;
+mod multi_account;
 
 use crate::{auth::PgAuthState, db};
 use rs_auth::{

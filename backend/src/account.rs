@@ -1,5 +1,9 @@
 //! Account profile retrieval, display-name and avatar updates, and permanent account deletion.
 
+use crate::repositories::{
+    collections::RepoError,
+    platform_accounts::{PlatformAccountSummary, list_platform_accounts},
+};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use chrono::{DateTime, Utc};
 use rs_auth::crypto::hash::verify_password;
@@ -84,6 +88,7 @@ pub struct AccountOverviewResponse {
     pub user: AccountProfile,
     pub has_password: bool,
     pub stats: AccountLibraryStats,
+    pub platform_accounts: Vec<PlatformAccountSummary>,
 }
 
 /// Request payload for `PATCH /api/v1/account/profile`.
@@ -249,16 +254,30 @@ pub async fn get_account_overview(
     .fetch_one(pool)
     .await?;
 
+    // Prefer the Main X connection for legacy top-level stats so users with both Main and Alt
+    // connected always get a deterministic primary handle without multi-row query issues.
     let x_connection: Option<(Option<String>,)> = sqlx::query_as(
         r#"
-        SELECT external_username
-        FROM platform_connections
-        WHERE user_id = $1 AND platform = 'x'
+        SELECT pc.external_username
+        FROM platform_connections pc
+        JOIN platform_accounts pa ON pa.id = pc.platform_account_id
+        WHERE pc.user_id = $1 AND pc.platform = 'x'
+        ORDER BY (pa.slot = 'main') DESC, pc.created_at ASC
+        LIMIT 1
         "#,
     )
     .bind(user_id)
     .fetch_optional(pool)
     .await?;
+
+    let platform_accounts = list_platform_accounts(pool, user_id, None)
+        .await
+        .map_err(|err| match err {
+            RepoError::Database(db_err) => AccountError::Database(db_err),
+            RepoError::BadRequest(msg) | RepoError::Forbidden(msg) => AccountError::BadRequest(msg),
+            RepoError::NotFound(msg) => AccountError::NotFound(msg),
+            RepoError::Conflict { message, .. } => AccountError::BadRequest(message),
+        })?;
 
     Ok(AccountOverviewResponse {
         user: AccountProfile {
@@ -284,6 +303,7 @@ pub async fn get_account_overview(
             x_connected: x_connection.is_some(),
             x_username: x_connection.and_then(|(username,)| username),
         },
+        platform_accounts,
     })
 }
 

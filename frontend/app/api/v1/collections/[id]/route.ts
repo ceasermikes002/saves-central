@@ -1,9 +1,9 @@
-import { proxyToBackend } from "../../../../lib/server/backend-proxy";
+import {
+  buildForwardedQuery,
+  proxyToBackend,
+} from "../../../../lib/server/backend-proxy";
 
-function platformSuffix(request: Request): string {
-  const platform = new URL(request.url).searchParams.get("platform");
-  return platform ? `?platform=${encodeURIComponent(platform)}` : "";
-}
+const QUERY_KEYS = ["platform", "account_id"] as const;
 
 export async function PATCH(
   request: Request,
@@ -12,7 +12,7 @@ export async function PATCH(
   const { id } = await context.params;
   return proxyToBackend(
     request,
-    `/api/v1/collections/${encodeURIComponent(id)}${platformSuffix(request)}`,
+    `/api/v1/collections/${encodeURIComponent(id)}${buildForwardedQuery(request, QUERY_KEYS)}`,
     {
       method: "PATCH",
       body: await request.text(),
@@ -28,7 +28,7 @@ export async function DELETE(
   const { id } = await context.params;
   return proxyToBackend(
     request,
-    `/api/v1/collections/${encodeURIComponent(id)}${platformSuffix(request)}`,
+    `/api/v1/collections/${encodeURIComponent(id)}${buildForwardedQuery(request, QUERY_KEYS)}`,
     {
       method: "DELETE",
       unavailableMessage: "The collections backend is unavailable.",
